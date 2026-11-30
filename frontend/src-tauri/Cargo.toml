@@ -4,14 +4,14 @@ version = "2.0.0"
 edition = "2021"
 
 [build-dependencies]
-tauri-build = { version = "=2.7.4", features = [] }
+tauri-build = { version = "=2.7.6", features = [] }
 
 [dependencies]
-tauri = { version = "=2.12.5", features = [] }
+tauri = { version = "=2.12.7", features = [] }
 tauri-plugin-shell = "=2.6.0"
 tauri-plugin-dialog = "=2.8.4"
 tauri-plugin-fs = "=2.7.1"
-tauri-plugin-notification = "=2.8.0"
+tauri-plugin-notification = "=2.8.1"
 tauri-plugin-clipboard-manager = "=2.5.0"
 ureq = "=3.5.0"
 native-dialog = "=0.9.7"
