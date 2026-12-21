@@ -51,7 +51,7 @@ jobs:
           cache-suffix: ${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index }}
 
       - name: Set up Node 24
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: "24"
           cache: "npm"
@@ -318,7 +318,7 @@ jobs:
           workspaces: frontend/src-tauri
 
       - name: Set up Node 24
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: "24"
           cache: "npm"
@@ -760,7 +760,7 @@ jobs:
             artifacts/**/*.zip
 
       - name: Publish verified release
-        uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3.0.3
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           draft: false
           generate_release_notes: true
