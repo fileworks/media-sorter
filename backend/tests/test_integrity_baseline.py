@@ -108,7 +108,7 @@ def test_same_volume_move_revalidates_bytes_without_a_second_copy(tmp_path: Path
 
     result = FileSystemService().safe_move(source, destination)
 
-    assert result.protocol == ("same_volume_link" if os.name == "nt" else "same_volume_rename")
+    assert result.protocol == "same_volume_link"
     assert result.integrity_source == "measured"
     assert result.integrity is not None
     assert result.source_removed is True
