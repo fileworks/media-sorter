@@ -242,12 +242,17 @@ class RecoveryCoordinator:
         """Open journals, plus closed ones whose decision is still outstanding."""
         pending: list[Path] = []
         for path in list_journals(self._root):
-            decision = self._load(path)
+            try:
+                decision = self._load(path)
+                closed = journal_is_closed(path)
+            except (OSError, ValueError) as exc:
+                # Unreadable is not settled: examine it, and nothing else less.
+                logger.warning("Unreadable recovery record", path=str(path), error=str(exc))
+                pending.append(path)
+                continue
             if decision is not None and decision.status != "resolved":
                 self._decisions[decision.manifest_id] = decision
-            if not journal_is_closed(path) or (
-                decision is not None and decision.status == "unresolved"
-            ):
+            if not closed or (decision is not None and decision.status == "unresolved"):
                 pending.append(path)
         return tuple(pending)
 
@@ -357,7 +362,8 @@ class RecoveryCoordinator:
         """
         with self._lock:
             stored = self._decisions.get(journal.manifest_id)
-        only = frozenset(stored.unresolved_action_ids) if stored is not None else frozenset()
+        # Without a readable decision nobody knows which files it was about.
+        only = frozenset(stored.unresolved_action_ids) if stored is not None else None
         report = reconcile_operation(
             self._root,
             journal,
@@ -482,10 +488,6 @@ class RecoveryCoordinator:
         try:
             return RecoveryDecision.model_validate_json(path.read_text(encoding="utf-8"))
         except FileNotFoundError:
-            return None
-        except (OSError, ValueError) as exc:
-            # Losing the record only means the evidence is measured again.
-            logger.warning("Unreadable recovery decision", path=str(path), error=str(exc))
             return None
 
     def _save(self, decision: RecoveryDecision) -> None:

@@ -185,6 +185,37 @@ def test_an_unreadable_journal_is_reported(tmp_path: Path) -> None:
     assert reasons == {"broken": "recovery_failed", "operation-1": "needs_decision"}
 
 
+def test_a_damaged_decision_is_asked_again_instead_of_forgotten(tmp_path: Path) -> None:
+    case = _ambiguous(tmp_path)
+    _start(case.root)
+    stored = case.root / "recovery" / "operation-1.recovery.json"
+    stored.write_text("{", encoding="utf-8")
+
+    (decision,) = _start(case.root).unresolved()
+
+    assert decision.operation_id == "operation-1"
+    assert decision.unresolved_action_ids == ("action-1",)
+
+
+def test_a_journal_that_cannot_be_opened_does_not_hide_the_others(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _ambiguous(tmp_path, "operation-1")
+    case = _ambiguous(tmp_path, "operation-2")
+
+    def locked(path: Path) -> bool:
+        if "operation-1" in path.name:
+            raise PermissionError("locked")
+        return journal_is_closed(path)
+
+    monkeypatch.setattr(recovery_coordinator, "journal_is_closed", locked)
+
+    recovery = _start(case.root)
+
+    assert recovery.status().state == "completed"
+    assert {item.operation_id for item in recovery.unresolved()} == {"operation-1", "operation-2"}
+
+
 def test_a_run_that_authorized_nothing_is_closed_quietly(tmp_path: Path) -> None:
     root = tmp_path / "state"
     DurableActionJournal.open_operation(
