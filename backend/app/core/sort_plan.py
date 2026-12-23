@@ -7,6 +7,7 @@ small, exact authorization record to check before it writes anything.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import os
 import stat
@@ -198,6 +199,33 @@ class FrozenSortAction(BaseModel):
         return hashlib.sha256(repr(payload).encode("utf-8")).hexdigest()
 
 
+NoActionReason = Literal[
+    "already_in_destination",
+    "already_in_reference",
+    "duplicate_check_unresolved",
+    "keep_in_place",
+    "not_placed",
+]
+
+
+class PlannedNoAction(BaseModel):
+    """A reviewed file for which the plan deliberately contains no transfer.
+
+    Review can still name such a file in a duplicate decision. Recording it lets
+    the plan tell "nothing happens to this file" from "nobody reviewed this
+    file", and honour the first without inventing a transfer for it.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    source_path: str
+    reason: NoActionReason
+    #: Where preview found the identical content that makes a transfer needless.
+    covered_by: str | None = None
+    #: The place this file would have had. Copies set aside for it mirror this.
+    would_be_destination_path: str | None = None
+
+
 class FrozenSortImpact(BaseModel):
     model_config = ConfigDict(frozen=True)
 
@@ -300,6 +328,11 @@ class FrozenSortPlan(BaseModel):
     #: choosing a destination nobody reviewed. Empty for plans written before
     #: this field existed, which therefore keep their former behavior.
     unresolved_sources: tuple[str, ...] = ()
+    #: Reviewed files without a transfer. Empty for plans written before this
+    #: field existed; those keep refusing decisions about such files.
+    no_action_files: tuple[PlannedNoAction, ...] = ()
+    #: Deduplicate-only: a file that is not a copy stays where it is.
+    unique_files_stay: bool = False
     companions_left_in_place: int = 0
     #: The three configuration answers the impact depends on, carried so a
     #: derived plan can recompute its own impact without the Config.
@@ -370,21 +403,71 @@ class FrozenSortPlan(BaseModel):
         every other member follows its relative folder under root-level ``_copies``, and
         companions follow their primary.
 
+        A member without a planned transfer may take part as long as the
+        decision leaves it alone. A decision that would need a transfer nobody
+        reviewed is refused, and a set in which nothing is transferred at all
+        has no effect.
+
         The stored plan is never mutated. Decisions belong to one run.
         """
         if not sets:
             return self
+        _refuse_contradictory_decisions(sets)
         root = Path(source_root)
         draft = _PlanDraft(self.actions)
+        anchors = {item.source_path: item for item in self.no_action_files}
+        stays: list[PlannedNoAction] = []
+        effective: list[ReviewedSet] = []
+        followed_by = {
+            source: reviewed.keep
+            for reviewed in sets
+            if not reviewed.keep_all
+            for source in reviewed.demote
+        }
         for reviewed in sets:
-            keeper_index = draft.primary_index(reviewed.keep)
+            members = tuple(dict.fromkeys((reviewed.keep, *reviewed.demote)))
             group_indices = [
                 draft.primary_index(source)
-                for source in dict.fromkeys((reviewed.keep, *reviewed.demote))
+                for source in members
+                if source not in anchors or source in draft
             ]
-            if reviewed.keep_all:
-                _rewrite_distinct_set(draft, group_indices, copy_mode=self.copy_mode)
+            if not group_indices:
+                # Nothing in this set is transferred whichever way it is decided.
                 continue
+            effective.append(reviewed)
+            if reviewed.keep_all:
+                if self.unique_files_stay:
+                    left = _leave_unique_files(draft, group_indices)
+                    stays.extend(left)
+                    anchors.update((item.source_path, item) for item in left)
+                _rewrite_distinct_set(
+                    draft,
+                    [index for index in group_indices if index not in draft.dropped],
+                    copy_mode=self.copy_mode,
+                )
+                continue
+
+            idle = {source for source in members if source not in draft}
+            if reviewed.keep in idle:
+                _follow_idle_keeper(draft, group_indices, anchors[reviewed.keep], root)
+                continue
+            keeper_index = draft.primary_index(reviewed.keep)
+            planned_keeper = draft.actions[keeper_index].keeper_path
+            if planned_keeper is not None and followed_by.get(planned_keeper) != reviewed.keep:
+                raise ConflictError(
+                    "This decision keeps a copy but does not say what happens to the file "
+                    "it is a copy of; decide the complete set.",
+                    details={
+                        "reason": "incomplete_review_decision",
+                        "source_path": reviewed.keep,
+                        "missing_path": planned_keeper,
+                    },
+                )
+            for index in group_indices:
+                if draft.actions[index].keeper_path in idle:
+                    raise _unsupported_no_action(
+                        anchors[str(draft.actions[index].keeper_path)], reviewed.keep
+                    )
 
             planned_index = _planned_keeper_index(draft, reviewed)
             if planned_index is None or (
@@ -403,7 +486,15 @@ class FrozenSortPlan(BaseModel):
             _rewrite_reviewed_set(draft, group_indices, keeper_index, planned_index, root)
 
         derived = self.model_copy(
-            update={"actions": tuple(draft.actions), "reviewed_sets": tuple(sets)}
+            update={
+                "actions": tuple(draft.result()),
+                "reviewed_sets": tuple(effective),
+                "no_action_files": (*self.no_action_files, *stays),
+                "skip_count": self.skip_count + len(stays),
+                "companions_left_in_place": (
+                    self.companions_left_in_place + len(draft.dropped) - len(stays)
+                ),
+            }
         )
         return derived.model_copy(update={"impact": derived._impact()})
 
@@ -417,6 +508,51 @@ class FrozenSortPlan(BaseModel):
             converts_media=self.converts_media,
             embeds_tags=self.embeds_tags,
         )
+
+
+def _refuse_contradictory_decisions(sets: Sequence[ReviewedSet]) -> None:
+    """Refuse decisions that give one file two different outcomes.
+
+    A file can belong to an exact and a similar set at once. Applying two
+    opposite answers one after the other would let their order decide what
+    happens to an original.
+    """
+    kept: set[str] = set()
+    follows: dict[str, str] = {}
+    for reviewed in sets:
+        kept.add(reviewed.keep)
+        if reviewed.keep_all:
+            kept.update(reviewed.demote)
+    for reviewed in sets:
+        if reviewed.keep_all:
+            continue
+        for source in reviewed.demote:
+            if source == reviewed.keep:
+                continue
+            other = follows.setdefault(source, reviewed.keep)
+            if source in kept or other != reviewed.keep:
+                raise ConflictError(
+                    "Two duplicate decisions disagree about the same file; "
+                    "decide its sets the same way.",
+                    details={
+                        "reason": "contradictory_review_decisions",
+                        "source_path": source,
+                        "keeper_path": reviewed.keep,
+                        "conflicting_path": source if source in kept else other,
+                    },
+                )
+
+
+def _unsupported_no_action(anchor: PlannedNoAction, keep: str) -> ConflictError:
+    return ConflictError(
+        "This decision would need a transfer the reviewed plan does not contain.",
+        details={
+            "reason": "unsupported_no_action_decision",
+            "source_path": anchor.source_path,
+            "keeper_path": keep,
+            "no_action_reason": anchor.reason,
+        },
+    )
 
 
 class _PlanDraft:
@@ -436,8 +572,22 @@ class _PlanDraft:
                 self._primaries.setdefault(action.source_path, index)
             if action.unit_id is not None:
                 self._units.setdefault(action.unit_id, []).append(index)
+        #: Actions a decision withdrew. Indices stay valid until `result`.
+        self.dropped: set[int] = set()
         self._reserved: CountedReservations | None = None
         self._folders: dict[Path, Path] = {}
+
+    def __contains__(self, source: str) -> bool:
+        return source in self._primaries
+
+    def result(self) -> list[FrozenSortAction]:
+        return [action for index, action in enumerate(self.actions) if index not in self.dropped]
+
+    def drop(self, primary_index: int) -> None:
+        """Withdraw one unit's transfers; its files stay at their source."""
+        self.release([primary_index])
+        self.dropped |= self._members([primary_index])
+        del self._primaries[self.actions[primary_index].source_path]
 
     def primary_index(self, source: str) -> int:
         """The reviewed file's own action, never one of its companions."""
@@ -546,9 +696,13 @@ def _refuse_incompatible_units(
         )
 
 
-def _is_root_set_aside_destination(path: Path) -> bool:
+def _is_root_set_aside_destination(path: Path, destination_root: str | None = None) -> bool:
     """Whether a keeper's own outcome is one of the three root categories."""
     root_folders = frozenset(QUARANTINE_FOLDERS.values())
+    if destination_root is not None:
+        # A parent folder that merely looks like a category is not one.
+        with contextlib.suppress(ValueError):
+            path = path.relative_to(destination_root)
     return any(part in root_folders for part in path.parts)
 
 
@@ -587,7 +741,9 @@ def _rewrite_reviewed_set(
     selected = actions[keeper_index]
     own_destination = Path(selected.would_be_destination_path or selected.reviewed_destination_path)
     keeper_destination = reserve_destination(own_destination, reserved)
-    keeper_is_set_aside = _is_root_set_aside_destination(keeper_destination)
+    keeper_is_set_aside = _is_root_set_aside_destination(
+        keeper_destination, selected.destination_root
+    )
     reviewed_keeper = selected.model_copy(
         update={
             "destination_path": str(
@@ -611,18 +767,38 @@ def _rewrite_reviewed_set(
     )
     actions[keeper_index] = reviewed_keeper
 
-    loser_indices = sorted(
-        (index for index in primary_indices if index != keeper_index),
-        key=lambda index: actions[index].source_path,
+    _set_aside_behind(
+        draft,
+        [index for index in primary_indices if index != keeper_index],
+        keeper_source=selected.source_path,
+        keeper_destination=keeper_destination,
+        recorded_root=selected.destination_root,
+        source_root=source_root,
+        reserved=reserved,
     )
-    for loser_index in loser_indices:
+    _companions_follow(draft, primary_indices)
+
+
+def _set_aside_behind(
+    draft: _PlanDraft,
+    loser_indices: Sequence[int],
+    *,
+    keeper_source: str,
+    keeper_destination: Path,
+    recorded_root: str | None,
+    source_root: Path,
+    reserved: CountedReservations,
+) -> None:
+    """Place every demoted copy beneath ``_copies``, mirroring its keeper."""
+    actions = draft.actions
+    for loser_index in sorted(loser_indices, key=lambda index: actions[index].source_path):
         loser = actions[loser_index]
         loser_root = Path(loser.source_root or source_root)
-        recorded_root = selected.destination_root or loser.destination_root
+        recorded_root = recorded_root or loser.destination_root
         destination_root = Path(recorded_root) if recorded_root else None
         proposed = copy_destination(
             keeper_destination,
-            Path(selected.source_path),
+            Path(keeper_source),
             Path(loser.source_path),
             loser_root,
             destination_root=destination_root,
@@ -633,7 +809,7 @@ def _rewrite_reviewed_set(
                 loser.provenance,
                 destination=copy_path,
                 destination_root=destination_root or _destination_root(keeper_destination),
-                keeper=Path(selected.source_path),
+                keeper=Path(keeper_source),
             )
             if loser.provenance is not None
             else None
@@ -644,12 +820,63 @@ def _rewrite_reviewed_set(
                 "reviewed_destination_path": str(copy_path),
                 "kind": "quarantine",
                 "disposition": "quarantine",
-                "keeper_path": selected.source_path,
+                "keeper_path": keeper_source,
                 "provenance": provenance,
             }
         )
 
+
+def _follow_idle_keeper(
+    draft: _PlanDraft,
+    primary_indices: Sequence[int],
+    keeper: PlannedNoAction,
+    source_root: Path,
+) -> None:
+    """Keep a file that needs no transfer and set the others aside for it.
+
+    Allowed when that is what the plan already does, or when preview verified
+    the kept content in the library: then only the other members move, each to
+    a path Review shows before the run. Everything else would need a transfer
+    for a file whose own outcome is "stays where it is".
+    """
+    actions = draft.actions
+    if all(actions[index].keeper_path == keeper.source_path for index in primary_indices):
+        return
+    if keeper.covered_by is None or keeper.would_be_destination_path is None:
+        raise _unsupported_no_action(keeper, keeper.source_path)
+    reserved = draft.release(primary_indices)
+    _set_aside_behind(
+        draft,
+        primary_indices,
+        keeper_source=keeper.source_path,
+        keeper_destination=Path(keeper.would_be_destination_path),
+        recorded_root=None,
+        source_root=source_root,
+        reserved=reserved,
+    )
     _companions_follow(draft, primary_indices)
+
+
+def _leave_unique_files(draft: _PlanDraft, primary_indices: Sequence[int]) -> list[PlannedNoAction]:
+    """In deduplicate-only mode a file that is not a copy is not transferred.
+
+    Junk and undated files keep the review folder that mode gives them anyway.
+    """
+    left: list[PlannedNoAction] = []
+    for index in primary_indices:
+        action = draft.actions[index]
+        own = Path(action.would_be_destination_path or action.reviewed_destination_path)
+        if _is_root_set_aside_destination(own, action.destination_root):
+            continue
+        draft.drop(index)
+        left.append(
+            PlannedNoAction(
+                source_path=action.source_path,
+                reason="keep_in_place",
+                would_be_destination_path=str(own),
+            )
+        )
+    return left
 
 
 def _companions_follow(draft: _PlanDraft, primary_indices: Sequence[int]) -> None:
@@ -694,7 +921,7 @@ def _rewrite_distinct_set(
         action = actions[primary_index]
         own = Path(action.would_be_destination_path or action.reviewed_destination_path)
         reviewed_destination = reserve_destination(own, reserved)
-        set_aside = _is_root_set_aside_destination(reviewed_destination)
+        set_aside = _is_root_set_aside_destination(reviewed_destination, action.destination_root)
         actions[primary_index] = action.model_copy(
             update={
                 "destination_path": str(
@@ -791,6 +1018,7 @@ def build_frozen_sort_plan(
     skipped = 0
     unresolved = 0
     unresolved_sources: list[str] = []
+    no_action: list[PlannedNoAction] = []
     companions_left = 0
     quarantine_statuses = PLANNED_QUARANTINE_STATUSES
     for item in items:
@@ -803,6 +1031,8 @@ def build_frozen_sort_plan(
                 unresolved_sources.append(str(source))
         elif not source or not destination or status not in {"sort", *quarantine_statuses}:
             skipped += 1
+        if source and (not destination or status not in {"sort", *quarantine_statuses}):
+            no_action.append(_planned_no_action(item, status))
         if source and destination and status in {"sort", *quarantine_statuses}:
             source_path = Path(str(source))
             reviewed_destination = Path(str(destination))
@@ -952,10 +1182,32 @@ def build_frozen_sort_plan(
         skip_count=skipped,
         unresolved_count=unresolved,
         unresolved_sources=tuple(unresolved_sources),
+        no_action_files=tuple(no_action),
+        unique_files_stay=config.run_mode == "deduplicate_only",
         companions_left_in_place=companions_left,
         copy_mode=config.copy_instead_of_move,
         converts_media=converts_media,
         embeds_tags=config.embed_tags_in_files,
+    )
+
+
+def _planned_no_action(item: dict[str, Any], status: str) -> PlannedNoAction:
+    """Record why one previewed file has no transfer."""
+    reasons: dict[str, NoActionReason] = {
+        "already_in_destination": "already_in_destination",
+        "duplicate_unknown": "duplicate_check_unresolved",
+        "keep_in_place": "keep_in_place",
+    }
+    reason = reasons.get(status, "not_placed")
+    covered_by = item.get("duplicate_of") if status == "already_in_destination" else None
+    if covered_by is not None and item.get("covered_by") == "reference":
+        reason = "already_in_reference"
+    would_be = item.get("would_be_destination")
+    return PlannedNoAction(
+        source_path=str(item["source"]),
+        reason=reason,
+        covered_by=str(covered_by) if covered_by is not None else None,
+        would_be_destination_path=str(would_be) if would_be is not None else None,
     )
 
 

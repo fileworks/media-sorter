@@ -85,7 +85,9 @@ A suggestion alone authorizes nothing. Every outstanding duplicate set must be
 resolved before execution. “Not duplicates” keeps each member at its own planned
 destination. A protected reference remains at its source path. **No file action
 planned** means there is no transfer for that file; deduplicate-only mode also
-leaves unique files at their source. Unsupported decisions are refused rather than
+leaves unique files at their source. A decision about files that need no transfer, for
+example on a second run, changes nothing for them. Two decisions that contradict each
+other about one file are refused before anything runs. Unsupported decisions are refused rather than
 silently turning a no-action file into a sorting operation.
 
 Extra copies are preserved, so moving them into `_copies/` on the same disk does

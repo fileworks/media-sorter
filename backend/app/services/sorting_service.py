@@ -8,7 +8,8 @@ import os
 import tempfile
 import time
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -154,6 +155,28 @@ def _digest(path: Path) -> str:
 
 def _result_sha256(result: TransferResult) -> str | None:
     return result.integrity.observed_result_sha256 if result.integrity is not None else None
+
+
+def _as_reviewed(match: DuplicateMatch, keeper: str | None) -> DuplicateMatch:
+    """Let the reviewed plan decide whether a file is set aside, and behind what.
+
+    Review can demote a file that merely looks like the kept one, and keep one
+    that this run would call a copy. Both are the user's decision; the run only
+    supplies evidence. Identical content already in the library still wins,
+    because it means that nothing has to be written at all.
+    """
+    if match.is_duplicate and match.scope == "destination":
+        return match
+    if match.is_duplicate == (keeper is not None) and match.original_path == keeper:
+        return match
+    if keeper is None and not match.is_duplicate:
+        return match
+    return replace(
+        match,
+        is_duplicate=keeper is not None,
+        original_path=keeper if keeper is not None else match.original_path,
+        scope="run" if keeper is not None else None,
+    )
 
 
 def _merge_tags(tags: list[str]) -> list[str]:
@@ -515,6 +538,17 @@ class SortingService(SortingSupportMixin):
             if frozen_plan is not None
             else {}
         )
+        # Which copy each planned file follows, or None when it is placed as its
+        # own file. The reviewed answer wins over what this run would conclude.
+        planned_keepers: dict[str, str | None] = (
+            {
+                action.source_path: action.keeper_path
+                for action in frozen_plan.actions
+                if action.companion_role is None
+            }
+            if frozen_plan is not None
+            else {}
+        )
         # Files the preview could not resolve as duplicate or not stay in place:
         # the plan holds no reviewed destination for them (MS-01).
         unresolved_sources: set[str] = (
@@ -574,6 +608,7 @@ class SortingService(SortingSupportMixin):
                 dest_registry=dest_registry,
                 reserved_destinations=reserved_destinations,
                 planned_destinations=planned_destinations,
+                planned_keepers=planned_keepers,
                 operation_rules=operation_rules,
                 operation_ai=operation_ai,
                 operation_classifier=operation_classifier,
@@ -724,6 +759,7 @@ class SortingService(SortingSupportMixin):
         execution: OperationExecution | None,
         force_distinct: bool = False,
         left_unresolved: bool = False,
+        planned_keepers: Mapping[str, str | None] | None = None,
     ) -> list[dict[str, Any]]:
         """Process a primary first, then place its companions beside the result."""
         if left_unresolved:
@@ -743,6 +779,7 @@ class SortingService(SortingSupportMixin):
             dest_registry=dest_registry,
             reserved_destinations=reserved_destinations,
             planned_destinations=planned_destinations,
+            planned_keepers=planned_keepers,
             operation_rules=operation_rules,
             operation_ai=operation_ai,
             operation_classifier=operation_classifier,
@@ -870,6 +907,7 @@ class SortingService(SortingSupportMixin):
         unit_primary_path: str | None = None,
         force_distinct: bool = False,
         preserve_tag_sidecar: bool = False,
+        planned_keepers: Mapping[str, str | None] | None = None,
     ) -> dict[str, Any]:
         """Process a single file through the full sort pipeline.
 
@@ -1034,6 +1072,11 @@ class SortingService(SortingSupportMixin):
                     content_sha256=match.content_sha256,
                 )
 
+            if planned_keepers and str(file_path) in planned_keepers:
+                match = _as_reviewed(match, planned_keepers[str(file_path)])
+                if match.is_duplicate:
+                    record["duplicate_of"] = match.original_path
+
             if match.is_duplicate:
                 duplicate_category_result = CategoryResult(None, 0.0, 0.0)
                 duplicate_category: str | None = None
@@ -1141,16 +1184,6 @@ class SortingService(SortingSupportMixin):
                     )
 
                 keeper = Path(str(match.original_path))
-                keeper_destination = (planned_destinations or {}).get(str(keeper))
-                if keeper_destination is None:
-                    keeper_destination = self._predict_keeper_destination(
-                        keeper,
-                        source_root,
-                        dest_root,
-                        config,
-                        rules,
-                        classifier,
-                    )
                 reviewed_copy = (
                     planned_destinations.get(str(file_path))
                     if planned_destinations is not None
@@ -1161,6 +1194,16 @@ class SortingService(SortingSupportMixin):
                     if reserved_destinations is not None:
                         reserved_destinations.add(reservation_key(dest))
                 else:
+                    keeper_destination = (planned_destinations or {}).get(str(keeper))
+                    if keeper_destination is None:
+                        keeper_destination = self._predict_keeper_destination(
+                            keeper,
+                            source_root,
+                            dest_root,
+                            config,
+                            rules,
+                            classifier,
+                        )
                     proposed = copy_destination(
                         keeper_destination,
                         keeper,
