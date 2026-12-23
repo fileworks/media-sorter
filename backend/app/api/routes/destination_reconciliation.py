@@ -13,6 +13,7 @@ from app.core.config_fingerprint import config_fingerprint
 from app.core.integrity import MutationManifest
 from app.core.library_validation import validate_configured_library
 from app.core.paths import resolve_app_paths
+from app.core.root_guard import protected_roots
 from app.services.catalog_views import CursorError
 from app.services.destination_reconciliation import (
     FindingClass,
@@ -51,7 +52,7 @@ async def compare_destination(
         raise ValueError("destination is required")
     return await asyncio.to_thread(
         container.destination_reconciliation_service.compare_paged,
-        library.inputs[0].canonical_path,
+        [root.canonical_path for root in library.inputs],
         library.destination.canonical_path,
         config,
         input_available=body.input_available,
@@ -141,6 +142,7 @@ async def execute_reconciliation(
             execute_manifest,
             manifest,
             state_root=resolve_app_paths().data_dir,
+            protected_roots=protected_roots(config),
         )
     except (OSError, ValueError) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc

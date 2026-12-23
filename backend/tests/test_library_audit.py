@@ -7,6 +7,7 @@ import pytest
 from PIL import Image
 
 from app.core.config import Config
+from app.core.library_profiles import LibraryProfile, LibraryRoot
 from app.services.library_audit import AuditScope, LibraryAuditService
 from app.services.manifest_execution import execute_manifest
 
@@ -172,7 +173,9 @@ def test_selected_audit_finding_uses_manifest_and_verified_transfer(
     finding = next(item for item in report.findings if item.category == "placement_inconsistency")
 
     manifest = service.plan(report, (finding.finding_id,), config=config)
-    results = execute_manifest(manifest, state_root=tmp_path / "execution-state")
+    results = execute_manifest(
+        manifest, state_root=tmp_path / "execution-state", protected_roots=()
+    )
 
     corrected = root / current_year / "photo.jpg"
     assert len(results) == 1
@@ -180,3 +183,117 @@ def test_selected_audit_finding_uses_manifest_and_verified_transfer(
     assert results[0].destination_path == corrected
     assert corrected.exists()
     assert not misplaced.exists()
+
+
+def _library_with_reference(tmp_path: Path, reference: Path) -> Config:
+    source = tmp_path / "input"
+    destination = tmp_path / "destination"
+    for folder in (source, destination, reference):
+        folder.mkdir(parents=True, exist_ok=True)
+    return Config(
+        source_directory=str(source),
+        target_directory=str(destination),
+        sort_criteria=["year"],
+        library_profile=LibraryProfile(
+            roots=[
+                LibraryRoot(root_id="input-1", role="input", path=str(source)),
+                LibraryRoot(root_id="ref-1", role="reference", path=str(reference)),
+                LibraryRoot(root_id="destination", role="destination", path=str(destination)),
+            ]
+        ),
+    )
+
+
+@pytest.mark.parametrize("audited", ["reference", "reference/album", "."])
+def test_audit_correction_never_touches_a_protected_reference(tmp_path: Path, audited: str) -> None:
+    reference = tmp_path / "reference"
+    photo = reference / "album" / "wrong" / "photo.jpg"
+    _jpeg(photo)
+    config = _library_with_reference(tmp_path, reference)
+    service = LibraryAuditService(tmp_path / "state" / "audit.sqlite3")
+    report = service.run((tmp_path / audited).resolve(), config=config)
+    finding = next(item for item in report.findings if item.category == "placement_inconsistency")
+
+    with pytest.raises(ValueError, match="protected reference"):
+        service.plan(report, (finding.finding_id,), config=config)
+
+    assert photo.exists()
+
+
+def test_executor_refuses_a_root_that_became_a_reference_after_planning(tmp_path: Path) -> None:
+    root = tmp_path / "library"
+    photo = root / "wrong" / "photo.jpg"
+    _jpeg(photo)
+    config = Config(
+        source_directory=str(tmp_path / "input"),
+        target_directory=str(root),
+        sort_criteria=["year"],
+    )
+    service = LibraryAuditService(tmp_path / "state" / "audit.sqlite3")
+    report = service.run(root, config=config)
+    finding = next(item for item in report.findings if item.category == "placement_inconsistency")
+    manifest = service.plan(report, (finding.finding_id,), config=config)
+
+    with pytest.raises(ValueError, match="protected reference"):
+        execute_manifest(manifest, state_root=tmp_path / "execution", protected_roots=(root,))
+
+    assert photo.exists()
+    assert not (tmp_path / "execution").exists()
+
+
+def _misplaced_unit(tmp_path: Path) -> tuple[Path, Config, LibraryAuditService]:
+    root = tmp_path / "library"
+    _jpeg(root / "wrong" / "photo.jpg")
+    (root / "wrong" / "photo.xmp").write_text("edits")
+    (root / "wrong" / "photo.jpg.xmp").write_text("other edits")
+    (root / "wrong" / "photo.mov").write_bytes(b"motion part")
+    config = Config(
+        source_directory=str(tmp_path / "input"),
+        target_directory=str(root),
+        sort_criteria=["year"],
+    )
+    return root, config, LibraryAuditService(tmp_path / "state" / "audit.sqlite3")
+
+
+def test_audit_correction_moves_the_whole_media_unit(tmp_path: Path) -> None:
+    root, config, service = _misplaced_unit(tmp_path)
+    year = str(datetime.now().year)
+
+    report = service.run(root, config=config)
+    placements = [item for item in report.findings if item.category == "placement_inconsistency"]
+    # The motion part follows its photo and is not offered as its own correction.
+    assert [item.relative_path for item in placements] == ["wrong/photo.jpg"]
+    manifest = service.plan(report, (placements[0].finding_id,), config=config)
+    execute_manifest(manifest, state_root=tmp_path / "execution", protected_roots=())
+
+    assert manifest.actions[0].companion_role is None
+    assert sorted(path.name for path in (root / year).iterdir()) == [
+        "photo.jpg",
+        "photo.jpg.xmp",
+        "photo.mov",
+        "photo.xmp",
+    ]
+    assert not list((root / "wrong").iterdir())
+
+
+def test_audit_correction_is_refused_when_a_companion_name_is_taken(tmp_path: Path) -> None:
+    root, config, service = _misplaced_unit(tmp_path)
+    year = str(datetime.now().year)
+    (root / year).mkdir()
+    (root / year / "photo.xmp").write_text("someone else's edits")
+    report = service.run(root, config=config)
+    finding = next(item for item in report.findings if item.category == "placement_inconsistency")
+
+    with pytest.raises(ValueError, match="already exists"):
+        service.plan(report, (finding.finding_id,), config=config)
+
+
+def test_audit_correction_respects_leave_in_place(tmp_path: Path) -> None:
+    root, config, service = _misplaced_unit(tmp_path)
+    config.companion_handling = "leave_in_place"
+    report = service.run(root, config=config)
+    finding = next(item for item in report.findings if item.relative_path == "wrong/photo.jpg")
+
+    manifest = service.plan(report, (finding.finding_id,), config=config)
+
+    assert [action.source.relative_path for action in manifest.actions] == ["wrong/photo.jpg"]

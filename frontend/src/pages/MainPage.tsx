@@ -19,6 +19,7 @@ import { FiActivity, FiArrowLeft } from "react-icons/fi";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { FolderBrowserDialog } from "@/components/FolderBrowserDialog";
 import { ExecutePreflight, OperationCenter } from "@/components/OperationCenter";
+import { PlanRecoveryNotice } from "@/components/PlanRecoveryNotice";
 import { RecoveryBanner } from "@/components/RecoveryBanner";
 import { StageShell, type StageNav } from "@/components/StageShell";
 import { StateView } from "@/components/StateView";
@@ -38,7 +39,6 @@ import { SourcesScreen } from "@/components/screens/SourcesScreen";
 import { Button } from "@/components/ui/button";
 import { Modal, ModalBody, ModalHeader } from "@/components/ui/modal";
 import { useToast } from "@/context/toast-context";
-import { useAcknowledgeRecovery } from "@/hooks/useAcknowledgeRecovery";
 import { useAnalysis } from "@/hooks/useAnalysis";
 
 import { planImpactFingerprint, usePlanImpact } from "@/hooks/usePlanImpact";
@@ -54,6 +54,7 @@ import { useRootProbes } from "@/hooks/useRootProbes";
 import { usePreview } from "@/hooks/usePreview";
 import { useSorting } from "@/hooks/useSorting";
 import { useStartupProgress } from "@/hooks/useStartupProgress";
+import { useStartupRecovery } from "@/hooks/useStartupRecovery";
 import { useTheme } from "@/hooks/useTheme";
 import { useUpdateCheck } from "@/hooks/useUpdateCheck";
 import { useI18n } from "@/i18n/I18nContext";
@@ -69,7 +70,6 @@ import {
 } from "@/lib/runDecisions";
 import { activeCards, blockingConflicts, rootCards, validateRoots } from "@/lib/sourcesStage";
 import { stageComplete, type StageInputs, type StageKey, type StageState } from "@/lib/stageModel";
-import { startBlock } from "@/lib/startupRecovery";
 import { isTauri } from "@/lib/utils";
 import { invalidationForConfigPatch } from "@/lib/workflowInvalidation";
 import {
@@ -170,13 +170,15 @@ export default function MainPage({ onReady }: { onReady?: () => void }) {
     enabled: health?.status === "ok",
     staleTime: 30_000,
   });
-  const { data: diagnostics, isError: diagnosticsError } = useQuery({
-    queryKey: ["diagnostics"],
-    queryFn: () => api.diagnostics(),
-    enabled: health?.status === "ok",
-    refetchInterval: (query) =>
-      query.state.data?.recovery?.blocks_mutations === true ? 1_500 : 10_000,
-  });
+  const {
+    diagnostics,
+    diagnosticsError,
+    recoveryOperations,
+    workBlocked,
+    recoveryReason,
+    acknowledgeRecovery,
+    acknowledging,
+  } = useStartupRecovery(health?.status === "ok");
 
   /**
    * A new plan invalidates the acknowledgement it was going to be run under,
@@ -212,20 +214,6 @@ export default function MainPage({ onReady }: { onReady?: () => void }) {
   const externalTaskActive =
     activeTask !== null && !["analysis", "preview", "sort"].includes(activeTask.operation_kind);
   const isAnyRunning = analysis.loading || preview.loading || isSorting || externalTaskActive;
-  const recoveryOperations = useMemo(() => diagnostics?.recovery_operations ?? [], [diagnostics]);
-  const recoveryBlock = startBlock(recoveryOperations);
-  // While leftovers are being checked the backend refuses every media change.
-  const recoveryRunning = diagnostics?.recovery?.blocks_mutations === true;
-  const workBlocked = recoveryBlock.blocked || recoveryRunning;
-  const recoveryReason = recoveryBlock.headlineKey
-    ? tCount(recoveryBlock.headlineKey, recoveryBlock.decisionCount)
-    : recoveryRunning
-      ? t("recovery.running")
-      : null;
-  const acknowledgeRecovery = useAcknowledgeRecovery((error) =>
-    toast(extractErrorMessage(error, t("recovery.acknowledgeFailed")).message, "error"),
-  );
-
   const initialProgressRestored = useInitialProgressRestoration({
     diagnosticsReady: diagnostics !== undefined,
     activeTask,
@@ -695,30 +683,13 @@ export default function MainPage({ onReady }: { onReady?: () => void }) {
         <RecoveryBanner
           key={operation.operation_id}
           operation={operation}
-          acknowledging={acknowledgeRecovery.isPending}
-          onAcknowledge={() => acknowledgeRecovery.mutate(operation.operation_id)}
+          acknowledging={acknowledging}
+          onAcknowledge={() => acknowledgeRecovery(operation.operation_id)}
           onOpenReport={() => setHistoryOpen(true)}
         />
       ))}
       {preview.recoveryFailure && (
-        <StateView
-          variant="warning"
-          compact
-          title={t("review.persistence.recoveryTitle")}
-          detail={preview.recoveryFailure.message}
-          action={
-            preview.recoveryFailure.refusal === "unavailable" ? (
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={preview.recoveryFailure.retrying}
-                onClick={preview.retryRecovery}
-              >
-                {t("state.retry")}
-              </Button>
-            ) : undefined
-          }
-        />
+        <PlanRecoveryNotice failure={preview.recoveryFailure} onRetry={preview.retryRecovery} />
       )}
       {updateInfo?.update_available && <UpdateBanner info={updateInfo} />}
       {healthError && (

@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING, Any
 from app.background_tasks.task_manager import CancellationToken
 from app.core.config import Config
 from app.core.logging_config import get_logger
+from app.core.paths import path_identity_key
 from app.services.destination import CONTEXTUAL_COPY_FOLDER, RECOGNIZED_SET_ASIDE_FOLDERS
 from app.services.duplicate_service import (
     DuplicateCheckCancelled,
@@ -40,6 +41,7 @@ from app.utils.path_utils import is_windows_system_directory
 
 if TYPE_CHECKING:
     from app.background_tasks.task_manager import Task
+    from app.core.library_validation import ValidatedLibraryProfile
 
 logger = get_logger(__name__)
 
@@ -82,6 +84,61 @@ def _is_within(candidate: str, root: Path) -> bool:
         return Path(candidate).resolve(strict=False).is_relative_to(root.resolve(strict=False))
     except (OSError, ValueError):
         return False
+
+
+def _scope_key(path: str | Path) -> str:
+    # Rows are written from canonical roots, so a spelling comparison is exact
+    # and costs nothing, unlike resolving every indexed file again.
+    return path_identity_key(str(path)).replace("\\", "/").rstrip("/")
+
+
+def _scope_rank(path: str, roots: Sequence[str] | None, excluded: Sequence[str]) -> int | None:
+    key = _scope_key(path)
+    if any(key == item or key.startswith(f"{item}/") for item in excluded):
+        return None
+    if roots is None:
+        return 0
+    return next(
+        (rank for rank, root in enumerate(roots) if key.startswith(f"{root}/")),
+        None,
+    )
+
+
+def is_covered_by(path: str, roots: Sequence[Path]) -> bool:
+    """Whether an indexed file lies in one of ``roots``."""
+    return _scope_rank(path, [_scope_key(root) for root in roots], ()) is not None
+
+
+def comparison_registry(
+    index: DedupIndex,
+    library: ValidatedLibraryProfile,
+    duplicates: DuplicateService,
+    *,
+    perceptual: bool,
+    sample_video: bool,
+    cancel_event: CancellationToken | None = None,
+    task: Task | None = None,
+) -> DuplicateRegistry:
+    """Everything a file may already be covered by: the destination, then references.
+
+    Preview and run both build it here. They once disagreed about references, so
+    Review promised copies that the run then did not make.
+    """
+    roots = [item for item in (library.destination, *library.references) if item is not None]
+    for item in roots:
+        index.refresh(
+            item.canonical_path,
+            duplicates,
+            perceptual=perceptual,
+            sample_video=sample_video,
+            cancel_event=cancel_event,
+            task=task,
+            exclusions=item.exclusions,
+        )
+    return index.load_registry(
+        [item.canonical_path for item in roots],
+        exclusions=[path for item in roots for path in item.exclusions],
+    )
 
 
 class DedupIndex:
@@ -143,6 +200,7 @@ class DedupIndex:
         sample_video: bool,
         cancel_event: CancellationToken | None = None,
         task: Task | None = None,
+        exclusions: Sequence[Path] = (),
     ) -> RefreshStats:
         """Bring the index in line with what is actually in the destination.
 
@@ -157,6 +215,7 @@ class DedupIndex:
         media, issues, enumeration_cancelled = self._destination_media(
             dest_root,
             cancel_event=cancel_event,
+            exclusions=exclusions,
         )
         if task is not None:
             task.update_progress(0, total=len(media))
@@ -345,6 +404,7 @@ class DedupIndex:
         dest_root: Path,
         *,
         cancel_event: CancellationToken | None = None,
+        exclusions: Sequence[Path] = (),
     ) -> tuple[list[Path], list[TraversalIssue], bool]:
         """All media files under the destination, minus quarantine outcomes."""
         if not dest_root.is_dir():
@@ -352,6 +412,7 @@ class DedupIndex:
         results: list[Path] = []
         issues: list[TraversalIssue] = []
         stack: list[tuple[Path, bool]] = [(dest_root, True)]
+        excluded = {_scope_key(path) for path in exclusions}
         while stack:
             current, is_root = stack.pop()
             if cancel_event is not None and cancel_event.is_set():
@@ -379,6 +440,8 @@ class DedupIndex:
                 if (is_root and entry.name in _EXCLUDED_TOP_LEVEL_DIRS) or (
                     entry.name == CONTEXTUAL_COPY_FOLDER
                 ):
+                    continue
+                if excluded and _scope_key(entry) in excluded:
                     continue
                 try:
                     if entry.is_file():
@@ -440,15 +503,31 @@ class DedupIndex:
     # Loading                                                               #
     # ------------------------------------------------------------------ #
 
-    def load_registry(self) -> DuplicateRegistry:
-        """Materialise the index as a read-only DuplicateRegistry."""
+    def load_registry(
+        self, roots: Sequence[Path] | None = None, *, exclusions: Sequence[Path] = ()
+    ) -> DuplicateRegistry:
+        """Materialise the rows of the given roots as a read-only registry.
+
+        The index outlives a configuration: it still holds rows of a reference
+        that was removed or skipped, and of an earlier destination. Those files
+        cover nothing any more, so a match against them would silently leave a
+        source unsorted. Earlier roots win when content exists in several.
+        Without ``roots`` every row is returned, whatever it belonged to.
+        """
         import imagehash
 
         registry = DuplicateRegistry()
+        scope = None if roots is None else [_scope_key(root) for root in roots]
+        excluded = [_scope_key(path) for path in exclusions]
         with self._connect() as conn:
-            for row in conn.execute(
-                "SELECT path, sha256, phash, mean_rgb, video_frames FROM files ORDER BY path"
-            ):
+            rows = [
+                (rank, row)
+                for row in conn.execute(
+                    "SELECT path, sha256, phash, mean_rgb, video_frames FROM files ORDER BY path"
+                )
+                if (rank := _scope_rank(row["path"], scope, excluded)) is not None
+            ]
+            for _rank, row in sorted(rows, key=lambda item: item[0]):
                 path = row["path"]
                 # Stable lexical order gives deterministic destination tie-breaking.
                 registry.exact.setdefault(row["sha256"], path)

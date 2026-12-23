@@ -16,7 +16,7 @@ from app.api.schemas import (
 )
 from app.background_tasks.task_manager import Task
 from app.core.config_fingerprint import config_fingerprint
-from app.core.exceptions import ConflictError, TaskNotFoundError
+from app.core.exceptions import ConflictError, LibraryProfileError, TaskNotFoundError
 from app.core.filesystem_capabilities import (
     FilesystemCapabilityReport,
     probe_filesystem_capabilities,
@@ -30,7 +30,7 @@ from app.core.plan_store import (
     UnsupportedPlanStoreVersionError,
 )
 from app.core.provenance import OutcomeProvenance
-from app.core.run_scope import apply_run_scope
+from app.core.run_scope import AppliedRunScope, apply_run_scope
 from app.core.sort_plan import (
     FrozenSortImpact,
     FrozenSortPlan,
@@ -207,6 +207,28 @@ class PlanRecoveryResponse(BaseModel):
     reviewed_sets: list[ReviewedSet]
     preview_result: dict[str, JsonValue]
     review_state: PlanReviewState | None
+    #: The folders this plan was made without. Every later request about the
+    #: plan (impact, placements, start) must send the same ids back.
+    excluded_root_ids: list[str]
+    excluded_roots: list[str]
+
+
+def _recovered_scope(container: Any, plan_id: str, snapshot: dict[str, Any]) -> AppliedRunScope:
+    """Re-apply the "skip this run" choice the plan was previewed with."""
+    ids = snapshot.get("excluded_root_ids", [])
+    paths = snapshot.get("excluded_roots", [])
+    try:
+        if not isinstance(ids, list) or not all(isinstance(item, str) for item in ids):
+            raise LibraryProfileError("the stored scope is not a list of folder ids")
+        scope = apply_run_scope(container.config, ids)
+        if list(scope.excluded_paths) != paths:
+            raise LibraryProfileError("a skipped folder now has another path")
+    except LibraryProfileError as exc:
+        raise ConflictError(
+            "The reviewed plan is stale because the folders it skipped changed.",
+            details={"reason": "stale_plan_scope", "plan_id": plan_id},
+        ) from exc
+    return scope
 
 
 def _recover_plan(container: Any, plan_id: str) -> PlanRecoveryResponse:
@@ -241,7 +263,8 @@ def _recover_plan(container: Any, plan_id: str) -> PlanRecoveryResponse:
             "The durable Review snapshot does not belong to this frozen plan.",
             details={"reason": "stale_review_snapshot", "plan_id": plan_id},
         )
-    current_config = config_fingerprint(container.config)
+    scope = _recovered_scope(container, plan_id, stored.preview_result)
+    current_config = config_fingerprint(scope.config)
     if plan.config_fingerprint != current_config:
         raise ConflictError(
             "The reviewed plan is stale because configuration changed.",
@@ -256,7 +279,7 @@ def _recover_plan(container: Any, plan_id: str) -> PlanRecoveryResponse:
     # large destination; starting the plan does that before it changes a file.
     if plan.destination_shape is not None and not destination_still_as_planned(
         plan.destination_shape,
-        destination_shape(Path(container.config.target_directory)),
+        destination_shape(Path(scope.config.target_directory)),
     ):
         raise ConflictError(
             "The reviewed plan is stale because the destination changed.",
@@ -301,6 +324,8 @@ def _recover_plan(container: Any, plan_id: str) -> PlanRecoveryResponse:
         reviewed_sets=list(plan.reviewed_sets),
         preview_result=stored.preview_result,
         review_state=review_state,
+        excluded_root_ids=list(scope.excluded_root_ids),
+        excluded_roots=list(scope.excluded_paths),
     )
 
 

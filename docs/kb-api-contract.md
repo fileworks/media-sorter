@@ -111,10 +111,37 @@ and filesystem are unchanged. Missing plans and changed source/config scope
 return the same 409 conflicts as impact. Execution still enforces its additional
 source, destination, space and mutation-authorization gates.
 
+`reviewed_sets` may name files for which the plan has no transfer (already in the
+destination or a reference, kept in place, duplicate check unresolved). A set in which
+nothing is transferred has no effect and never blocks a run. Otherwise a file without a
+transfer keeps its source, and the decision is refused if it would need one for it. These
+409 `details.reason` values apply to `/sorting/impact`, `/sorting/placements` and
+`/sorting/start`, before anything is written:
+
+| `details.reason` | Meaning |
+|---|---|
+| `unplanned_review_decision` | the preview never saw `source_path` |
+| `unsupported_no_action_decision` | `source_path` has no transfer, but the decision needs one |
+| `incomplete_review_decision` | the kept `source_path` is a copy of `missing_path`, which the decision does not set aside |
+| `contradictory_review_decisions` | two sets give `source_path` different outcomes; send one agreed decision |
+| `incompatible_companions` | the two sides carry different companion files |
+
+The run follows the derived plan: a file Review set aside goes to `_copies/` even when it
+only looks like the kept file.
+
 The frontend query is keyed by plan, scope and decisions. It clears old reviewed
 destinations while resolving a new choice, blocks execution on pending/error
 resolution, and refreshes open comparisons without changing their pair order.
 No-action/reference rows retain their source and never invent a placement.
+
+## Recovering a reviewed plan
+
+`GET /sorting/plans/{plan_id}/recovery` restores the scope the plan was previewed with:
+it re-applies the skipped folders stored in the snapshot before comparing configuration,
+destination and sources, and returns them as `excluded_root_ids` and `excluded_roots`.
+Clients must send those ids as `excluded_roots` with every later impact, placements and
+start request. A skipped folder that was removed or points elsewhere returns 409
+`details.reason: "stale_plan_scope"`.
 
 ## Desktop shutdown
 

@@ -639,3 +639,66 @@ class TestRunScope:
         by_source = {Path(a.source_path).name: a for a in second_run.actions}
         assert by_source["a.jpg"].disposition == "sort"
         assert by_source["b.jpg"].disposition == "quarantine"
+
+
+# --------------------------------------------------------------------------- #
+# 5. Cost                                                                      #
+# --------------------------------------------------------------------------- #
+
+
+def _planned_action(source: Path, destination: Path, **fields: Any) -> FrozenSortAction:
+    values: dict[str, Any] = {
+        "source_path": str(source),
+        "source_fingerprint": "v2:test",
+        "destination_path": str(destination),
+        "reviewed_destination_path": str(destination),
+        "kind": "copy",
+        "source_effect": "retained",
+        "expected_size_bytes": 1,
+        "disposition": "sort",
+        "would_be_destination_path": str(destination),
+    }
+    return FrozenSortAction(**{**values, **fields})
+
+
+def test_each_decision_costs_only_the_files_it_names(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every decision used to resolve every planned path again: hours for a real library."""
+    source, destination = tmp_path / "source", tmp_path / "sorted"
+    actions, sets = [], []
+    for index in range(60):
+        keeper = source / f"a{index}.jpg"
+        copy = source / f"b{index}.jpg"
+        actions.append(_planned_action(keeper, destination / "2024" / keeper.name))
+        actions.append(
+            _planned_action(
+                copy,
+                destination / "_copies" / "2024" / f"a{index} — from source.jpg",
+                kind="quarantine",
+                disposition="quarantine",
+                keeper_path=str(keeper),
+                would_be_destination_path=str(destination / "2024" / copy.name),
+                source_root=str(source),
+                destination_root=str(destination),
+            )
+        )
+        sets.append(ReviewedSet(keep=str(copy), demote=(str(keeper),)))
+    plan = build_frozen_sort_plan([], _config(tmp_path)).model_copy(
+        update={"actions": tuple(actions)}
+    )
+    resolved = 0
+    real_resolve = Path.resolve
+
+    def counting(self: Path, strict: bool = False) -> Path:
+        nonlocal resolved
+        resolved += 1
+        return real_resolve(self, strict=strict)
+
+    monkeypatch.setattr(Path, "resolve", counting)
+
+    derived = plan.with_reviewed_sets(sets, source_root=source)
+
+    assert resolved <= 5 * len(actions)
+    assert sum(action.disposition == "sort" for action in derived.actions) == 60
+    assert len({action.destination_path for action in derived.actions}) == len(actions)

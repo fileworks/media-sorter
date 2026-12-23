@@ -162,12 +162,15 @@ def test_existing_keeper_leaves_incoming_unit_intact_without_false_failure(
         assert _wait_for_completion(client, task_id)["status"] == "completed"
         report = client.get(f"/api/sorting/{task_id}/report").json()
         assert report["failed"] == 0 and report["incomplete_units"] == 0, report
-        assert report["outcome"] == "completed", report
+        # Nothing failed, but these edits are nowhere in the library: say so.
+        assert report["outcome"] == "completed_with_warnings", report
+        assert report["uncovered_companions"] == 1
         saved = client.get(f"/api/reports/{report['operation_id']}").json()
         primary = next(item for item in saved["files"] if item["companion_role"] is None)
         assert primary["duplicate_of"] == str(keeper)
         companion = next(item for item in saved["files"] if item["companion_role"] is not None)
-        assert companion["status"] == "kept_in_place" and companion["dest_path"] is None
+        assert companion["status"] == "companion_left_in_place"
+        assert companion["dest_path"] is None and companion["error_message"]
     assert all(path.read_bytes() == content for path, content in originals.items())
     assert {path for path in baseline.rglob("*") if path.is_file()} == {
         path for path in originals if path.is_relative_to(baseline)

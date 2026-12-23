@@ -35,6 +35,20 @@ alone decides the date, route, rename, collision suffix, and duplicate outcome. 
 commits first; each companion then uses the same destination stem and the same
 verified-transfer contract.
 
+A unit takes one name as a whole. If either the main file's or a companion's name is
+taken, the complete unit gets the same `_001` suffix, so two equally named sidecars both
+arrive.
+
+When a later run finds the main file already in the library, it compares each companion
+by content. A companion that is missing beside the unit's own earlier placement is
+planned explicitly and added by copy, also in Move mode. A different file under that name
+is never overwritten, and a companion is never attached to an identical file from another
+origin; both cases stay in the source and are reported.
+
+Repeating a copy run adds nothing to the review folders either. A file whose identical
+content is already at its place in `_undated`, `_junk`, `_corrupted` or `_copies`, plain
+or with a collision suffix, is reported as already in the library.
+
 If a companion cannot be verified, already committed members remain valid, the failing
 source is retained in Move mode, and the report names an `incomplete_unit`. A crash
 between members uses the existing manifest/journal reconciliation; it does not rely on a
@@ -85,7 +99,9 @@ A suggestion alone authorizes nothing. Every outstanding duplicate set must be
 resolved before execution. “Not duplicates” keeps each member at its own planned
 destination. A protected reference remains at its source path. **No file action
 planned** means there is no transfer for that file; deduplicate-only mode also
-leaves unique files at their source. Unsupported decisions are refused rather than
+leaves unique files at their source. A decision about files that need no transfer, for
+example on a second run, changes nothing for them. Two decisions that contradict each
+other about one file are refused before anything runs. Unsupported decisions are refused rather than
 silently turning a no-action file into a sorting operation.
 
 Extra copies are preserved, so moving them into `_copies/` on the same disk does

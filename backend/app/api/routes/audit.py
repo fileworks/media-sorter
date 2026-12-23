@@ -18,6 +18,7 @@ from app.core.config import Config
 from app.core.config_fingerprint import config_fingerprint
 from app.core.integrity import MutationManifest
 from app.core.paths import resolve_app_paths
+from app.core.root_guard import protected_roots
 from app.services.library_audit import AuditReport, AuditScope, LibraryAuditService
 from app.services.manifest_execution import execute_manifest
 
@@ -198,6 +199,7 @@ async def execute_audit_fixes(
             execute_manifest,
             manifest,
             state_root=resolve_app_paths().data_dir,
+            protected_roots=protected_roots(config),
         )
     except (OSError, ValueError) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
