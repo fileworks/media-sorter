@@ -144,6 +144,21 @@ describe("the queue's digit shortcuts are scoped to its own focus", () => {
     expect(onKeep).toHaveBeenCalledWith("set-1", "/b/set-1.jpg");
   });
 
+  it("announces the number that keeps each copy, in every order", () => {
+    for (const sort of ["name", "size"] as const) {
+      const onKeep = vi.fn();
+      const view = renderQueue(onKeep, sort);
+      const numbers = [...document.querySelectorAll("[data-copy-row]")].map((copy) => {
+        const labels = [...copy.querySelectorAll("button")].map((button) =>
+          button.getAttribute("aria-label"),
+        );
+        return Number(/press (\d)/.exec(labels.join())?.[1]);
+      });
+      expect(numbers, sort).toEqual([1, 2]);
+      view.unmount();
+    }
+  });
+
   it("ignores a digit typed while focus is outside the queue", () => {
     const onKeep = vi.fn();
     renderQueue(onKeep);

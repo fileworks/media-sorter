@@ -17,6 +17,12 @@ export function AiTagsInput({
     if (labels.some((l) => l.toLowerCase() === tag.toLowerCase())) return;
     onCommit([...labels, tag]);
   };
+  /** Enter, comma and leaving the field all mean "I finished this one". */
+  const commit = (input: HTMLInputElement) => {
+    const value = input.value;
+    input.value = "";
+    add(value);
+  };
   const remove = (tag: string) => onCommit(labels.filter((l) => l !== tag));
 
   return (
@@ -46,12 +52,11 @@ export function AiTagsInput({
           placeholder={t("config.input.addLabel")}
           aria-label={t("config.input.addLabel")}
           className="min-w-[8rem] flex-1"
+          onBlur={(e) => commit(e.currentTarget)}
           onKeyDown={(e) => {
             if (e.key === "Enter" || e.key === ",") {
               e.preventDefault();
-              const input = e.currentTarget;
-              add(input.value);
-              input.value = "";
+              commit(e.currentTarget);
             }
           }}
         />

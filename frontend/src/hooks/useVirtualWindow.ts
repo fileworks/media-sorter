@@ -62,6 +62,13 @@ interface VirtualWindowOptions {
   keyForIndex?: (index: number) => string;
   /** Identity of the ordered rows; invalidates measurements when rows move. */
   measurementKey?: unknown;
+  /**
+   * Row that stays rendered, with its neighbours, wherever the list is scrolled.
+   *
+   * For the row holding focus: removing it drops focus to the page, and without
+   * its neighbours Tab would jump to whatever happens to be on screen.
+   */
+  pinnedIndex?: number | null;
 }
 
 /**
@@ -79,6 +86,7 @@ export function useVirtualWindow({
   anchorKey = null,
   keyForIndex,
   measurementKey = count,
+  pinnedIndex = null,
 }: VirtualWindowOptions) {
   const scrollRef = useRef<HTMLDivElement>(null);
   // A keyed caller keeps its heights across reorders; an index-keyed one still
@@ -156,7 +164,7 @@ export function useVirtualWindow({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [count, estimateSize, keyOf, measurement, measurementVersion]);
 
-  const virtualItems = useMemo(() => {
+  const windowItems = useMemo<VirtualItem[]>(() => {
     if (count === 0) return [];
     if (layout.fixed) {
       const range = fixedWindow(count, scrollTop, viewportHeight, estimateSize, overscan);
@@ -177,6 +185,21 @@ export function useVirtualWindow({
     }
     return items;
   }, [count, estimateSize, layout, overscan, scrollTop, viewportHeight]);
+
+  const virtualItems = useMemo(() => {
+    if (pinnedIndex === null || windowItems.length === 0) return windowItems;
+    const first = windowItems[0].index;
+    const last = windowItems[windowItems.length - 1].index;
+    const pinned: VirtualItem[] = [];
+    for (let index = pinnedIndex - 1; index <= pinnedIndex + 1; index += 1) {
+      if (index < 0 || index >= count || (index >= first && index <= last)) continue;
+      const size = layout.fixed ? Math.max(estimateSize, 1) : layout.sizes[index];
+      pinned.push({ index, start: layout.fixed ? index * size : layout.starts[index], size });
+    }
+    if (pinned.length === 0) return windowItems;
+    // Document order is tab order.
+    return [...windowItems, ...pinned].sort((a, b) => a.index - b.index);
+  }, [count, estimateSize, layout, pinnedIndex, windowItems]);
 
   const measureElement = useCallback(
     (element: HTMLElement | null) => {

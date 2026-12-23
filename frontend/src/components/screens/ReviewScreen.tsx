@@ -40,6 +40,8 @@ import {
   catalogGroupsForRun,
   comparePair,
   planDuplicateSets,
+  rowMemberships,
+  sharedSetId,
   selectionActions,
   type ReviewRow,
 } from "@/lib/reviewRows";
@@ -266,7 +268,9 @@ export function ReviewScreen({
     () =>
       new Map(
         surface.rows.flatMap((row) =>
-          row.stack ? [[`${row.stack.id}\0${row.source}`, row.stack.memberId] as const] : [],
+          rowMemberships(row).map(
+            (stack) => [`${stack.id}\0${row.source}`, stack.memberId] as const,
+          ),
         ),
       ),
     [surface.rows],
@@ -380,8 +384,7 @@ export function ReviewScreen({
     (rows: [ReviewRow, ReviewRow] | null) => {
       if (rows === null) return;
       const [left, right] = rows;
-      const sharedSet =
-        left.stack !== null && left.stack.id === right.stack?.id ? left.stack.id : null;
+      const sharedSet = sharedSetId(left, right);
       const sharedEntry =
         sharedSet === null ? undefined : allSets.find((entry) => entry.id === sharedSet);
       const proposedRow = sharedEntry?.proposedKeeper ?? null;

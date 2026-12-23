@@ -6,6 +6,7 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { usePreview } from "@/hooks/usePreview";
+import { recoveredExclusions } from "@/lib/planRecovery";
 import { I18nProvider, useI18n } from "@/i18n/I18nContext";
 import {
   api,
@@ -66,6 +67,13 @@ function recovery(
     preview_result: result,
     review_state: null,
   };
+}
+
+/** The backend's 409 envelope, as axios delivers it. */
+function refusedBecause(reason: string): Error {
+  return Object.assign(new Error("Request failed with status code 409"), {
+    response: { status: 409, data: { code: "CONFLICT", details: { reason } } },
+  });
 }
 
 function wrapper() {
@@ -183,7 +191,7 @@ describe("completed preview recovery", () => {
     store(preview());
     localStorage.setItem("mediasort_review_state:plan-current", "{}");
     localStorage.setItem("mediasort_review_stop:plan-current", "review");
-    vi.spyOn(api, "recoverSortPlan").mockRejectedValue(new Error("destination changed"));
+    vi.spyOn(api, "recoverSortPlan").mockRejectedValue(refusedBecause("stale_recovery"));
 
     const { result } = renderHook(() => usePreview(), { wrapper: wrapper() });
 
@@ -193,6 +201,76 @@ describe("completed preview recovery", () => {
     expect(localStorage.getItem(STORAGE_KEY)).toBeNull();
     expect(localStorage.getItem("mediasort_review_state:plan-current")).toBeNull();
     expect(localStorage.getItem("mediasort_review_stop:plan-current")).toBeNull();
+  });
+
+  it.each([
+    ["a timeout", new Error("timeout of 30000ms exceeded")],
+    ["a server error", Object.assign(new Error("503"), { response: { status: 503, data: {} } })],
+    ["an unknown refusal", refusedBecause("something_new")],
+    ["a plan from a newer build", refusedBecause("unsupported_plan")],
+  ])("keeps the saved plan and its Review state after %s", async (_name, cause) => {
+    store(preview());
+    localStorage.setItem("mediasort_review_stop:plan-current", "plan");
+    vi.spyOn(api, "recoverSortPlan").mockRejectedValue(cause);
+
+    const { result } = renderHook(() => usePreview(), { wrapper: wrapper() });
+
+    await waitFor(() => expect(result.current.rehydrated).toBe(true));
+    expect(result.current.recoveryFailure?.refusal).toBe(
+      cause.message.includes("409") && JSON.stringify(cause).includes("unsupported_plan")
+        ? "newer_build"
+        : "unavailable",
+    );
+    expect(localStorage.getItem(STORAGE_KEY)).not.toBeNull();
+    expect(localStorage.getItem("mediasort_review_stop:plan-current")).toBe("plan");
+  });
+
+  it("restores the plan and its run scope when the retry succeeds", async () => {
+    store(preview());
+    const scoped = {
+      ...preview(),
+      excluded_root_ids: ["root-camera"],
+      excluded_roots: ["/camera"],
+    };
+    const recover = vi
+      .spyOn(api, "recoverSortPlan")
+      .mockRejectedValueOnce(new Error("timeout"))
+      .mockResolvedValue(recovery(undefined, undefined, scoped));
+    const onScope = vi.fn();
+
+    const { result } = renderHook(() => usePreview(null, onScope), { wrapper: wrapper() });
+    await waitFor(() => expect(result.current.recoveryFailure).not.toBeNull());
+    expect(onScope).not.toHaveBeenCalled();
+
+    act(() => result.current.retryRecovery());
+    await waitFor(() => expect(result.current.result?.plan_id).toBe("plan-current"));
+    expect(result.current.recoveryFailure).toBeNull();
+    expect(result.current.recovered).toBe(true);
+    expect(result.current.persistenceState).toBe("saved");
+    expect(onScope).toHaveBeenCalledExactlyOnceWith(["root-camera"]);
+    expect(recover.mock.calls[1][1]).toBeGreaterThan(30_000);
+  });
+
+  it("reads a scope recorded only as paths, and none as nothing left out", () => {
+    expect(recoveredExclusions({ excluded_roots: ["/camera"] })).toEqual(["/camera"]);
+    expect(recoveredExclusions({})).toEqual([]);
+  });
+
+  it("ignores a recovery that answers after the plan was given up", async () => {
+    store(preview());
+    let answer!: (value: PlanRecoveryResponse) => void;
+    vi.spyOn(api, "recoverSortPlan").mockReturnValue(
+      new Promise((resolve) => {
+        answer = resolve;
+      }),
+    );
+    const { result } = renderHook(() => usePreview(), { wrapper: wrapper() });
+    act(() => result.current.clear());
+    await act(async () => answer(recovery()));
+
+    expect(result.current.result).toBeNull();
+    expect(result.current.rehydrated).toBe(true);
+    expect(localStorage.getItem(STORAGE_KEY)).toBeNull();
   });
 
   it("does not re-run recovery when only the interface language changes", async () => {

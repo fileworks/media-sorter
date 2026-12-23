@@ -18,6 +18,12 @@ export function CategoryTagsInput({
     if (categories.some((c) => c.toLowerCase() === safe.toLowerCase())) return;
     onChange([...categories, safe]);
   };
+  /** Enter, comma and leaving the field all mean "I finished this one". */
+  const commit = (input: HTMLInputElement) => {
+    const value = input.value;
+    input.value = "";
+    add(value);
+  };
   const remove = (cat: string) => onChange(categories.filter((c) => c !== cat));
 
   return (
@@ -47,12 +53,11 @@ export function CategoryTagsInput({
           placeholder={t("config.input.addCategory")}
           aria-label={t("config.input.addCategory")}
           className="min-w-[8rem] flex-1"
+          onBlur={(e) => commit(e.currentTarget)}
           onKeyDown={(e) => {
             if (e.key === "Enter" || e.key === ",") {
               e.preventDefault();
-              const input = e.currentTarget;
-              add(input.value);
-              input.value = "";
+              commit(e.currentTarget);
             }
           }}
         />

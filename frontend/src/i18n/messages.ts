@@ -312,6 +312,8 @@ export const en = {
   "common.settingsUnavailable": "Settings unavailable — check the backend connection.",
   "config.saveFailed": "Settings were not saved",
   "config.saveFailedHelp": "Check the backend connection and try again.",
+  "config.unsavedBlocksPlan":
+    "Your settings could not be saved and checked, so no preview was started. Try again.",
   "config.loadFailedHelp": "Reconnect to the backend, then retry loading your settings.",
   "config.language.label": "Language",
   "config.vocabulary.restore": "Use bundled defaults",
@@ -406,6 +408,9 @@ export const en = {
   "backend.ready": "Ready",
   "backend.lost":
     "Lost connection to the MediaSorter engine. Reload to reconnect — if it keeps happening, restart the app.",
+  "backend.statusLost": "Progress cannot be read right now",
+  "backend.statusLostHelp":
+    "The operation was not stopped and may still be running. Checking again automatically.",
   "backend.browserLost":
     "Cannot reach the backend. Make sure it is running (`make backend`) and try reloading.",
   "analysis.failed": "Analysis failed",
@@ -1241,6 +1246,9 @@ export const en = {
     "The reviewed plan could not be verified and saved. Nothing can run until retry succeeds.",
   "review.persistence.recoveryFailed":
     "The saved reviewed plan is no longer recoverable. Generate a new preview.",
+  "review.persistence.recoveryTitle": "The saved plan could not be restored",
+  "review.persistence.recoveryUnavailable":
+    "The saved plan could not be checked right now. It is kept, with your choices. Starting a new scan or preview replaces it.",
   "review.persistence.stale":
     "The saved reviewed plan no longer matches its configuration or evidence. Generate a new preview.",
   "review.destination.pending": "Recalculating the reviewed destination…",
@@ -2021,6 +2029,8 @@ export const de: Record<MessageKey, string> = {
   "common.settingsUnavailable": "Einstellungen nicht verfügbar — Backend-Verbindung prüfen.",
   "config.saveFailed": "Einstellungen wurden nicht gespeichert",
   "config.saveFailedHelp": "Prüfe die Backend-Verbindung und versuche es erneut.",
+  "config.unsavedBlocksPlan":
+    "Deine Einstellungen konnten nicht gespeichert und geprüft werden, daher wurde keine Vorschau gestartet. Versuche es erneut.",
   "config.loadFailedHelp":
     "Stelle die Backend-Verbindung wieder her und lade die Einstellungen erneut.",
   "config.language.label": "Sprache",
@@ -2119,6 +2129,9 @@ export const de: Record<MessageKey, string> = {
   "backend.ready": "Bereit",
   "backend.lost":
     "Verbindung zur MediaSorter-Engine verloren. Zum erneuten Verbinden neu laden; falls das wiederholt passiert, die App neu starten.",
+  "backend.statusLost": "Der Fortschritt kann gerade nicht gelesen werden",
+  "backend.statusLostHelp":
+    "Der Vorgang wurde nicht gestoppt und läuft möglicherweise weiter. Die Abfrage wird automatisch wiederholt.",
   "backend.browserLost":
     "Backend nicht erreichbar. Stelle sicher, dass es läuft (`make backend`), und lade neu.",
   "analysis.failed": "Analyse fehlgeschlagen",
@@ -2987,6 +3000,9 @@ export const de: Record<MessageKey, string> = {
     "Der geprüfte Plan konnte nicht verifiziert und gespeichert werden. Bis ein erneuter Versuch erfolgreich ist, kann nichts ausgeführt werden.",
   "review.persistence.recoveryFailed":
     "Der gespeicherte geprüfte Plan kann nicht mehr wiederhergestellt werden. Erstelle eine neue Vorschau.",
+  "review.persistence.recoveryTitle": "Der gespeicherte Plan konnte nicht wiederhergestellt werden",
+  "review.persistence.recoveryUnavailable":
+    "Der gespeicherte Plan konnte gerade nicht geprüft werden. Er bleibt mit deinen Entscheidungen erhalten. Ein neuer Scan oder eine neue Vorschau ersetzt ihn.",
   "review.persistence.stale":
     "Der gespeicherte geprüfte Plan passt nicht mehr zu Konfiguration oder Nachweisen. Erstelle eine neue Vorschau.",
   "review.destination.pending": "Ziel für deine Entscheidung wird berechnet…",

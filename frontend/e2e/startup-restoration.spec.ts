@@ -70,6 +70,61 @@ for (const stop of ["plan", "review"] as const) {
   });
 }
 
+test("a plan whose check failed is kept, and a retry restores it with its skipped folder", async ({
+  page,
+}) => {
+  await stubBackend(page);
+  await page.addInitScript(
+    ({ result, analysis }) => {
+      localStorage.setItem(
+        "mediasort_completed_plan",
+        JSON.stringify({
+          schemaVersion: 3,
+          planId: result.plan_id,
+          configFingerprint: result.config_fingerprint,
+          analysis,
+        }),
+      );
+    },
+    { result: E2E_PREVIEW_RESULT, analysis: E2E_ANALYSIS },
+  );
+  // A switch, not a counter: development StrictMode mounts, and asks, twice.
+  let reachable = false;
+  await page.route("**/api/sorting/plans/e2e-plan/recovery", async (route) => {
+    if (!reachable) return route.fulfill({ status: 503, json: {} });
+    return route.fulfill({
+      json: {
+        plan_id: E2E_PREVIEW_RESULT.plan_id,
+        config_fingerprint: E2E_PREVIEW_RESULT.config_fingerprint,
+        destination_fingerprint: "destination",
+        source_fingerprints: {},
+        reviewed_sets: [],
+        preview_result: { ...E2E_PREVIEW_RESULT, excluded_root_ids: ["skipped-root"] },
+        review_state: null,
+      },
+    });
+  });
+  const scopes: unknown[] = [];
+  page.on("request", (request) => {
+    if (request.url().endsWith("/api/sorting/impact")) {
+      scopes.push(request.postDataJSON().excluded_roots);
+    }
+  });
+
+  await page.goto("/");
+  await expect(page.getByText("The saved plan could not be restored")).toBeVisible();
+  expect(
+    await page.evaluate(() => localStorage.getItem("mediasort_completed_plan")),
+  ).not.toBeNull();
+  reachable = true;
+  await page.getByRole("button", { name: "Try again" }).click();
+  await expect(page.locator('[data-stage-id="review"]')).toHaveAttribute("aria-current", "step");
+  await expect(page.getByText("The saved plan could not be restored")).toHaveCount(0);
+  await expect.poll(() => scopes.length).toBeGreaterThan(0);
+  // Every request about this plan repeats its scope, including the first one.
+  expect(scopes).toEqual(scopes.map(() => ["skipped-root"]));
+});
+
 test("startup waits for the running scan's first progress snapshot", async ({ page }) => {
   await stubBackend(page);
   await recordFirstScreens(page);

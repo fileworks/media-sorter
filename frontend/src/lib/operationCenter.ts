@@ -20,7 +20,7 @@ export interface OperationSummary {
   kind: "scan" | "preview" | "sort" | "review" | "cleanup" | "restore";
   startedAt: string;
   finishedAt: string | null;
-  outcome: OperationOutcome | null;
+  outcome: OperationOutcome | "unknown" | null;
   counts: {
     verified_success: number;
     warnings: number;
@@ -54,10 +54,9 @@ export function operationSummaries(
     kind: "sort" as const,
     startedAt: operation.started_at ?? operation.execution_date,
     finishedAt: operation.finished_at,
-    // Historical records can predate the explicit outcome enum. They remain
-    // visible in the center as needing attention instead of masquerading as a
-    // successful completed run.
-    outcome: operation.outcome === "unknown" ? "failed" : operation.outcome,
+    // Historical records can predate the explicit outcome enum. "unknown" stays
+    // that: it still counts as unread, but nothing says the run failed.
+    outcome: operation.outcome,
     counts: {
       verified_success: operation.files_sorted,
       warnings: operation.incomplete_units + operation.unmatched_companions,
@@ -166,6 +165,14 @@ export function centerBadge(state: CenterState): CenterBadge {
 }
 
 // ── Execute preflight ────────────────────────────────────────────────────────
+
+/** Free bytes at the destination, or null when the backend could not read them. */
+export function knownFreeBytes(
+  disk: { destination_free_bytes: number; free_space_known?: boolean } | null | undefined,
+): number | null {
+  // The backend sends 0 along with `free_space_known: false`; that 0 is not a size.
+  return disk == null || disk.free_space_known === false ? null : disk.destination_free_bytes;
+}
 
 export interface PreflightInput {
   /** A successful request for the exact current decision fingerprint. */

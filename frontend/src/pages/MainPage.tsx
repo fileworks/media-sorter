@@ -12,7 +12,7 @@
  * and then "preview" as two separate acts was asking them to know why.
  */
 
-import { Suspense, lazy, useCallback, useEffect, useMemo, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { FiActivity, FiArrowLeft } from "react-icons/fi";
 
@@ -72,6 +72,7 @@ import { startBlock } from "@/lib/startupRecovery";
 import { isTauri } from "@/lib/utils";
 import { invalidationForConfigPatch } from "@/lib/workflowInvalidation";
 import {
+  knownFreeBytes,
   operationSummaries,
   type OperationSummary,
   type PreflightInput,
@@ -118,6 +119,7 @@ export default function MainPage({ onReady }: { onReady?: () => void }) {
     updateConfig,
     saveError,
     retrySave,
+    settleConfig,
   } = useConfig();
   const { setLocale, locale, t, tCount } = useI18n();
 
@@ -137,7 +139,15 @@ export default function MainPage({ onReady }: { onReady?: () => void }) {
 
   const configDefaults = useConfigDefaults();
   const analysis = useAnalysis();
-  const preview = usePreview(analysis.result);
+  const adoptPlanScope = useCallback((excludedRoots: string[]) => {
+    setExcludedForRun((current) =>
+      current.length === excludedRoots.length &&
+      current.every((rootId, index) => rootId === excludedRoots[index])
+        ? current
+        : excludedRoots,
+    );
+  }, []);
+  const preview = usePreview(analysis.result, adoptPlanScope);
   // A restored plan brings its scan back with it. Everything that asks "has
   // this been scanned?" reads the same answer, so the stepper cannot say a
   // stage is complete while the screen behind it says nothing was scanned.
@@ -326,6 +336,12 @@ export default function MainPage({ onReady }: { onReady?: () => void }) {
    * run the moment the scan had been queued meant the button did nothing at all
    * on a fast scan, silently, which is the worst version of that.
    */
+  const planningRef = useRef(false);
+  // Read after the settings settled: a change saved meanwhile discards the scan.
+  const scanRef = useRef(scan);
+  useEffect(() => {
+    scanRef.current = scan;
+  }, [scan]);
   const buildPlan = useCallback(async (): Promise<boolean> => {
     if (recoveryBlock.blocked) {
       toast(recoveryReason ?? t("stage.recovery.blocked"), "warning");
@@ -334,7 +350,6 @@ export default function MainPage({ onReady }: { onReady?: () => void }) {
     // Whichever gate is closed, the toast says which one — the backend would
     // refuse the plan for exactly this reason, and repeating a generic folder
     // warning for a settings problem sends the user to the wrong screen.
-    const blocker = rootIssue ?? settingIssue;
     if (rootBlocker) {
       toast(
         t(`sources.conflict.${rootBlocker.kind}`, rootBlocker.params, rootBlocker.message),
@@ -342,11 +357,24 @@ export default function MainPage({ onReady }: { onReady?: () => void }) {
       );
       return false;
     }
-    if (blocker) {
-      toast(issueText(blocker), "warning");
-      return false;
+    if (planningRef.current) return false;
+    planningRef.current = true;
+    try {
+      const issues = await settleConfig();
+      if (issues === null) {
+        toast(t("config.unsavedBlocksPlan"), "error");
+        return false;
+      }
+      const current = splitValidation(issues);
+      const blocker = (excludedForRun.length === 0 && current.roots[0]) || current.settings[0];
+      if (blocker) {
+        toast(issueText(blocker), "warning");
+        return false;
+      }
+    } finally {
+      planningRef.current = false;
     }
-    if (scan === null) {
+    if (scanRef.current === null) {
       preview.clear();
       // A failure or cancellation is surfaced on Review; pressing on would
       // plan on nothing.
@@ -359,12 +387,10 @@ export default function MainPage({ onReady }: { onReady?: () => void }) {
     excludedForRun,
     issueText,
     preview,
-    scan,
     recoveryBlock,
     recoveryReason,
     rootBlocker,
-    rootIssue,
-    settingIssue,
+    settleConfig,
     t,
     toast,
   ]);
@@ -568,7 +594,7 @@ export default function MainPage({ onReady }: { onReady?: () => void }) {
     sourceMutations: impact?.source_mutations ?? 0,
     acknowledgedSourceMutations: impactAcknowledged,
     unresolvedFiles: impact?.unresolved_count ?? 0,
-    freeBytes: analysis.result?.disk_space.destination_free_bytes ?? null,
+    freeBytes: knownFreeBytes(analysis.result?.disk_space),
     requiredBytes: impact?.required_bytes ?? null,
     conversionWithoutOriginals: impact?.conversion_without_originals ?? 0,
     companionsLeftInPlace: impact?.companions_left_in_place ?? 0,
@@ -662,6 +688,26 @@ export default function MainPage({ onReady }: { onReady?: () => void }) {
           onOpenReport={() => setHistoryOpen(true)}
         />
       ))}
+      {preview.recoveryFailure && (
+        <StateView
+          variant="warning"
+          compact
+          title={t("review.persistence.recoveryTitle")}
+          detail={preview.recoveryFailure.message}
+          action={
+            preview.recoveryFailure.refusal === "unavailable" ? (
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={preview.recoveryFailure.retrying}
+                onClick={preview.retryRecovery}
+              >
+                {t("state.retry")}
+              </Button>
+            ) : undefined
+          }
+        />
+      )}
       {updateInfo?.update_available && <UpdateBanner info={updateInfo} />}
       {healthError && (
         <StateView
@@ -679,6 +725,15 @@ export default function MainPage({ onReady }: { onReady?: () => void }) {
           }
         />
       )}
+      {!healthError &&
+        (analysis.connectionLost || preview.connectionLost || sorting.connectionLost) && (
+          <StateView
+            variant="stale-derived"
+            compact
+            title={t("backend.statusLost")}
+            detail={t("backend.statusLostHelp")}
+          />
+        )}
       {saveFailure && (
         <StateView
           variant="error"
@@ -890,10 +945,7 @@ export default function MainPage({ onReady }: { onReady?: () => void }) {
                         onOpenSetting={(anchorId) => openSetting(anchorId, nav)}
                         onOpenSources={() => nav.go("sources")}
                         onOpenPlan={() => changeReviewView("plan")}
-                        onRerunPreview={() => {
-                          setRunDecisions(EMPTY_RUN_DECISIONS);
-                          void preview.generatePreview(excludedForRun);
-                        }}
+                        onRerunPreview={() => void buildPlan()}
                         onDecisionsChange={publishRunDecisions}
                       />
                     </Suspense>
