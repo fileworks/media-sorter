@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 
 import pytest
 
@@ -346,7 +347,9 @@ async def test_list_operations_includes_inserted_operation(
     assert operation["remaining_files"] == 0
 
 
-def _store_runs(db: DatabaseManager, runs: list[tuple[str, str, str, list[dict[str, str]]]]) -> None:
+def _store_runs(
+    db: DatabaseManager, runs: Sequence[tuple[str, str, str, Sequence[dict[str, str]]]]
+) -> None:
     with db._connect() as conn:
         for index, (run_id, source, dest, roots) in enumerate(runs):
             conn.execute(

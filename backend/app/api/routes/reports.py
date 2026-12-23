@@ -35,9 +35,7 @@ async def list_reports(
     ``search`` matches source and destination folders across the whole history;
     ``total`` then counts the matches, so paging stays correct.
     """
-    return await container.report_service.list_operations(
-        limit=limit, offset=offset, search=search
-    )
+    return await container.report_service.list_operations(limit=limit, offset=offset, search=search)
 
 
 @router.get("/reports/{operation_id}")
