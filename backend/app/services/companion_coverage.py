@@ -15,10 +15,12 @@ from pathlib import Path
 from typing import Literal
 
 from app.core.destination_paths import (
+    CONTEXTUAL_COPY_FOLDER,
     companion_destination,
     copy_destination,
     reservation_key,
 )
+from app.core.root_guard import is_within
 from app.services.verified_transfer import stream_sha256
 
 CoverageState = Literal["covered", "missing", "conflict", "unrelated"]
@@ -64,7 +66,14 @@ def companion_coverage(
     if would_be is not None and found != would_be and same_content(primary, would_be):
         # Several identical files exist; this unit's own name is the better witness.
         found = would_be
-    if _is_own_placement(primary, companions, found, would_be):
+    if is_within(destination_root / CONTEXTUAL_COPY_FOLDER, found) or _is_own_placement(
+        # The index never offers a set-aside copy. A match among them was looked
+        # up under this unit's own name.
+        primary,
+        companions,
+        found,
+        would_be,
+    ):
         return _compare(primary, companions, found, own=True)
     set_aside = _earlier_copies(primary, found, source_root, destination_root)
     for placement in (found, *set_aside):
@@ -74,6 +83,24 @@ def companion_coverage(
     if len(set_aside) == 1:
         return _compare(primary, companions, set_aside[0], own=True)
     return _compare(primary, companions, found, own=False)
+
+
+def existing_placement(source: Path, planned: Path) -> Path | None:
+    """The identical file an earlier run already put at ``planned``, if any.
+
+    The review folders are not part of the comparison index, so nothing else
+    recognises them; without this every further run added one more suffixed copy.
+    """
+    candidate = planned
+    number = 0
+    while True:
+        if same_content(source, candidate):
+            return candidate
+        # The first suffix is checked even when the plain name is free again.
+        if number and not candidate.exists():
+            return None
+        number += 1
+        candidate = planned.with_name(f"{planned.stem}_{number:03d}{planned.suffix}")
 
 
 def same_content(left: Path, right: Path) -> bool:

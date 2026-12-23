@@ -35,7 +35,11 @@ from app.services.ai.ai_tagging_service import AITaggingService
 from app.services.ai.category_classifier_service import CategoryClassifierService, CategoryResult
 from app.services.ai.video_sampling import InferenceCancelled, StopCheck, stop_check
 from app.services.catalog_indexing import index_library_roots
-from app.services.companion_coverage import CompanionCoverage, companion_coverage
+from app.services.companion_coverage import (
+    CompanionCoverage,
+    companion_coverage,
+    existing_placement,
+)
 from app.services.dedup_index import DedupIndex, comparison_registry, is_covered_by
 from app.services.destination import (
     build_dest_dir,
@@ -72,6 +76,9 @@ logger = get_logger(__name__)
 #: deliberately excluded: in `deduplicate_only` a file with no usable date is
 #: not a duplicate, so it stays exactly where it was found.
 _QUARANTINE_STATUSES = (PLANNED_QUARANTINE_STATUSES | {"corrupted", "failed"}) - {"suspicious_date"}
+
+#: Everything placed in a review folder, which the comparison index leaves out.
+_SET_ASIDE_STATUSES = PLANNED_QUARANTINE_STATUSES | {"corrupted", "failed"}
 
 
 class PreviewOutcomeStore:
@@ -428,6 +435,26 @@ class PreviewService:
             except InferenceCancelled:
                 break
             slots[idx] = item
+            if (
+                config.remove_duplicates
+                and config.duplicate_exact_enabled
+                and item.get("destination")
+                and item["status"] in _SET_ASIDE_STATUSES
+            ):
+                found = await asyncio.to_thread(
+                    existing_placement, units[idx].primary, Path(item["destination"])
+                )
+                if found is not None:
+                    item.update(
+                        status="already_in_destination",
+                        destination=None,
+                        quarantine_reason=None,
+                        duplicate_type="exact",
+                        duplicate_similarity=None,
+                        duplicate_of=str(found),
+                    )
+                    if isinstance(item.get("provenance"), dict):
+                        item["provenance"]["path"] = []
             if item.get("destination"):
                 proposed = Path(item["destination"])
                 reserved = reserve_destination(
@@ -856,8 +883,16 @@ class PreviewService:
                 # organize path is still recorded as `would_be_destination` so
                 # duplicate copies can use the same contextual `_copies`
                 # placement as the executor without pretending the keeper moves.
+                # A keeper an earlier run already set aside keeps its real name
+                # there, including a collision suffix.
                 keeper_destination = (
-                    keeper_item.get("destination") or keeper_item.get("would_be_destination")
+                    keeper_item.get("destination")
+                    or (
+                        keeper_item.get("duplicate_of")
+                        if keeper_item.get("covered_by") == "destination"
+                        else None
+                    )
+                    or keeper_item.get("would_be_destination")
                     if keeper_item
                     else None
                 )

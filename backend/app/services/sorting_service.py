@@ -801,6 +801,7 @@ class SortingService(SortingSupportMixin):
             return self._unresolved_unit_records(unit, operation_id, config, source_root)
         if planned_destinations is None:
             planned_destinations = {}
+        primary_was_planned = str(unit.primary) in planned_destinations
         primary = self._process_file(
             file_path=unit.primary,
             source_root=source_root,
@@ -872,7 +873,7 @@ class SortingService(SortingSupportMixin):
             records.append(companion)
             repair = (
                 planned_destinations.get(str(member.path))
-                if coverage and str(unit.primary) not in planned_destinations
+                if coverage and not primary_was_planned
                 else None
             )
             if repair is None and primary["status"] in {"already_in_destination", "kept_in_place"}:
@@ -1055,6 +1056,17 @@ class SortingService(SortingSupportMixin):
                     if planned_destinations is not None
                     else None
                 )
+                if self._recognise_set_aside(
+                    record,
+                    file_path,
+                    "junk",
+                    dest_root,
+                    source_root,
+                    config,
+                    planned_junk,
+                    planned_destinations,
+                ):
+                    return record
                 dest = self._quarantine_auto(
                     file_path,
                     "junk",
@@ -1283,6 +1295,10 @@ class SortingService(SortingSupportMixin):
                         source_root,
                         destination_root=dest_root,
                     )
+                    if self._already_placed(
+                        record, file_path, proposed, config, planned_destinations
+                    ):
+                        return record
                     reservations = (
                         reserved_destinations if reserved_destinations is not None else set()
                     )
@@ -1321,6 +1337,17 @@ class SortingService(SortingSupportMixin):
                     if planned_destinations is not None
                     else None
                 )
+                if self._recognise_set_aside(
+                    record,
+                    file_path,
+                    "junk",
+                    dest_root,
+                    source_root,
+                    config,
+                    reviewed_junk,
+                    planned_destinations,
+                ):
+                    return record
                 dest = self._quarantine_auto(
                     file_path,
                     "junk",
@@ -1349,6 +1376,17 @@ class SortingService(SortingSupportMixin):
                     if planned_destinations is not None
                     else None
                 )
+                if self._recognise_set_aside(
+                    record,
+                    file_path,
+                    "unknown",
+                    dest_root,
+                    source_root,
+                    config,
+                    reviewed_unknown,
+                    planned_destinations,
+                ):
+                    return record
                 dest = self._quarantine_auto(
                     file_path,
                     "unknown",
@@ -1376,6 +1414,17 @@ class SortingService(SortingSupportMixin):
                     if planned_destinations is not None
                     else None
                 )
+                if self._recognise_set_aside(
+                    record,
+                    file_path,
+                    "future",
+                    dest_root,
+                    source_root,
+                    config,
+                    reviewed_future,
+                    planned_destinations,
+                ):
+                    return record
                 dest = self._quarantine_auto(
                     file_path,
                     "future",
@@ -1674,6 +1723,17 @@ class SortingService(SortingSupportMixin):
                     if planned_destinations is not None
                     else None
                 )
+                if self._recognise_set_aside(
+                    record,
+                    file_path,
+                    "failed",
+                    dest_root,
+                    source_root,
+                    config,
+                    reviewed_failed,
+                    planned_destinations,
+                ):
+                    return record
                 dest = self._quarantine_auto(
                     file_path,
                     "failed",

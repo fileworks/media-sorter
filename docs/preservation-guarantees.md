@@ -45,6 +45,10 @@ planned explicitly and added by copy, also in Move mode. A different file under 
 is never overwritten, and a companion is never attached to an identical file from another
 origin; both cases stay in the source and are reported.
 
+Repeating a copy run adds nothing to the review folders either. A file whose identical
+content is already at its place in `_undated`, `_junk`, `_corrupted` or `_copies`, plain
+or with a collision suffix, is reported as already in the library.
+
 If a companion cannot be verified, already committed members remain valid, the failing
 source is retained in Move mode, and the report names an `incomplete_unit`. A crash
 between members uses the existing manifest/journal reconciliation; it does not rely on a

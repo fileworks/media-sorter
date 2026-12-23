@@ -30,6 +30,7 @@ from app.services.ai.category_classifier_service import (
     CategoryClassifierService,
     CategoryResult,
 )
+from app.services.companion_coverage import existing_placement
 from app.services.destination import (
     build_dest_dir,
     normalized_suffix,
@@ -494,6 +495,53 @@ class SortingSupportMixin:
         new_path = self._fs.find_available_filename(path.parent / new_name)
         path.rename(new_path)
         return new_path
+
+    def _recognise_set_aside(
+        self,
+        record: dict[str, Any],
+        file_path: Path,
+        reason: str,
+        dest_root: Path,
+        source_root: Path,
+        config: Config,
+        reviewed: Path | None,
+        planned_destinations: dict[str, Path] | None,
+    ) -> bool:
+        """Whether an earlier run already put this file in its review folder."""
+        if reviewed is not None:
+            return False
+        proposed = quarantine_dir(dest_root, reason, file_path, source_root) / file_path.name
+        if not self._already_placed(record, file_path, proposed, config, planned_destinations):
+            return False
+        record["would_be_destination"] = str(proposed)
+        return True
+
+    @staticmethod
+    def _already_placed(
+        record: dict[str, Any],
+        file_path: Path,
+        proposed: Path,
+        config: Config,
+        planned_destinations: dict[str, Path] | None,
+    ) -> bool:
+        """Settle ``record`` when identical content is already at ``proposed``."""
+        if not (config.remove_duplicates and config.duplicate_exact_enabled):
+            return False
+        found = existing_placement(file_path, proposed)
+        if found is None:
+            return False
+        if planned_destinations is not None:
+            # Copies of this file are set aside behind the name it really has.
+            planned_destinations[str(file_path)] = found
+        record.update(
+            status="already_in_destination",
+            dest_path=None,
+            duplicate_type="exact",
+            duplicate_similarity=None,
+            duplicate_of=str(found),
+            error_message=None,
+        )
+        return True
 
     def _quarantine_auto(
         self,
