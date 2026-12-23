@@ -10,6 +10,7 @@ CI host would skip them.
 from __future__ import annotations
 
 import os
+import sys
 import stat
 import tempfile
 from pathlib import Path
@@ -78,7 +79,7 @@ def link_directory(link: Path, target: Path) -> None:
 
     Junctions need no privilege, so these tests run on every Windows host.
     """
-    if os.name == "nt":
+    if sys.platform == "win32":
         import _winapi
 
         _winapi.CreateJunction(str(target), str(link))
