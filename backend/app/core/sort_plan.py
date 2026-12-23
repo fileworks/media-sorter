@@ -11,9 +11,9 @@ import hashlib
 import os
 import stat
 import uuid
-from collections.abc import Sequence
+from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, NamedTuple
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -107,6 +107,23 @@ def measured_identity(path: Path) -> tuple[str, int]:
     return _fingerprint_of(observed), observed.st_size
 
 
+#: Tokens of a destination that does not exist, for contents and for shape.
+MISSING_DESTINATION = "destination-v1:missing"
+_MISSING_SHAPE = "destination-shape-v1:missing"
+
+
+class DestinationCheckCancelled(Exception):
+    """The destination check was cancelled, so it says nothing either way."""
+
+
+class DestinationEvidence(NamedTuple):
+    #: Every entry with the hash of its bytes. This alone proves freshness.
+    fingerprint: str
+    #: Every entry with its size. A difference proves drift, equality proves
+    #: nothing: a same-size rewrite is only visible in the fingerprint.
+    shape: str
+
+
 def destination_fingerprint(root: Path) -> str:
     """Hash every destination entry and its current bytes.
 
@@ -116,11 +133,100 @@ def destination_fingerprint(root: Path) -> str:
     directories, symlinks, and the identity of special filesystem nodes, so
     those changes invalidate a frozen plan before execution.
     """
+    return measure_destination(root).fingerprint
+
+
+def measure_destination(
+    root: Path,
+    *,
+    is_cancelled: Callable[[], bool] | None = None,
+    on_progress: Callable[[int, int], None] | None = None,
+) -> DestinationEvidence:
+    """Read the whole destination once and return both freshness tokens.
+
+    Reading every byte can take hours, so it is cancellable between chunks and
+    reports ``(files read, bytes read)``.
+    """
+    contents: list[str] = []
+    shapes: list[str] = []
+    files = done = 0
+    if not _is_destination_directory(root):
+        return DestinationEvidence(MISSING_DESTINATION, _MISSING_SHAPE)
+    for entry, relative, described in _destination_entries(root):
+        if described is not None:
+            contents.append(described)
+            shapes.append(described)
+            continue
+        size = entry.stat(follow_symlinks=False).st_size
+        digest = hashlib.sha256()
+        with open(entry.path, "rb") as handle:
+            while chunk := handle.read(1024 * 1024):
+                if is_cancelled is not None and is_cancelled():
+                    raise DestinationCheckCancelled
+                digest.update(chunk)
+                done += len(chunk)
+                if on_progress is not None:
+                    on_progress(files, done)
+        files += 1
+        contents.append(f"file:{relative}:{digest.hexdigest()}")
+        shapes.append(f"file:{relative}:{size}")
+    return DestinationEvidence(
+        _destination_token("destination-v1", contents),
+        _destination_token("destination-shape-v1", shapes),
+    )
+
+
+def destination_shape(root: Path) -> str:
+    """The names, kinds and sizes in the destination, without reading a file."""
+    if not _is_destination_directory(root):
+        return _MISSING_SHAPE
+    return _destination_token(
+        "destination-shape-v1",
+        [
+            described or f"file:{relative}:{entry.stat(follow_symlinks=False).st_size}"
+            for entry, relative, described in _destination_entries(root)
+        ],
+    )
+
+
+def destination_still_as_planned(planned: str, live: str) -> bool:
+    """Whether *live* is the planned destination, comparing tokens of one kind.
+
+    A destination that did not exist may exist by now if it is empty: starting
+    the run creates it. The opposite is never accepted, because an existing
+    destination that disappeared is drift, or a disconnected volume.
+    """
+    if live == planned:
+        return True
+    version, _, state = planned.partition(":")
+    return state == "missing" and live == _destination_token(version, [])
+
+
+def stale_destination_error(plan_id: str) -> ConflictError:
+    """The one refusal for destination drift, at the start route and in the task."""
+    return ConflictError(
+        "The destination changed after preview; generate and review a new plan.",
+        details={"reason": "stale_destination", "plan_id": plan_id},
+    )
+
+
+def _is_destination_directory(root: Path) -> bool:
     if not root.exists():
-        return "destination-v1:missing"
+        return False
     if not root.is_dir() or root.is_symlink():
         raise OSError(f"destination is not a directory: {root}")
-    entries: list[str] = []
+    return True
+
+
+def _destination_token(version: str, entries: list[str]) -> str:
+    payload = "\n".join(sorted(entries)).encode("utf-8")
+    return f"{version}:" + hashlib.sha256(payload).hexdigest()
+
+
+def _destination_entries(
+    root: Path,
+) -> Iterator[tuple[os.DirEntry[str], str, str | None]]:
+    """Every entry with its description, or ``None`` for a regular file."""
     pending = [root]
     while pending:
         directory = pending.pop()
@@ -130,28 +236,24 @@ def destination_fingerprint(root: Path) -> str:
             path = Path(entry.path)
             relative = path.relative_to(root).as_posix()
             if entry.is_symlink():
-                entries.append(f"link:{relative}:{os.readlink(path)}")
+                yield entry, relative, f"link:{relative}:{os.readlink(path)}"
             elif entry.is_dir(follow_symlinks=False):
                 # Empty directories are real destination occupants. A newly
                 # created one can block a planned file path, and a rename or
                 # deletion is still freshness drift even when it has no files.
-                entries.append(f"dir:{relative}")
                 pending.append(path)
+                yield entry, relative, f"dir:{relative}"
             elif entry.is_file(follow_symlinks=False):
-                digest = hashlib.sha256()
-                with path.open("rb") as handle:
-                    while chunk := handle.read(1024 * 1024):
-                        digest.update(chunk)
-                entries.append(f"file:{relative}:{digest.hexdigest()}")
+                yield entry, relative, None
             else:
                 observed = entry.stat(follow_symlinks=False)
-                entries.append(
+                yield (
+                    entry,
+                    relative,
                     f"other:{relative}:{stat.S_IFMT(observed.st_mode):o}:"
                     f"{observed.st_dev}:{observed.st_ino}:"
-                    f"{getattr(observed, 'st_rdev', 0)}:{observed.st_size}"
+                    f"{getattr(observed, 'st_rdev', 0)}:{observed.st_size}",
                 )
-    payload = "\n".join(sorted(entries)).encode("utf-8")
-    return "destination-v1:" + hashlib.sha256(payload).hexdigest()
 
 
 class FrozenSortAction(BaseModel):
@@ -319,6 +421,9 @@ class FrozenSortPlan(BaseModel):
     catalog_generation: int = 0
     #: Complete destination token, separate from the input/reference catalog.
     destination_fingerprint: str | None = None
+    #: Names, kinds and sizes only. Lets a start refuse obvious drift at once;
+    #: the fingerprint above stays the only proof that nothing changed.
+    destination_shape: str | None = None
 
     def action_map(self) -> dict[str, FrozenSortAction]:
         return {action.identity: action for action in self.actions}
@@ -800,6 +905,7 @@ def build_frozen_sort_plan(
     *,
     catalog_generation: int = 0,
     destination_token: str | None = None,
+    is_cancelled: Callable[[], bool] | None = None,
 ) -> FrozenSortPlan:
     """Freeze preview outcomes and derive their impact from those same actions."""
     actions: list[FrozenSortAction] = []
@@ -942,10 +1048,13 @@ def build_frozen_sort_plan(
             )
 
     converts_media = config.convert_images or config.convert_videos
+    shape_token: str | None = None
     if destination_token is None and config.target_directory:
         try:
-            destination_token = destination_fingerprint(Path(config.target_directory))
-        except OSError:
+            destination_token, shape_token = measure_destination(
+                Path(config.target_directory), is_cancelled=is_cancelled
+            )
+        except (OSError, DestinationCheckCancelled):
             # The plan remains reviewable, but a live start will fail closed
             # because it has no complete destination evidence.
             destination_token = None
@@ -954,6 +1063,7 @@ def build_frozen_sort_plan(
         config_fingerprint=config_fingerprint(config),
         catalog_generation=catalog_generation,
         destination_fingerprint=destination_token,
+        destination_shape=shape_token,
         actions=tuple(actions),
         impact=build_impact(
             actions,

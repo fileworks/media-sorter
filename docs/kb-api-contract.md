@@ -45,7 +45,19 @@ uniform.
 3. POST the matching `/{task_id}/cancel` route. Cancellation is idempotent and
    cooperative: blocking traversal/signature work observes a thread-safe token;
    an in-flight verified file operation is allowed to finish consistently.
-4. `GET /sorting/{task_id}/report` → 409 while not completed, 404 if completed without a result.
+4. `/sorting/start` refuses with 409 before a task exists for everything it can judge
+   without reading media: `plan_required`, `missing_plan`, `stale_preview`, `stale_plan`,
+   `stale_catalog`, `destination_evidence_missing`, `stale_destination`,
+   `invalid_reviewed_tags` and `insufficient_space`. `stale_destination` covers entries
+   added, removed, renamed or resized since the preview, and a destination that is gone.
+   Proving that no file was rewritten needs every byte, so the task does that once, in
+   phase `validating`, with byte progress and cancellation, before it opens its journal or
+   changes a file. Drift found there ends the task as `failed` with
+   `failure.code: "CONFLICT"` and `failure.details.reason: "stale_destination"`. A
+   destination that did not exist during preview may exist by then if it is empty; an
+   existing destination that disappeared never passes. Plan recovery compares names and
+   sizes only and relies on the same proof at start.
+5. `GET /sorting/{task_id}/report` → 409 while not completed, 404 if completed without a result.
 
 Video preview items can report `duplicate_evaluation: "unknown"` with
 `duplicate_unknown_reason: "video_perceptual_not_computed"`. They have no reviewed

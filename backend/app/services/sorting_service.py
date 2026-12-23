@@ -25,7 +25,7 @@ from app.core.media_units import MediaUnit
 from app.core.paths import path_identity_key, resolve_app_paths
 from app.core.rules import normalized_key
 from app.core.run_scope import apply_run_scope
-from app.core.sort_plan import FrozenSortPlan, destination_fingerprint
+from app.core.sort_plan import FrozenSortPlan
 from app.services.ai.ai_tagging_service import AITaggingService
 from app.services.ai.category_classifier_service import CategoryClassifierService, CategoryResult
 from app.services.ai.video_sampling import InferenceCancelled, stop_check
@@ -76,6 +76,8 @@ from app.services.sorting_support import (
     SortingSupportMixin,
     operation_outcome,
     planned_category,
+    require_destination_not_vanished,
+    require_reviewed_destination,
     reviewed_ai_tags,
     root_identifier,
 )
@@ -281,6 +283,11 @@ class SortingService(SortingSupportMixin):
         authorization = authorize_config_mutations(config)
         library = await asyncio.to_thread(validate_configured_library, config)
         source_root = library.inputs[0].canonical_path
+        if frozen_plan is not None and not dry_run:
+            # Before the folder is created below, which would hide its absence.
+            await asyncio.to_thread(
+                require_destination_not_vanished, frozen_plan, config.target_directory
+            )
         if dry_run:
             if not config.target_directory.strip():
                 dest_root = await asyncio.to_thread(
@@ -370,17 +377,10 @@ class SortingService(SortingSupportMixin):
         collisions_reported = 0
         protected_roots = tuple(item.canonical_path for item in library.references)
         if frozen_plan is not None and not dry_run:
-            if frozen_plan.destination_fingerprint is None:
-                raise ValueError(
-                    "The reviewed plan has no destination-freshness evidence; "
-                    "generate and review a new plan."
-                )
-            live_destination = await asyncio.to_thread(destination_fingerprint, dest_root)
-            if live_destination != frozen_plan.destination_fingerprint:
-                raise ValueError(
-                    "The destination changed while execution was preparing; "
-                    "generate and review a new plan."
-                )
+            _transition_task(task, "validating")
+            await asyncio.to_thread(
+                require_reviewed_destination, frozen_plan, dest_root, cancel_signal, rich_task
+            )
         execution = (
             None
             if dry_run
