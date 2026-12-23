@@ -15,6 +15,7 @@ import pytest
 
 from app.background_tasks.task_manager import CancellationToken, Task
 from app.core.exceptions import SourceUnavailableError
+from app.core.sort_plan import destination_shape, measure_destination
 from app.services.dedup_index import DedupIndex
 from app.services.discovery import DiscoveryStats, TraversalRules, walk
 from app.services.duplicate_service import DuplicateService
@@ -306,6 +307,32 @@ def test_windows_system_folders_are_skipped_only_at_a_volume_root(tmp_path: Path
     assert result.partial is False
     assert catalogued == [str(kept.relative_to(drive))]
     assert indexed == [str(kept)]
+
+
+def test_windows_system_folders_do_not_block_or_change_the_destination_check(
+    tmp_path: Path,
+) -> None:
+    """They cannot be read and change on their own; the library did not change."""
+    drive = tmp_path / "drive"
+    drive.mkdir()
+    (drive / "photo.jpg").write_bytes(b"photo")
+    with patch("app.utils.path_utils.is_volume_root", lambda path: path == drive):
+        before = measure_destination(drive)
+        locked = drive / "System Volume Information"
+        locked.mkdir()
+        (locked / "tracking.log").write_bytes(b"x")
+        real_scandir = os.scandir
+
+        def guarded(path: object) -> object:
+            if Path(str(path)) == locked:
+                raise PermissionError("denied")
+            return real_scandir(path)  # type: ignore[call-overload]
+
+        with patch("app.core.sort_plan.os.scandir", guarded):
+            assert measure_destination(drive) == before
+            assert destination_shape(drive) == before.shape
+        (drive / "Trip").mkdir()
+        assert measure_destination(drive) != before
 
 
 def test_volume_root_detection_matches_the_host() -> None:

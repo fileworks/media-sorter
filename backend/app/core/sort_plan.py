@@ -35,6 +35,7 @@ from app.core.exceptions import ConflictError, PlanAuthorizationError
 from app.core.integrity import MutationActionKind, SourceEffect
 from app.core.paths import path_identity_key
 from app.core.provenance import OutcomeProvenance
+from app.utils.path_utils import is_windows_system_directory
 
 PlannedDisposition = Literal[
     "sort",
@@ -241,6 +242,10 @@ def _destination_entries(
             if entry.is_symlink():
                 yield entry, relative, f"link:{relative}:{os.readlink(path)}"
             elif entry.is_dir(follow_symlinks=False):
+                if is_windows_system_directory(path):
+                    # Windows keeps these for itself: they are often unreadable
+                    # and change without the library changing.
+                    continue
                 # Empty directories are real destination occupants. A newly
                 # created one can block a planned file path, and a rename or
                 # deletion is still freshness drift even when it has no files.
