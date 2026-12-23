@@ -106,6 +106,68 @@ def test_a_new_look_alike_can_follow_a_file_already_in_the_library(tmp_path: Pat
     assert result["outcome"] == "completed"
 
 
+@pytest.mark.parametrize("move", [False, True])
+@pytest.mark.parametrize("keep_all", [False, True])
+def test_companions_of_equally_named_units_stay_with_their_own_photo(
+    tmp_path: Path, move: bool, keep_all: bool
+) -> None:
+    """Two cameras number alike, so both inputs hold DCIM/IMG_001 with its own edits."""
+    library = Library(tmp_path)
+    second = tmp_path / "second"
+    first = photo(library.source / "DCIM" / "IMG_001.jpg", 1)
+    twin = copy(first, second / "DCIM" / "IMG_001.jpg")
+    first.with_suffix(".xmp").write_text("edits one")
+    twin.with_suffix(".xmp").write_text("edits two")
+    with library.running(library.config(inputs=[second], copy_instead_of_move=not move)):
+        preview = library.preview()
+        planned = next(item for item in preview["items"] if item["status"] == "duplicate")
+        other = Path(planned["duplicate_of"])
+        decision = _decide(Path(planned["source"]), other, keep_all=keep_all)
+        result = library.run(preview, reviewed_sets=[decision])
+
+    assert (result["outcome"], result["incomplete_units"]) == ("completed", 0)
+    texts = {
+        name: (library.destination / name).read_text()
+        for name in library.placed()
+        if name.endswith(".xmp")
+    }
+    promoted = "edits two" if Path(planned["source"]) == twin else "edits one"
+    demoted = ({"edits one", "edits two"} - {promoted}).pop()
+    assert len(library.placed()) == 4
+    assert sorted(texts.values()) == ["edits one", "edits two"]
+    if not keep_all:
+        assert texts["2024/IMG_001.xmp"] == promoted
+        assert next(t for n, t in texts.items() if n.startswith("_copies/")) == demoted
+
+
+def test_not_duplicates_withdraws_only_its_own_unit(tmp_path: Path) -> None:
+    library = Library(tmp_path)
+    second = tmp_path / "second"
+    first = photo(library.source / "DCIM" / "IMG_001.jpg", 1)
+    twin = copy(first, second / "DCIM" / "IMG_001.jpg")
+    for path in (first, twin):
+        path.with_suffix(".xmp").write_text(str(path))
+    # The same unit name again in a third input, planned as somebody else's copy.
+    third = tmp_path / "third"
+    other = photo(library.source / "other.jpg", 2)
+    unrelated = copy(other, third / "DCIM" / "IMG_001.jpg")
+    unrelated.with_suffix(".xmp").write_text("unrelated")
+    config = library.config(inputs=[second, third], run_mode="deduplicate_only")
+    with library.running(config):
+        preview = library.preview()
+        planned = next(
+            item
+            for item in preview["items"]
+            if item["status"] == "duplicate" and item["source"] != str(unrelated)
+        )
+        decision = _decide(Path(planned["duplicate_of"]), Path(planned["source"]), keep_all=True)
+        result = library.run(preview, reviewed_sets=[decision])
+
+    assert result["outcome"] == "completed"
+    assert len(library.placed()) == 2
+    assert {p.read_text() for p in library.destination.rglob("*.xmp")} == {"unrelated"}
+
+
 class TestDeduplicateOnly:
     def _library(self, tmp_path: Path) -> tuple[Library, Path, Path]:
         library = Library(tmp_path)

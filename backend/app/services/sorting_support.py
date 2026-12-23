@@ -454,7 +454,11 @@ class SortingSupportMixin:
         missing: int = sum(record["status"] == "failed" for record in unprocessed)
         stats["failed"] += missing
         stats["incomplete_units"] += len(
-            {record["unit_id"] for record in unprocessed if record["companion_role"]}
+            {
+                (record["source_root"], record["unit_id"])
+                for record in unprocessed
+                if record["companion_role"]
+            }
         )
         stats["not_processed"] = len(unprocessed)
         # They were part of the reviewed run although the scan never saw them.
