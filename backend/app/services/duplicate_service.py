@@ -256,7 +256,7 @@ class DuplicateService:
                 return DuplicateMatch(False)
             if destination_registry is not None:
                 already_there = destination_registry.find_exact(h)
-                if already_there is not None:
+                if already_there is not None and self._still_holds(already_there, h, cancel_token):
                     # Carry the digest. It is the source's, and for an exact
                     # match it is also what the destination keeper must still
                     # hash to — which is what `P1-FS-008` re-checks before
@@ -372,7 +372,7 @@ class DuplicateService:
         return DuplicateMatch(False, content_sha256=h)
 
     def _still_holds(self, path: str, sha256: str, cancel_token: CancellationToken | None) -> bool:
-        """Whether a converted library file still has the bytes the run wrote.
+        """Whether a library file still has the bytes the index remembers.
 
         The index recognises unchanged files by size and date, and it keeps rows
         for folders it could not read. Leaving an original out of the library

@@ -102,13 +102,14 @@ def test_a_look_alike_is_remembered_after_its_conversion(tmp_path: Path) -> None
         assert set(statuses(library.preview()).values()) == {"already_in_destination"}
 
 
+@pytest.mark.parametrize("converted", [True, False])
 @pytest.mark.parametrize("change", ["same size and date", "deleted beside an unreadable folder"])
-def test_only_a_converted_file_that_is_still_there_counts(
-    tmp_path: Path, change: str, monkeypatch: pytest.MonkeyPatch
+def test_only_a_library_file_that_is_still_there_counts(
+    tmp_path: Path, change: str, converted: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     library = Library(tmp_path)
     photo(library.source / "a.jpg", 1)
-    with library.running(library.config(**_converting())):
+    with library.running(library.config(**(_converting() if converted else {}))):
         library.run(library.preview())
         library.run(library.preview())
         (made,) = (library.destination / name for name in _library_files(library))

@@ -695,7 +695,12 @@ def _unit_primaries(actions: Sequence[FrozenSortAction]) -> list[str | None]:
         if not candidates:
             return os.path.join(folder, action.unit_id)
         # A sidecar can name its file completely: IMG_001.mp4.xmp.
-        exact = [path for path in candidates if name.startswith(f"{os.path.basename(path)}.")]
+        identity = path_identity_key(name)
+        exact = [
+            path
+            for path in candidates
+            if identity.startswith(f"{path_identity_key(os.path.basename(path))}.")
+        ]
         return min(exact or candidates, key=lambda path: primary_rank(Path(path)))
 
     return [primary_of(action) for action in actions]

@@ -303,9 +303,11 @@ class TestScopedMatching:
     ) -> None:
         source = tmp_path / "source.jpg"
         source.write_bytes(b"same")
+        kept = tmp_path / "kept.jpg"
+        kept.write_bytes(b"same")
         digest = DuplicateService.compute_hash(source)
         run_registry = DuplicateRegistry(exact={digest: "/run/original.jpg"})
-        destination_registry = DuplicateRegistry(exact={digest: "/destination/original.jpg"})
+        destination_registry = DuplicateRegistry(exact={digest: str(kept)})
 
         match = DuplicateService().check_duplicate(
             source,
@@ -315,7 +317,7 @@ class TestScopedMatching:
         )
 
         assert match.scope == "destination"
-        assert match.original_path == "/destination/original.jpg"
+        assert match.original_path == str(kept)
 
 
 @pytest.mark.asyncio
