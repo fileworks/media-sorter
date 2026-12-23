@@ -138,6 +138,8 @@ export const en = {
   "review.stack.baselineHelp":
     "A baseline copy is compared against and never changed, so it always wins.",
   "review.resolve.alreadyKeeper": "This copy is already the keeper.",
+  "review.resolve.cannotKeep":
+    "Another copy already stays where it is and cannot be set aside. Keep that copy, or mark the set as not duplicates.",
   "review.detail.noPrevious": "This is the first file in the current scope.",
   "review.detail.noNext": "This is the last file in the current scope.",
   "review.viewer.alreadyFit": "The image already fits the window.",
@@ -1394,6 +1396,8 @@ export const en = {
     "Members without a usable modification date are excluded from this date proposal.",
   "review.resolve.rationale.limitation.undatedLast":
     "Unknown modification dates remain unknown and rank after known dates.",
+  "review.resolve.rationale.limitation.staysInPlace":
+    "At least one copy already stays where it is, so the rule only considered copies that can be kept.",
   "review.compare.unit.standalone": "Standalone file",
   "review.compare.unit.primary": "Main photo/video: associated files follow its destination.",
   "review.compare.unit.member": "Associated file: follows its main photo/video.",
@@ -1852,6 +1856,8 @@ export const de: Record<MessageKey, string> = {
   "review.stack.baselineHelp":
     "Eine Referenzkopie wird nur verglichen und nie verändert, sie gewinnt daher immer.",
   "review.resolve.alreadyKeeper": "Diese Kopie wird bereits behalten.",
+  "review.resolve.cannotKeep":
+    "Eine andere Kopie bleibt bereits an ihrem Ort und kann nicht beiseitegelegt werden. Behalte jene Kopie oder markiere die Gruppe als „keine Duplikate“.",
   "review.detail.noPrevious": "Dies ist die erste Datei im aktuellen Bereich.",
   "review.detail.noNext": "Dies ist die letzte Datei im aktuellen Bereich.",
   "review.viewer.alreadyFit": "Das Bild passt bereits ins Fenster.",
@@ -3156,6 +3162,8 @@ export const de: Record<MessageKey, string> = {
     "Dateien ohne verwendbares Änderungsdatum sind von diesem Datumsvorschlag ausgeschlossen.",
   "review.resolve.rationale.limitation.undatedLast":
     "Unbekannte Änderungsdaten bleiben unbekannt und folgen auf bekannte Daten.",
+  "review.resolve.rationale.limitation.staysInPlace":
+    "Mindestens eine Kopie bleibt bereits an ihrem Ort. Die Regel hat daher nur Kopien berücksichtigt, die behalten werden können.",
   "review.compare.unit.standalone": "Eigenständige Datei",
   "review.compare.unit.primary": "Hauptfoto/-video: Begleitdateien folgen seiner Zielentscheidung.",
   "review.compare.unit.member": "Begleitdatei: folgt ihrem Hauptfoto/-video.",

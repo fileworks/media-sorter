@@ -21,7 +21,7 @@ import { Select, SelectItem } from "@/components/ui/select";
 import { useI18n } from "@/i18n/I18nContext";
 import { sourceFolder } from "@/lib/duplicateDecisions";
 import { formatBytes } from "@/lib/formatters";
-import { decisionImpact, type SetEntry } from "@/lib/reviewBrowse";
+import { decisionImpact, folderKeeper, type SetEntry } from "@/lib/reviewBrowse";
 import { SELECTABLE_KEEPER_POLICIES, type KeeperPolicyId } from "@/types/api";
 
 export interface BulkChoice {
@@ -284,14 +284,6 @@ function folderOptionsFor(sets: readonly SetEntry[]): string[] {
   return [...new Set(sets.flatMap((entry) => entry.rows.map((row) => sourceFolder(row.source))))]
     .filter(Boolean)
     .sort((a, b) => a.localeCompare(b));
-}
-
-/** The one copy a folder names in a set, or null where it names none or many. */
-function folderKeeper(entry: SetEntry, folder: string): string | null {
-  const candidates = entry.rows.filter(
-    (row) => row.status !== "baseline" && sourceFolder(row.source) === folder,
-  );
-  return candidates.length === 1 ? candidates[0].source : null;
 }
 
 /**

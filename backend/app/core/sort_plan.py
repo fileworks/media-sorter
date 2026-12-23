@@ -568,11 +568,12 @@ class FrozenSortPlan(BaseModel):
                         "missing_path": planned_keeper,
                     },
                 )
-            for index in group_indices:
-                if draft.actions[index].keeper_path in idle:
-                    raise _unsupported_no_action(
-                        anchors[str(draft.actions[index].keeper_path)], reviewed.keep
-                    )
+            if idle:
+                # A file that needs no transfer, for example because the library
+                # already has it, cannot be set aside: nobody planned that.
+                raise _unsupported_no_action(
+                    anchors[next(source for source in members if source in idle)], reviewed.keep
+                )
 
             planned_index = _planned_keeper_index(draft, reviewed)
             if planned_index is None or (

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Any
 
@@ -166,6 +167,32 @@ def test_not_duplicates_withdraws_only_its_own_unit(tmp_path: Path) -> None:
     assert result["outcome"] == "completed"
     assert len(library.placed()) == 2
     assert {p.read_text() for p in library.destination.rglob("*.xmp")} == {"unrelated"}
+
+
+@pytest.mark.parametrize("endpoint", ["impact", "placements", "start"])
+def test_a_library_file_cannot_be_demoted_by_a_new_one(tmp_path: Path, endpoint: str) -> None:
+    """The other keeper direction of the test above: known, but not possible."""
+    library = Library(tmp_path)
+    settled = photo(library.source / "a.jpg", 1)
+    with library.running(library.config(duplicate_perceptual_enabled=True)):
+        library.run(library.preview())
+        newer = similar(settled, library.source / "b.jpg")
+        preview = library.preview()
+        response = library.client.post(
+            f"/api/sorting/{endpoint}",
+            json={"plan_id": preview["plan_id"], "reviewed_sets": [_decide(newer, settled)]},
+        )
+        # "Not duplicates" stays available and needs no change to the library.
+        apart = _decide(newer, settled, keep_all=True)
+        assert _placements(library, preview, apart) == {"b.jpg": "2024/b.jpg"}
+
+    assert response.status_code == 409, response.text
+    details = response.json()["details"]
+    assert details["reason"] == "unsupported_no_action_decision"
+    assert (details["source_path"], details["no_action_reason"]) == (
+        str(settled),
+        "already_in_destination",
+    )
 
 
 class TestDeduplicateOnly:

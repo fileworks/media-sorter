@@ -114,7 +114,9 @@ source, destination, space and mutation-authorization gates.
 `reviewed_sets` may name files for which the plan has no transfer (already in the
 destination or a reference, kept in place, duplicate check unresolved). A set in which
 nothing is transferred has no effect and never blocks a run. Otherwise a file without a
-transfer keeps its source, and the decision is refused if it would need one for it. These
+transfer keeps its source, and the decision is refused if it would need one for it: such a
+file can be the keeper, but it cannot be demoted. Review offers only the keepers that remain.
+These
 409 `details.reason` values apply to `/sorting/impact`, `/sorting/placements` and
 `/sorting/start`, before anything is written:
 

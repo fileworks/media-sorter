@@ -332,7 +332,7 @@ export function ResolveQueue({
   const chooseByNumber = useCallback(
     (position: number): boolean => {
       const row = candidates[position];
-      if (row === undefined || row.status === "baseline") return false;
+      if (row === undefined || row.status === "baseline" || row.stack?.cannotKeep) return false;
       keepCopy(row.source);
       return true;
     },

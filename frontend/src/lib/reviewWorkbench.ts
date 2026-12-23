@@ -96,6 +96,11 @@ export interface DuplicateGroup {
   total_bytes: number;
   anchor_member_id: string | null;
   members: GroupMember[];
+  /**
+   * The only members this run can keep, when some cannot be; see
+   * `catalogGroupsForRun`. Added by Review, never sent by the catalog.
+   */
+  keepable_member_ids?: readonly string[];
   evidence_summary: string;
 }
 
@@ -363,7 +368,10 @@ export interface KeeperCriterionTrace {
  * trace is therefore the source for both the selected id and the UI rationale.
  */
 export function keeperRanking(group: DuplicateGroup, policy: KeeperPolicyId): KeeperRanking | null {
-  const members = group.members;
+  const keepable = group.keepable_member_ids;
+  const members = keepable
+    ? group.members.filter((member) => keepable.includes(member.member_id))
+    : group.members;
   if (members.length === 0) return null;
 
   const pixels = (member: GroupMember): number | null => {
@@ -618,6 +626,8 @@ export interface ComparableFile {
   destination?: string | null;
   plannedStatus?: string | null;
   coveredBy?: "reference" | "destination" | null;
+  /** The run could not carry out a decision to keep this copy. */
+  cannotKeep?: boolean;
 }
 
 export function comparableFromMember(

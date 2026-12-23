@@ -25,7 +25,12 @@ import {
   type RowStack,
 } from "@/lib/reviewRows";
 import { REVIEW_FOLDER_NAMES, type TreeNode } from "@/lib/reviewPlan";
-import { isOutstandingState, isProposedState, isUndecidedState } from "@/lib/duplicateDecisions";
+import {
+  isOutstandingState,
+  isProposedState,
+  isUndecidedState,
+  sourceFolder,
+} from "@/lib/duplicateDecisions";
 
 /** The synthetic branch holding everything the run will not place. */
 export const STAYS_PATH = "_stays";
@@ -553,4 +558,15 @@ export function reviewStats(
     outstanding: undecided + proposed,
     share: { organized: pct(organized), setAside: pct(setAside), staysPut: pct(staysPut) },
   };
+}
+
+/** The one copy a folder names in a set, or null where it names none or many. */
+export function folderKeeper(entry: SetEntry, folder: string): string | null {
+  const candidates = entry.rows.filter(
+    (row) =>
+      row.status !== "baseline" &&
+      row.stack?.cannotKeep !== true &&
+      sourceFolder(row.source) === folder,
+  );
+  return candidates.length === 1 ? candidates[0].source : null;
 }

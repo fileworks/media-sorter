@@ -720,6 +720,7 @@ function SetCopies({
             (entry.hasBaseline || entry.decisionKind === "keeper") &&
             entry.keeper?.source === row.source;
           const kept = distinct || confirmedKeeper;
+          const cannotKeep = !entry.hasBaseline && row.stack?.cannotKeep === true;
           const suggested = !locked && entry.proposedKeeper?.source === row.source;
           return (
             <li
@@ -847,9 +848,13 @@ function SetCopies({
                     size="sm"
                     variant={kept ? "outline" : "default"}
                     className="w-full"
-                    disabled={confirmedKeeper}
+                    disabled={confirmedKeeper || cannotKeep}
                     aria-description={
-                      confirmedKeeper ? t("review.resolve.alreadyKeeper") : undefined
+                      confirmedKeeper
+                        ? t("review.resolve.alreadyKeeper")
+                        : cannotKeep
+                          ? t("review.resolve.cannotKeep")
+                          : undefined
                     }
                     onClick={() => onKeep(entry.id, row.source)}
                   >
@@ -871,6 +876,9 @@ function SetCopies({
           <Button size="sm" variant="outline" onClick={() => onKeepAll(entry.id)}>
             {t("review.resolve.keepAll")}
           </Button>
+        )}
+        {!entry.hasBaseline && entry.rows.some((row) => row.stack?.cannotKeep) && (
+          <p className="text-3xs text-muted-foreground">{t("review.resolve.cannotKeep")}</p>
         )}
         {entry.hasBaseline && (
           <p className="text-3xs text-muted-foreground">{t("review.resolve.baselineWins")}</p>

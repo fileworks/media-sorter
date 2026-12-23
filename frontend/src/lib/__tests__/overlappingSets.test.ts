@@ -5,6 +5,7 @@ import {
   withKeepAll,
   withKeeper,
   withKeepers,
+  keeperRecommendations,
   type DecisionSet,
   type DuplicateDecision,
 } from "@/lib/duplicateDecisions";
@@ -330,5 +331,71 @@ describe("sets with nothing to do", () => {
     const rows = toReviewRows(mixed, [EXACT], new Map([keep("exact", A)]));
     expect(rows[0].destinationPending).toBe(false);
     expect(rows[0].status).toBe("already_there");
+  });
+});
+
+describe("a set with a file that needs no transfer", () => {
+  // `B` is in the library already, so the plan has nothing that could set it aside.
+  const items = plan(
+    item(A),
+    item(B, { destination: null, status: "already_in_destination", covered_by: "destination" }),
+  );
+  const cannotKeep = (rows: ReturnType<typeof toReviewRows>) =>
+    rows.map((row) => row.stack?.cannotKeep);
+
+  it("offers only that file, or not duplicates", () => {
+    expect(cannotKeep(toReviewRows(items, [EXACT]))).toEqual([true, false]);
+
+    const refused = new Map([keep("exact", A)]);
+    const reopened = toReviewRows(items, [EXACT], refused);
+    expect(reopened.map((row) => row.stack?.decisionState)).toEqual(["undecided", "undecided"]);
+    expect(reviewedSetsFrom(reopened, refused)).toEqual([]);
+
+    const possible = new Map([keep("exact", B)]);
+    expect(reviewedSetsFrom(toReviewRows(items, [EXACT], possible), possible)).toEqual([
+      { keep: B, demote: [A] },
+    ]);
+    const apart = new Map([keepAll("exact")]);
+    expect(reviewedSetsFrom(toReviewRows(items, [EXACT], apart), apart)).toHaveLength(1);
+  });
+
+  it("recommends only a copy that can be kept", () => {
+    const facts = (path: string, size: number) => ({
+      member_id: `exact:${path}`,
+      observed_path: path,
+      relative_path: path,
+      role: "input",
+      facts: {
+        size_bytes: size,
+        modified_at: { known: false, value: null },
+        width: { known: false, value: null },
+        height: { known: false, value: null },
+      },
+      evidence: { distance: 0, signature: "00000000" },
+    });
+    const sized = {
+      ...EXACT,
+      members: [facts(A, 900), facts(B, 10)],
+    } as unknown as DuplicateGroup;
+    const winner = (result: PreviewResult) =>
+      keeperRecommendations(catalogGroupsForRun(result.items, [sized]), "largest").get("exact");
+
+    expect(winner(plan(item(A), item(B)))?.memberId).toBe(`exact:${A}`);
+    expect(winner(items)?.memberId).toBe(`exact:${B}`);
+    expect(winner(items)?.rationale?.limitation?.key).toBe(
+      "review.resolve.rationale.limitation.staysInPlace",
+    );
+  });
+
+  it("leaves every choice open when every file has an action", () => {
+    expect(cannotKeep(toReviewRows(plan(item(A), item(B)), [EXACT]))).toEqual([false, false]);
+  });
+
+  it("applies to sets only the plan found", () => {
+    const found = plan(
+      item(A, { status: "keep_in_place", destination: null }),
+      item(B, { status: "duplicate", duplicate_of: A }),
+    );
+    expect(cannotKeep(toReviewRows(found))).toEqual([false, true]);
   });
 });
