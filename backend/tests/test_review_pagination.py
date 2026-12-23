@@ -10,12 +10,14 @@ reviewed the first fifty.
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 import app.api.routes.review as review_routes
 from app.core.config import Config
+from app.core.library_profiles import LibraryProfile, LibraryRoot
 from app.services.catalog import MediaCatalog, ObservedFile
 from app.services.catalog_views import CursorError, decode_cursor
 
@@ -48,10 +50,12 @@ def catalog_path(tmp_path: Path) -> Path:
 def container(monkeypatch: pytest.MonkeyPatch, catalog_path: Path) -> object:
     """Every call reopens the catalog, exactly as a request would."""
     monkeypatch.setattr(review_routes, "_catalog", lambda _c: MediaCatalog(catalog_path))
-    return object()
+    library = catalog_path.parent / "library"
+    profile = LibraryProfile(roots=[LibraryRoot(root_id="input", role="input", path=str(library))])
+    return SimpleNamespace(config=Config(source_directory=str(library), library_profile=profile))
 
 
-def _page(container: object, **kwargs: Any) -> review_routes.GroupPage:
+def _page(container: Any, **kwargs: Any) -> review_routes.GroupPage:
     params: dict[str, Any] = {
         "kind": "exact",
         "limit": 2,
@@ -62,7 +66,7 @@ def _page(container: object, **kwargs: Any) -> review_routes.GroupPage:
     params.update(kwargs)
     return review_routes._list_groups(  # noqa: SLF001 - the contract under test
         container,
-        Config(),
+        container.config,
         params["kind"],
         params["limit"],
         params["max_distance"],
