@@ -69,6 +69,8 @@ npm run build         # tsc + vite build
 
 `make ci` covers the **backend only**. After any frontend change, run lint, format check, tests and
 build in `frontend/` — CI checks those in a separate job.
+The Rust shell is formatted, compiled, tested and linted on macOS and Windows, in CI
+and again before a release is packaged: each host only builds its own `cfg` branches.
 The full backend/type gates run on Linux; Windows/macOS CI runs the native
 filesystem suites named in `.github/workflows/ci.yml`. Full-suite fixtures include
 POSIX permissions and symlinks. On Windows, symlink-dependent checks need

@@ -498,11 +498,21 @@ jobs:
           echo "GPL licence, written offer and data attributions are present in the bundle"
 
   native:
-    name: native
+    name: ${{ matrix.context }}
     # MediaSorter ships macOS and Windows bundles. Building the Tauri 1 Linux
     # GTK graph here would add an unshipped platform and require legacy system
-    # libraries, so exercise the native source on a shipped host instead.
-    runs-on: macos-26
+    # libraries, so exercise the native source on both shipped hosts instead:
+    # process ownership and window handling differ, and each host compiles,
+    # tests and lints only its own `cfg` branches.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-26
+            context: native
+          - os: windows-2025
+            context: native (Windows)
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     env:
       # Source compilation must not depend on release-sized generated payloads.

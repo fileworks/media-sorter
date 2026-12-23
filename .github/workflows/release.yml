@@ -172,12 +172,21 @@ jobs:
   # MediaSorter ships its Tauri shell on macOS and Windows. Running this gate on
   # Ubuntu needlessly couples a release to GTK development packages that are not
   # part of the product and caused v1.2.0's installer build to stop before
-  # packaging. macOS exercises a shipped target while remaining independent of
-  # the package matrix and its generated resources.
+  # packaging. macOS and Windows exercise the shipped targets, each with its own
+  # `cfg` branches, while remaining independent of the package matrix and its
+  # generated resources.
   check-native:
-    name: Verify native release source on macOS
-    runs-on: macos-26
-    timeout-minutes: 30
+    name: Verify native release source on ${{ matrix.label }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-26
+            label: macOS
+          - os: windows-2025
+            label: Windows
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     permissions:
       contents: read
     steps:
@@ -195,6 +204,8 @@ jobs:
 
       - name: Verify native source independently of package resources
         working-directory: frontend/src-tauri
+        # PowerShell, the Windows default, would only report the last command.
+        shell: bash
         env:
           TAURI_CONFIG: '{"bundle":{"resources":[]}}'
         run: |

@@ -230,13 +230,33 @@ def test_windows_install_proof_rejects_shared_roots_and_checks_child_failures() 
     assert 'throw "Reinstalled NSIS startup failed"' in release
 
 
+def test_native_source_is_gated_on_every_shipped_platform() -> None:
+    """Windows-only Rust code used to reach a release without tests or lint."""
+    commands = ("cargo fmt --check", "cargo check", "cargo test", "cargo clippy")
+    for workflow_name, job_name in (("ci.yml", "native"), ("release.yml", "check-native")):
+        workflow = yaml.safe_load((WORKFLOWS / workflow_name).read_text(encoding="utf-8"))
+        job = workflow["jobs"][job_name]
+        rows = job["strategy"]["matrix"]["include"]
+
+        assert job["runs-on"] == "${{ matrix.os }}"
+        assert {row["os"] for row in rows} == {"macos-26", "windows-2025"}
+        assert "if" not in job and "continue-on-error" not in job
+        for step in job["steps"]:
+            assert "if" not in step and "continue-on-error" not in step
+            # Without bash, PowerShell ignores a failure before the last command.
+            if len(str(step.get("run", "")).strip().splitlines()) > 1:
+                assert step["shell"] == "bash"
+        script = "\n".join(str(step.get("run", "")) for step in job["steps"])
+        assert all(command in script for command in commands)
+
+
 def test_release_native_gate_runs_on_a_shipped_platform() -> None:
     release = (WORKFLOWS / "release.yml").read_text(encoding="utf-8")
 
     native_gate = release.split("  check-native:", maxsplit=1)[1].split("\n  package:", maxsplit=1)[
         0
     ]
-    assert "runs-on: macos-26" in native_gate
+    assert "os: macos-26" in native_gate
     assert "cargo check --locked" in native_gate
     assert "cargo test --locked" in native_gate
     assert "cargo clippy --locked -- -D warnings" in native_gate
