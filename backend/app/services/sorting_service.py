@@ -379,6 +379,8 @@ class SortingService(SortingSupportMixin):
             "companion_files": sum(len(unit.companions) for unit in units),
             "unmatched_companions": len(traversal.unmatched_companions),
             "remaining": 0,
+            #: Reviewed transfers that never ran because their source was gone.
+            "not_processed": 0,
             "incomplete_units": 0,
             #: Companions of already sorted files whose content the library lacks.
             "uncovered_companions": 0,
@@ -707,6 +709,30 @@ class SortingService(SortingSupportMixin):
             }
             for finding in traversal.unmatched_companions
         )
+        if (
+            execution is not None
+            and execution.plan_guard is not None
+            and not cancel_signal.is_set()
+        ):
+            unprocessed = await asyncio.to_thread(
+                self._unprocessed_plan_records,
+                execution.plan_guard.remaining,
+                file_records,
+                traversal.issues,
+                operation_id,
+                execution,
+            )
+            file_records.extend(unprocessed)
+            missing = sum(record["status"] == "failed" for record in unprocessed)
+            stats["failed"] += missing
+            stats["incomplete_units"] += len(
+                {record["unit_id"] for record in unprocessed if record["companion_role"]}
+            )
+            stats["not_processed"] = len(unprocessed)
+            # They were part of the reviewed run although the scan never saw them.
+            stats["total"] += len(unprocessed)
+            if rich_task is not None and missing:
+                rich_task.record_outcome("failed", count=missing)
         # Every reported record is either changed, deliberately left alone, or
         # needs attention. A cancellation leaves no record for work that never
         # started, which makes this an honest remaining-work count.

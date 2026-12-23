@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import os
 import uuid
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import date, datetime, timezone
@@ -13,11 +14,18 @@ from typing import TYPE_CHECKING, Any
 
 from app.core.config import Config
 from app.core.exceptions import MutationPolicyError
-from app.core.integrity import MutationActionKind, OperationOutcomeCode, PreservationProfile
+from app.core.integrity import (
+    MutationActionKind,
+    OperationOutcomeCode,
+    PreservationProfile,
+    SourceSafetyState,
+)
 from app.core.integrity_policy import MutationAuthorization
 from app.core.logging_config import get_logger
 from app.core.media_units import CompanionRole, MediaUnit
+from app.core.paths import path_identity_key
 from app.core.provenance import OutcomeProvenance
+from app.core.sort_plan import FrozenSortAction
 from app.services.ai.category_classifier_service import (
     CategoryClassifierService,
     CategoryResult,
@@ -41,7 +49,7 @@ from app.utils.path_utils import sanitize_path_segment
 if TYPE_CHECKING:
     from app.core.database import DatabaseManager
     from app.services.config_service import ConfigService
-    from app.services.filesystem_service import FileSystemService
+    from app.services.filesystem_service import FileSystemService, TraversalIssue
     from app.services.metadata_service import MetadataService
 
 logger = get_logger(__name__)
@@ -201,6 +209,69 @@ class SortingSupportMixin:
                 kept_reason="duplicate_check_unresolved",
             )
         return records
+
+    def _unprocessed_plan_records(
+        self,
+        remaining: Iterable[FrozenSortAction],
+        records: Iterable[Mapping[str, Any]],
+        issues: Iterable[TraversalIssue],
+        operation_id: str,
+        execution: OperationExecution,
+    ) -> list[dict[str, Any]]:
+        """Report every reviewed action this run neither did nor explained.
+
+        The run works on what it finds now. A file that went away after preview
+        is never enumerated, so without this the plan promised a placement that
+        silently did not happen while the run called itself complete.
+        """
+        reported = {path_identity_key(str(record["source_path"])) for record in records}
+        unread = [Path(issue.path) for issue in issues]
+        unprocessed: list[dict[str, Any]] = []
+        for action in remaining:
+            source = Path(action.source_path)
+            if path_identity_key(action.source_path) in reported:
+                continue
+            if any(source == path or path in source.parents for path in unread):
+                reason = "source_unreadable"
+                message = "The folder of this file could not be read; it was not transferred."
+            elif not os.path.lexists(source):
+                reason = "source_missing"
+                message = "The file is no longer where preview found it; it was not transferred."
+            else:
+                reason = "source_not_enumerated"
+                message = "The file no longer matches this run's selection; it was not transferred."
+            safety: SourceSafetyState = (
+                "source_retained" if reason == "source_not_enumerated" else "ambiguous"
+            )
+            logger.error("Planned file was not processed", path=str(source), reason=reason)
+            execution.record_failure(
+                action_id=f"unprocessed_{action.identity[:16]}",
+                source_path=source,
+                code="failed",
+                diagnostic_code=reason,
+                source_safety=safety,
+            )
+            unprocessed.append(
+                {
+                    "id": str(uuid.uuid4()),
+                    "operation_id": operation_id,
+                    "source_path": action.source_path,
+                    "dest_path": None,
+                    "extracted_date": action.resolved_date,
+                    "metadata_source": None,
+                    "action": "copy" if action.source_effect == "retained" else "move",
+                    "status": "failed" if action.companion_role is None else "incomplete_unit",
+                    "error_message": message,
+                    "file_size": action.expected_size_bytes,
+                    "file_type": source.suffix.lower(),
+                    "unit_id": action.unit_id,
+                    "companion_role": action.companion_role,
+                    "source_root": action.source_root,
+                    "source_safety": safety,
+                    "would_be_destination": action.reviewed_destination_path,
+                }
+            )
+        return unprocessed
 
     def _refuse_protected_without_execution(self, source: Path, destination: Path) -> None:
         """C-14: never touch a reference root on the unguarded path.
