@@ -20,6 +20,7 @@
 import { Fragment, useId, type ReactNode } from "react";
 import { FiLock, FiRotateCcw } from "react-icons/fi";
 
+import { Button } from "@/components/ui/button";
 import { Tooltip } from "@/components/ui/tooltip";
 import { useSettingsDiff, type NestedConfigField } from "@/context/settings-diff-context";
 import { useSettingsLocked } from "@/context/settings-lock-context";
@@ -92,8 +93,11 @@ interface SettingRowProps {
  * operation the marker stays — the fact is still true — but it stops being a
  * button, because nothing may be written.
  */
+const CHANGED_CLASS =
+  "inline-flex min-h-6 shrink-0 items-center gap-2 rounded-control border border-transparent bg-tint-primary px-2 text-3xs font-semibold text-primary";
+
 function ChangedMarker({ field }: { field: SettingField }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const diff = useSettingsDiff();
   if (!diff) return null;
 
@@ -111,25 +115,14 @@ function ChangedMarker({ field }: { field: SettingField }) {
   // several — "min and max size", "format and quality" — a bare value would not
   // say which of them moved, so each is named even when only one has.
   const defaultValue = nested
-    ? formatConfigValue(nestedDiff?.defaultValue)
+    ? formatConfigValue(nestedDiff?.defaultValue, locale)
     : changed
         .map((key) =>
           fields.length === 1
-            ? formatConfigValue(diff.defaults[key])
-            : `${configFieldLabel(key)}: ${formatConfigValue(diff.defaults[key])}`,
+            ? formatConfigValue(diff.defaults[key], locale)
+            : `${configFieldLabel(key, locale)}: ${formatConfigValue(diff.defaults[key], locale)}`,
         )
         .join(" · ");
-
-  // A dot with a halo, at the size the mockup gives it: this is the one mark
-  // that has to be findable while scrolling past forty settings.
-  // `block` is load-bearing: an inline span ignores width and height, so the
-  // dot collapsed to nothing and only its ring painted — a pale square.
-  const dot = (
-    <span
-      className="block h-2 w-2 shrink-0 rounded-full bg-primary shadow-[0_0_0_4px_hsl(var(--tint-primary))]"
-      aria-hidden
-    />
-  );
 
   // Named, not implied. The baseline is the recipe in force, so "changed" here
   // means "you have taken this away from Safe sort" — a different and far more
@@ -139,12 +132,7 @@ function ChangedMarker({ field }: { field: SettingField }) {
   if (diff.locked) {
     return (
       <Tooltip label={t("config.changed.default", named)}>
-        <span
-          className="grid h-8 w-8 shrink-0 place-items-center"
-          aria-label={t("config.changed.marker", { baseline: diff.baselineLabel })}
-        >
-          {dot}
-        </span>
+        <span className={cn(CHANGED_CLASS)}>{t("config.changed.short")}</span>
       </Tooltip>
     );
   }
@@ -154,16 +142,14 @@ function ChangedMarker({ field }: { field: SettingField }) {
       <button
         type="button"
         onClick={() => (nested ? diff.revertNested(nested) : diff.revert(fields))}
-        aria-label={t("config.changed.revert", named)}
-        className="group/revert grid h-8 w-8 shrink-0 place-items-center rounded-control text-primary transition-colors hover:bg-tint-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        aria-label={`${t("config.changed.short")}: ${t("config.changed.revert", named)}`}
+        className={cn(
+          CHANGED_CLASS,
+          "transition-colors hover:border-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+        )}
       >
-        <span className="grid place-items-center group-hover/revert:hidden group-focus-visible/revert:hidden">
-          {dot}
-        </span>
-        <FiRotateCcw
-          className="hidden h-3.5 w-3.5 group-hover/revert:block group-focus-visible/revert:block"
-          aria-hidden
-        />
+        {t("config.changed.short")}
+        <FiRotateCcw className="h-3 w-3" aria-hidden />
       </button>
     </Tooltip>
   );
@@ -351,10 +337,13 @@ export function SettingGroup({
         data-setting-header
         className="sticky top-0 z-10 rounded-t-window border-b border-border bg-card px-4 py-2"
       >
-        <div className="flex flex-wrap items-center gap-3">
-          <h2 id={headingId} className="text-sm font-bold tracking-tight text-foreground">
-            {title}
-          </h2>
+        <div className="flex min-h-8 flex-wrap items-center gap-3">
+          <div className="flex min-w-0 flex-wrap items-baseline gap-x-3">
+            <h2 id={headingId} className="text-sm font-bold tracking-tight text-foreground">
+              {title}
+            </h2>
+            <p className="text-xs text-faint">{subtitle}</p>
+          </div>
           {/* The one banner at the top of the screen scrolls away, and a group
               heading that never mentions the lock leaves rows below it looking
               like ordinary rows whose controls have stopped answering. */}
@@ -364,25 +353,25 @@ export function SettingGroup({
               {t("stage.locked.chip")}
             </span>
           )}
-          <span className="grid h-7 w-7 shrink-0 place-items-center" aria-hidden={!onReset}>
-            {onReset && (
-              <Tooltip label={resetLabel ?? title}>
-                <button
-                  type="button"
-                  onClick={onReset}
-                  aria-label={resetLabel ?? title}
-                  className="grid h-7 w-7 place-items-center rounded-control text-faint transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                >
-                  <FiRotateCcw className="h-3.5 w-3.5" aria-hidden />
-                </button>
-              </Tooltip>
-            )}
-          </span>
-          <span className="text-xs text-faint">{subtitle}</span>
+          {onReset && (
+            <Button variant="ghost" size="sm" className="ml-auto" onClick={onReset}>
+              <FiRotateCcw className="h-3.5 w-3.5" aria-hidden />
+              {resetLabel ?? title}
+            </Button>
+          )}
         </div>
       </header>
       {children}
     </section>
+  );
+}
+
+/** A named stretch of a group, worded like the entry in the rail that leads to it. */
+export function SettingSection({ title }: { title: string }) {
+  return (
+    <h3 className="border-b border-border bg-surface-muted px-4 py-2 text-3xs font-bold text-muted-foreground">
+      {title}
+    </h3>
   );
 }
 
@@ -427,14 +416,13 @@ export function Segmented<T extends string>({
     <fieldset
       data-segmented
       className={cn(
-        "flex min-w-0 max-w-full overflow-hidden rounded-control border border-border bg-card",
-        "disabled:bg-muted",
+        "flex min-w-0 max-w-full gap-0.5 rounded-control border border-border bg-muted p-0.5",
         disabled && "bg-muted",
       )}
       disabled={disabled}
     >
       <legend className="sr-only">{label}</legend>
-      {options.map((option, index) => {
+      {options.map((option) => {
         const active = option.value === value;
         const control = (
           <label
@@ -443,11 +431,11 @@ export function Segmented<T extends string>({
               // 36px, the same as a default Button and a `md` Select. It
               // stood at 38px, which made a mode switch the tallest thing in
               // any row it appeared in.
-              compact ? "min-h-8 px-3 py-1" : "min-h-9 px-3 py-1 sm:px-4",
-              index > 0 && "border-l border-border",
+              compact ? "min-h-7 px-3" : "min-h-8 px-3 sm:px-4",
+              "rounded-[4px] border border-transparent",
               active
-                ? "bg-primary font-semibold text-primary-foreground"
-                : "text-muted-foreground hover:bg-muted hover:text-foreground",
+                ? "border-border bg-card font-semibold text-foreground shadow-sm"
+                : "text-muted-foreground hover:text-foreground",
               (option.disabled || disabled) &&
                 "cursor-not-allowed border-border bg-muted text-faint opacity-100 hover:bg-muted hover:text-faint",
               // The same treatment, reached through the input's own state, so a
@@ -455,6 +443,10 @@ export function Segmented<T extends string>({
               "has-[:disabled]:cursor-not-allowed has-[:disabled]:border-border",
               "has-[:disabled]:bg-muted has-[:disabled]:text-faint",
               "has-[:disabled]:hover:bg-muted has-[:disabled]:hover:text-faint",
+              // Locked settings are there to be read, so the choice in force
+              // keeps standing out.
+              active &&
+                "has-[:disabled]:bg-card has-[:disabled]:text-foreground has-[:disabled]:hover:bg-card has-[:disabled]:hover:text-foreground",
               "focus-within:outline-none focus-within:ring-2 focus-within:ring-inset focus-within:ring-ring",
             )}
           >

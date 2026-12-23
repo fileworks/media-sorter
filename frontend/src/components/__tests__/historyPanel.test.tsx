@@ -78,6 +78,7 @@ describe("history lifecycle presentation", () => {
         incomplete_units: 1,
         unmatched_companions: 0,
         remaining_files: 3,
+        counts: { sorted: 4, duplicates: 2, quarantined: 1, skipped: 2, attention: 2 },
         duration_seconds: 60,
       },
     ];
@@ -85,9 +86,19 @@ describe("history lifecycle presentation", () => {
 
     renderHistory();
 
-    expect(screen.getByText(/Phone → \/sorted/)).toBeTruthy();
+    expect(screen.getByText(/Phone → sorted/)).toBeTruthy();
     expect(screen.getByText(translate("en", "report.outcome.partial"))).toBeTruthy();
-    expect(screen.getByText(/6 changed · 3 skipped · 2 need attention · 3 remaining/)).toBeTruthy();
+    const counts = screen.getAllByRole("listitem").map((entry) => entry.textContent);
+    expect(counts).toEqual(
+      expect.arrayContaining([
+        "Sorted 4",
+        "Duplicates 2",
+        "Set aside 1",
+        "Left in place 2",
+        "Needs attention 2",
+        "Not processed 3",
+      ]),
+    );
   });
 
   it("surfaces list failures with a retry instead of an empty-history claim", () => {

@@ -1,9 +1,8 @@
 /**
  * The footer rail: one sentence on the left, one primary action on the right.
  *
- * The sentence is either a standing safety promise or the run estimate, and it
- * is deliberately quiet — a persistent line of body text rather than a banner.
- * Reassurance that shouts stops being read by the third screen.
+ * The sentence states a fact about this run. Standing promises are not repeated
+ * on every screen; the run step says exactly what will happen.
  *
  * There is exactly one primary action per screen and it always sits in the same
  * place, so the flow can be completed without hunting.
@@ -17,13 +16,12 @@
  */
 
 import type { ReactNode } from "react";
-import { FiArrowLeft, FiArrowRight, FiCheck } from "react-icons/fi";
+
+import { FiAlertCircle } from "react-icons/fi";
 
 import { Button } from "@/components/ui/button";
 
 interface ActionBarProps {
-  /** `note` reads as a promise (green check); `estimate` reads as a figure. */
-  tone?: "note" | "estimate";
   message: ReactNode;
   back?: { label: string; onClick: () => void; disabled?: boolean };
   primary?: {
@@ -38,7 +36,7 @@ interface ActionBarProps {
   children?: ReactNode;
 }
 
-export function ActionBar({ tone = "note", message, back, primary, children }: ActionBarProps) {
+export function ActionBar({ message, back, primary, children }: ActionBarProps) {
   const reason = primary?.disabled ? (primary.disabledReason ?? null) : null;
 
   return (
@@ -47,17 +45,9 @@ export function ActionBar({ tone = "note", message, back, primary, children }: A
           takes its own line and the actions stay together on the next, rather
           than the primary action wrapping away from Back. */}
       <div className="workspace-frame group/footer flex min-h-10 flex-col gap-2 md:flex-row md:items-center md:gap-3">
-        {/* `basis-1/2` is the guarantee: at the one-row breakpoint the sentence
-            starts at half the rail and may grow, so however long the German
-            disabled-reason turns out to be it can never squeeze the message to
-            a sliver. Both are `min-w-0` so the clamp does the shrinking. */}
-        <p className="hidden min-w-0 flex-1 basis-1/2 items-start gap-2 text-xs leading-relaxed text-muted-foreground md:flex">
-          {tone === "note" && (
-            <FiCheck
-              className="mt-px h-3.5 w-3.5 shrink-0 text-success sm:h-4 sm:w-4"
-              aria-hidden
-            />
-          )}
+        {/* The sentence takes what the reason and the buttons leave over. Both
+            texts are `min-w-0`, so they shrink; the buttons never do. */}
+        <p className="hidden min-w-0 flex-1 items-start gap-2 text-xs leading-relaxed text-muted-foreground md:flex">
           <span className="min-w-0">{message}</span>
         </p>
 
@@ -67,13 +57,17 @@ export function ActionBar({ tone = "note", message, back, primary, children }: A
           <p
             id="action-bar-reason"
             title={reason}
-            className="line-clamp-2 min-w-0 max-w-full text-2xs text-faint hover:line-clamp-none group-focus-within/footer:line-clamp-none md:max-w-[18rem]"
+            className="line-clamp-2 min-w-0 max-w-full text-xs text-muted-foreground hover:line-clamp-none group-focus-within/footer:line-clamp-none md:max-w-[26rem]"
           >
+            <FiAlertCircle
+              className="mr-2 inline h-3.5 w-3.5 align-[-2px] text-warning"
+              aria-hidden
+            />
             {reason}
           </p>
         )}
 
-        <div className="flex w-full flex-wrap items-center justify-end gap-2 md:w-auto">
+        <div className="flex w-full flex-wrap items-center justify-end gap-2 md:w-auto md:shrink-0 md:flex-nowrap">
           {children}
 
           {back && (
@@ -84,7 +78,6 @@ export function ActionBar({ tone = "note", message, back, primary, children }: A
               disabled={back.disabled}
               className="flex-1 md:flex-none"
             >
-              <FiArrowLeft className="h-3.5 w-3.5" aria-hidden />
               {back.label}
             </Button>
           )}
@@ -96,7 +89,7 @@ export function ActionBar({ tone = "note", message, back, primary, children }: A
           {primary && (
             <Button
               size="sm"
-              className="flex-1 px-5 font-semibold md:flex-none"
+              className="flex-1 px-5 md:flex-none"
               onClick={primary.onClick}
               disabled={primary.disabled || primary.busy}
               aria-describedby={reason ? "action-bar-reason" : undefined}
@@ -117,7 +110,6 @@ export function ActionBar({ tone = "note", message, back, primary, children }: A
                 />
               )}
               {primary.label}
-              {!primary.busy && <FiArrowRight className="h-3.5 w-3.5" aria-hidden />}
             </Button>
           )}
         </div>

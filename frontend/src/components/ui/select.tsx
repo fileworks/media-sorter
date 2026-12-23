@@ -78,7 +78,7 @@ export function Select({
           // A disabled control changes its fill, its edge and its ink. Opacity
           // would fade the option text along with everything else, and a
           // value nobody can read is worse than one nobody can change.
-          "disabled:cursor-not-allowed disabled:border-border disabled:bg-muted disabled:text-faint disabled:hover:border-border",
+          "disabled:cursor-not-allowed disabled:border-border disabled:bg-muted disabled:text-muted-foreground disabled:hover:border-border",
           SIZE_CLASS[size],
         )}
         {...rest}

@@ -190,7 +190,7 @@ Every burst group waits for a person; nothing is acted on before review. See
 |---|---|---|---|
 | Rename files | `rename` | `false` | Rename each file using a pattern as it's sorted. Renaming claims the whole filename, so the extension is lower-cased with the stem (`IMG_4382.HEIC` → `2025-07-14_IMG_4382.heic`); with renaming off the extension is left exactly as it is on disk. Companion files inherit the primary's stem and keep their own extension. |
 | Rename pattern | `rename_pattern` | `"TYPE_YYYY-MM-DD"` | Tokens: `TYPE`, `YYYY`, `MM`, `DD`, `NAME`, plus a numeric counter for collisions. |
-| Override existing metadata | `override_metadata` | `false` | Rewrite the embedded creation date. Changes media bytes, so it needs a reviewed mutation profile — see [Media mutation profiles](#media-mutation-profiles). |
+| Override existing metadata | `override_metadata` | `false` | Replace the embedded creation date of an image when the sanity check found it implausible and a better date is known, for example from the filename. A plausible date is never touched. Changes media bytes, so it needs a reviewed mutation profile — see [Media mutation profiles](#media-mutation-profiles). |
 
 ## Conversion
 

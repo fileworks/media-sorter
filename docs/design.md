@@ -17,13 +17,10 @@ on it, and tells the React frontend where to find it via `invoke("get_api_port")
 UI then talks to the backend over plain HTTP plus a WebSocket for the live log stream.
 No port is ever hardcoded.
 
-The interface presents one six-stop workflow: **Sources → Recipe → Configure → Plan →
-Review → Execute**. The typed state machine in `frontend/src/lib/stageModel.ts` keeps
-Plan and Review on one internal review artifact, because both read the same immutable
-preview; `reviewView` provides the two distinct visual stops without duplicating backend
-state. Sources owns typed roots and the non-mutating scan. Recipe establishes a safe
-starting policy. Configure owns the setting groups and live destination preview. Plan
-summarizes impact and safety checks. Review exposes two coordinated modes — destination
+The interface presents one four-stop workflow: **Folders → Rules → Review → Run**, typed
+in `frontend/src/lib/stageModel.ts`. Folders owns typed roots and the non-mutating scan.
+Rules offers presets and names what will happen; “All settings” opens the setting groups
+with the live destination preview. Review exposes two coordinated modes — destination
 browsing and duplicate decisions — derived from the same rows so their numbers cannot
 disagree. Execute owns deliberate confirmation, live operation state, and the report.
 The operation center remains reachable throughout the workflow.

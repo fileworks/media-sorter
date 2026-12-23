@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 from collections.abc import Sequence
+from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import pytest
 
@@ -401,3 +403,71 @@ async def test_history_search_reads_every_input_root_literally(
     result = await ReportService(test_db).list_operations(search=search)
     assert result["total"] == int(found)
     assert len(result["operations"]) == int(found)
+
+
+@pytest.mark.asyncio
+async def test_history_filters_by_result_and_period_and_sums_every_match(
+    test_db: DatabaseManager,
+) -> None:
+    """The totals describe all matching runs, not the page that was asked for."""
+    now = datetime.now(tz=UTC)
+    runs = [
+        ("fresh", now.isoformat(), "completed", 10, 0),
+        ("also", (now - timedelta(days=2)).isoformat(), "completed", 5, 0),
+        ("broken", (now - timedelta(days=3)).isoformat(), "partial", 2, 1),
+        ("stopped", (now - timedelta(days=4)).isoformat(), "cancelled", 1, 0),
+        ("ancient", "2020-01-05T10:00:00", "completed", 100, 0),
+        ("legacy", "2019-01-05T10:00:00", "unknown", 7, 0),
+    ]
+    with test_db._connect() as conn:
+        conn.executemany(
+            "INSERT INTO operations (id, execution_date, source_path, dest_path, outcome,"
+            " files_sorted, files_failed) VALUES (?, ?, '/camera', '/sorted', ?, ?, ?)",
+            runs,
+        )
+    service = ReportService(test_db)
+
+    async def ids(**filters: Any) -> list[str]:
+        found = await service.list_operations(**filters)
+        assert found["total"] == found["totals"]["runs"] == len(found["operations"])
+        return [item["id"] for item in found["operations"]]
+
+    assert await ids(result="success") == ["fresh", "also", "ancient"]
+    assert await ids(result="attention") == ["broken", "legacy"]
+    assert await ids(result="cancelled") == ["stopped"]
+    assert await ids(result="success", days=30, search="CAMERA") == ["fresh", "also"]
+
+    page = await service.list_operations(limit=1, days=30)
+    assert len(page["operations"]) == 1
+    assert (page["totals"]["runs"], page["totals"]["sorted"]) == (4, 18)
+    assert page["totals"]["attention"] == 1
+    assert sum(month["sorted"] for month in page["totals"]["timeline"]["points"]) == 18
+    everything = (await service.list_operations())["totals"]["timeline"]
+    assert everything["unit"] == "month"
+    assert [month["start"] for month in everything["points"][:2]] == ["2019-01", "2020-01"]
+    empty = await service.list_operations(search="nowhere")
+    assert empty["totals"]["runs"] == empty["totals"]["sorted"] == 0
+
+
+@pytest.mark.asyncio
+async def test_history_counts_a_run_exactly_as_its_records_do(test_db: DatabaseManager) -> None:
+    """A photo with its sidecar is two records; the unit totals would say one."""
+    statuses = ["success", "success", "already_in_destination", "unmatched_companion"]
+    with test_db._connect() as conn:
+        conn.execute(
+            "INSERT INTO operations (id, execution_date, source_path, dest_path, outcome,"
+            " files_sorted, already_in_destination, unmatched_companions, files_skipped)"
+            " VALUES ('run', '2026-01-05T10:00:00', '/camera', '/sorted', 'partial', 1, 1, 0, 9)"
+        )
+        conn.executemany(
+            "INSERT INTO file_operations (id, operation_id, source_path, status)"
+            " VALUES (?, 'run', ?, ?)",
+            [(str(i), f"/camera/{i}", status) for i, status in enumerate(statuses)],
+        )
+    found = await ReportService(test_db).list_operations()
+    expected = {"sorted": 2, "duplicates": 1, "quarantined": 0, "skipped": 0, "attention": 1}
+    assert found["operations"][0]["counts"] == expected
+    assert expected.items() <= found["totals"].items()
+    assert found["totals"]["timeline"]["points"] == [
+        {"start": "2026-01-05", "sorted": 2, "duplicates": 1}
+    ]

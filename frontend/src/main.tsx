@@ -19,10 +19,8 @@ import { installShellErrorLogging, logRenderCrash } from "@/lib/shellLog";
  * styles are inline.
  *
  * The values are the startup splash's, so a crash lands on the same palette the
- * application booted with rather than an off-brand blue. The action is the brand
- * orange with the splash's ink on top: 5.2:1, over the 4.5:1 WCAG AA floor.
- * White on that orange is 3.1:1 and fails, and the button is the only way out of
- * a crash screen, so it is the last place to leave text hard to read.
+ * application booted with. The button is the only way out of a crash screen, so
+ * its text keeps well over 4.5:1 on the primary blue of either theme.
  */
 function crashPalette() {
   const dark =
@@ -31,18 +29,18 @@ function crashPalette() {
     window.matchMedia("(prefers-color-scheme: dark)").matches;
   return dark
     ? {
-        background: "#141619",
+        background: "#121417",
         heading: "#ebedf0",
-        body: "#a8a09a",
-        action: "#f55f14",
-        actionInk: "#221e1c",
+        body: "#a7adb7",
+        action: "#5ca1f9",
+        actionInk: "#121417",
       }
     : {
-        background: "#fbfaf9",
-        heading: "#221e1c",
-        body: "#666",
-        action: "#f55f14",
-        actionInk: "#221e1c",
+        background: "#f3f4f6",
+        heading: "#1b1f27",
+        body: "#5a6372",
+        action: "#105bbc",
+        actionInk: "#ffffff",
       };
 }
 

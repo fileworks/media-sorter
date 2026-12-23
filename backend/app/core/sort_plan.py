@@ -1346,7 +1346,7 @@ def build_frozen_sort_plan(
             companions_left_in_place=companions_left,
             copy_mode=config.copy_instead_of_move,
             converts_media=converts_media,
-            embeds_tags=config.embed_tags_in_files,
+            embeds_tags=config.ai_tagging_enabled and config.embed_tags_in_files,
         ),
         skip_count=skipped,
         unresolved_count=unresolved,
@@ -1356,7 +1356,7 @@ def build_frozen_sort_plan(
         companions_left_in_place=companions_left,
         copy_mode=config.copy_instead_of_move,
         converts_media=converts_media,
-        embeds_tags=config.embed_tags_in_files,
+        embeds_tags=config.ai_tagging_enabled and config.embed_tags_in_files,
     )
 
 

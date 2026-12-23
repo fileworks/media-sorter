@@ -116,6 +116,49 @@ export function BulkDecideDialog({
   onClose: () => void;
 }) {
   const { t, tCount } = useI18n();
+  // One action needs no card and no second heading: the dialog is the action,
+  // and its button belongs beside Cancel.
+  const single = choices.length === 1 ? choices[0] : undefined;
+
+  const action = (choice: BulkChoice) => {
+    const skip = Math.max(0, scope - choice.decide);
+    return (
+      <>
+        <Button
+          size="sm"
+          variant="default"
+          disabled={choice.disabled || choice.decide === 0}
+          // The name is the action. The impact is a description of
+          // it — folding the counts in made every button answer to
+          // "Apply rule to selection 12 of 15 Decides 12 of…".
+          aria-label={choice.label}
+          aria-describedby={[
+            `review-bulk-${choice.id}-impact`,
+            choice.disabled && choice.disabledReason !== undefined
+              ? `review-bulk-${choice.id}-blocked`
+              : null,
+          ]
+            .filter((id): id is string => id !== null)
+            .join(" ")}
+          onClick={() => {
+            choice.onApply();
+            onClose();
+          }}
+        >
+          {choice.label}
+          {/* Inherits the button's colour, disabled included: an
+              opacity here would take the count below AA exactly
+              where somebody is reading it. */}
+          <span className="ml-1 font-normal tabular-nums">
+            {t("review.bulk.impactShort", { decide: choice.decide, total: scope })}
+          </span>
+        </Button>
+        <span id={`review-bulk-${choice.id}-impact`} className="sr-only">
+          {t("review.bulk.impact", { decide: choice.decide, skip })}
+        </span>
+      </>
+    );
+  };
 
   return (
     <Modal open={open} onClose={onClose} title={title} size="md">
@@ -130,9 +173,15 @@ export function BulkDecideDialog({
               <li
                 key={choice.id}
                 data-bulk-choice={choice.id}
-                className="rounded-panel border border-border bg-card p-3"
+                className={
+                  single === undefined
+                    ? "rounded-panel border border-border bg-card p-3"
+                    : undefined
+                }
               >
-                <p className="text-xs font-semibold text-foreground">{choice.label}</p>
+                {single === undefined && (
+                  <p className="text-xs font-semibold text-foreground">{choice.label}</p>
+                )}
                 <p className="mt-1 text-3xs leading-relaxed text-muted-foreground">
                   {choice.description}
                 </p>
@@ -164,40 +213,9 @@ export function BulkDecideDialog({
                   </p>
                 )}
 
-                <div className="mt-3 flex items-center justify-end">
-                  <Button
-                    size="sm"
-                    variant={choice.tone === "suggest" ? "suggest" : "default"}
-                    disabled={choice.disabled || choice.decide === 0}
-                    // The name is the action. The impact is a description of
-                    // it — folding the counts in made every button answer to
-                    // "Apply rule to selection 12 of 15 Decides 12 of…".
-                    aria-label={choice.label}
-                    aria-describedby={[
-                      `review-bulk-${choice.id}-impact`,
-                      choice.disabled && choice.disabledReason !== undefined
-                        ? `review-bulk-${choice.id}-blocked`
-                        : null,
-                    ]
-                      .filter((id): id is string => id !== null)
-                      .join(" ")}
-                    onClick={() => {
-                      choice.onApply();
-                      onClose();
-                    }}
-                  >
-                    {choice.label}
-                    {/* Inherits the button's colour, disabled included: an
-                        opacity here would take the count below AA exactly
-                        where somebody is reading it. */}
-                    <span className="ml-1 font-normal tabular-nums">
-                      {t("review.bulk.impactShort", { decide: choice.decide, total: scope })}
-                    </span>
-                  </Button>
-                  <span id={`review-bulk-${choice.id}-impact`} className="sr-only">
-                    {t("review.bulk.impact", { decide: choice.decide, skip })}
-                  </span>
-                </div>
+                {single === undefined && (
+                  <div className="mt-3 flex items-center justify-end">{action(choice)}</div>
+                )}
               </li>
             );
           })}
@@ -209,6 +227,7 @@ export function BulkDecideDialog({
         <Button size="sm" variant="outline" onClick={onClose}>
           {t("common.cancel")}
         </Button>
+        {single !== undefined && action(single)}
       </ModalFooter>
     </Modal>
   );

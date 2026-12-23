@@ -8,11 +8,18 @@
  */
 
 import { useState } from "react";
-import { FiActivity, FiChevronDown } from "react-icons/fi";
+import {
+  FiActivity,
+  FiAlertTriangle,
+  FiChevronDown,
+  FiCopy,
+  FiFolder,
+  FiLock,
+  FiMinus,
+} from "react-icons/fi";
 
 import { CompanionEvidencePanel } from "@/components/CompanionEvidencePanel";
 import { StateView } from "@/components/StateView";
-import { Button } from "@/components/ui/button";
 import { ProgressBar } from "@/components/ui/progress";
 import { useI18n } from "@/i18n/I18nContext";
 import { cn } from "@/lib/utils";
@@ -186,20 +193,28 @@ export function OperationCenter({
   );
 }
 
+/** What a line is about, not a verdict: nothing has happened yet, so nothing is green. */
+function EffectIcon({ messageKey }: { messageKey?: string }) {
+  const Icon = messageKey?.includes(".copy")
+    ? FiCopy
+    : messageKey?.includes(".reference")
+      ? FiLock
+      : messageKey?.includes(".quarantine")
+        ? FiFolder
+        : FiMinus;
+  return <Icon className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" aria-hidden />;
+}
+
 interface ExecutePreflightProps {
   input: PreflightInput;
   companionItems?: readonly PreviewItem[];
   onAcknowledge: (acknowledged: boolean) => void;
-  onExecute: () => void;
-  busy?: boolean;
 }
 
 export function ExecutePreflight({
   input,
   companionItems = [],
   onAcknowledge,
-  onExecute,
-  busy = false,
 }: ExecutePreflightProps) {
   const { t, tCount } = useI18n();
   const result = preflight(input);
@@ -214,127 +229,63 @@ export function ExecutePreflight({
       : t(line.messageKey, line.params, line.text);
   };
 
-  // Three different causes disable Execute. The blocking list above already
-  // spells out the first; the other two are stated here or they are stated
-  // nowhere.
-  const executeBlockedBecause = busy
-    ? t("preflight.running")
-    : !result.canExecute
-      ? t("preflight.cannotExecute")
-      : !result.executable
-        ? t("preflight.needsAcknowledgement")
-        : null;
+  const effects = [
+    ...result.irreversible.filter((line) => line.tone === "warning"),
+    ...result.reversible.filter((line) => line.messageKey !== "preflight.reversible.none"),
+    ...result.irreversible.filter((line) => line.tone !== "warning"),
+  ];
 
   return (
-    <section
-      className="grid items-start gap-3 lg:grid-cols-[minmax(0,1fr)_21rem]"
-      aria-label={t("preflight.title")}
-    >
-      <section
-        className="overflow-hidden rounded-window border border-border bg-card"
-        aria-labelledby="rerunnable-effects"
-      >
-        <header className="border-b border-border px-4 py-3">
-          <p className="text-3xs font-bold uppercase tracking-[0.09em] text-faint">
-            {t("stage.plan.label")}
-          </p>
-          <h2 id="rerunnable-effects" className="mt-0.5 text-sm font-semibold text-foreground">
-            {t("preflight.reversible.title")}
-          </h2>
-        </header>
-        <ul className="divide-y divide-border">
-          {result.reversible.map((line) => (
+    <section className="space-y-4" aria-label={t("preflight.title")}>
+      <div className="overflow-hidden rounded-window border border-border bg-card">
+        <ul aria-live="polite">
+          {effects.map((line) => (
             <li
               key={line.text}
-              className={`px-4 py-3 text-xs ${line.tone === "warning" ? "text-warning" : "text-foreground"}`}
+              className="flex items-start gap-3 border-b border-border px-4 py-3 text-sm text-foreground"
             >
-              {lineText(line)}
-            </li>
-          ))}
-        </ul>
-      </section>
-
-      <aside
-        className="rounded-window border border-warning/40 bg-tint-warning p-4"
-        aria-labelledby="irreversible-effects"
-        aria-live="assertive"
-        aria-atomic="true"
-      >
-        <p className="text-3xs font-bold uppercase tracking-[0.09em] text-warning">
-          {t("stage.position", { current: 4, total: 4 })}
-        </p>
-        <h2 id="irreversible-effects" className="mt-1 text-sm font-semibold text-warning">
-          {t("preflight.irreversible.title")}
-        </h2>
-        <ul className="mt-2 space-y-2">
-          {result.irreversible.map((line) => (
-            <li
-              key={line.text}
-              className={`text-xs leading-relaxed ${line.tone === "warning" ? "text-warning" : "text-foreground"}`}
-            >
+              {line.tone === "warning" ? (
+                <FiAlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning" aria-hidden />
+              ) : (
+                <EffectIcon messageKey={line.messageKey} />
+              )}
               {lineText(line)}
             </li>
           ))}
         </ul>
 
-        <div className="mt-3 space-y-2">
-          {result.blocking.map((line) => (
-            <StateView
-              key={line.text}
-              variant={
-                line.messageKey === "preflight.blocking.impactLoading"
-                  ? "loading"
-                  : line.tone === "error"
-                    ? "error"
-                    : "warning"
-              }
-              title={lineText(line)}
-              compact
-            />
-          ))}
-        </div>
-
-        <label className="mt-4 flex items-start gap-2 text-xs leading-relaxed text-foreground">
-          <input
-            type="checkbox"
-            checked={input.acknowledgedSourceMutations}
-            disabled={input.impactState !== "ready"}
-            // Why it cannot be ticked yet, read out with the control rather
-            // than inferred from a paler box.
-            aria-describedby={
-              input.impactState === "ready" ? undefined : "preflight-acknowledge-blocked"
-            }
-            onChange={(event) => onAcknowledge(event.target.checked)}
-            className="mt-0.5 h-4 w-4 shrink-0 rounded-control border-input text-primary focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:border-border disabled:bg-muted"
-          />
-          {t(result.acknowledgementKey)}
-        </label>
-        {input.impactState !== "ready" && (
-          <p id="preflight-acknowledge-blocked" className="mt-2 text-xs text-muted-foreground">
-            {t(
-              input.impactState === "loading"
-                ? "preflight.blocking.impactLoading"
-                : "preflight.blocking.impactError",
+        {(result.blocking.length > 0 || result.needsAcknowledgement) && (
+          <div className="space-y-3 px-4 py-4">
+            {result.blocking.map((line) => (
+              <StateView
+                key={line.text}
+                variant={
+                  line.messageKey === "preflight.blocking.impactLoading"
+                    ? "loading"
+                    : line.tone === "error"
+                      ? "error"
+                      : "warning"
+                }
+                title={lineText(line)}
+                compact
+              />
+            ))}
+            {result.needsAcknowledgement && (
+              <label className="flex items-start gap-2 text-sm text-foreground">
+                <input
+                  type="checkbox"
+                  checked={input.acknowledgedSourceMutations}
+                  disabled={input.impactState !== "ready"}
+                  onChange={(event) => onAcknowledge(event.target.checked)}
+                  className="mt-0.5 h-4 w-4 shrink-0 rounded-control border-input text-primary focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:border-border disabled:bg-muted"
+                />
+                {t(result.acknowledgementKey)}
+              </label>
             )}
-          </p>
+          </div>
         )}
-
-        {/* Every disabled control states its reason. This is a footer action, so
-          the reason is written beside it rather than hidden in a hover: a
-          native `title` never appears for a keyboard user and cannot be read at
-          all on a control that is disabled. */}
-        <div className="mt-4 space-y-2">
-          <Button className="w-full" disabled={!result.executable || busy} onClick={onExecute}>
-            {busy ? t("preflight.running") : t("preflight.execute")}
-          </Button>
-          {executeBlockedBecause !== null && (
-            <p className="text-xs text-muted-foreground">{executeBlockedBecause}</p>
-          )}
-        </div>
-      </aside>
-      <div className="lg:col-span-2">
-        <CompanionEvidencePanel items={companionItems} compact />
       </div>
+      <CompanionEvidencePanel items={companionItems} compact />
     </section>
   );
 }

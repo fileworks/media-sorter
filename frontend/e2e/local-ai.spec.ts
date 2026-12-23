@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { contrastViolations, stubBackend, openSurface } from "./support";
+import { contrastViolations, stubBackend, openSurface, chooseLanguage } from "./support";
 
 for (const theme of ["light", "dark"] as const) {
   for (const language of ["en", "de"] as const) {
@@ -46,7 +46,7 @@ for (const theme of ["light", "dark"] as const) {
         await expect(page.locator("[data-open-settings]")).toBeFocused();
         await page.locator("[data-open-settings]").click();
         await expect(page.locator("[data-open-recipes]")).toBeFocused();
-        await page.getByRole("combobox", { name: "Language", exact: true }).selectOption(language);
+        await chooseLanguage(page, language);
         await expect(page.locator("html")).toHaveAttribute("lang", language);
         await page.setViewportSize({ width, height: 800 });
         await page.evaluate(

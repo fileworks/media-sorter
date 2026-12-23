@@ -7,6 +7,32 @@
     "review_only",
     "sort"
   ],
+  "operation_record_groups": {
+    "attention": [
+      "blocked",
+      "cancelled",
+      "failed",
+      "incomplete_unit",
+      "unmatched_companion"
+    ],
+    "duplicates": [
+      "already_in_destination",
+      "duplicate"
+    ],
+    "quarantined": [
+      "corrupted",
+      "future_date",
+      "junk",
+      "unknown_date"
+    ],
+    "skipped": [
+      "companion_left_in_place",
+      "kept_in_place"
+    ],
+    "sorted": [
+      "success"
+    ]
+  },
   "operation_record_statuses": [
     "already_in_destination",
     "blocked",
@@ -20,7 +46,8 @@
     "junk",
     "kept_in_place",
     "success",
-    "unknown_date"
+    "unknown_date",
+    "unmatched_companion"
   ],
   "planned_quarantine_statuses": [
     "already_in_destination",

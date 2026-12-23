@@ -1,13 +1,9 @@
 /**
- * The horizontal stepper: four named stops, each carrying its current context.
+ * The four steps, as the header's navigation.
  *
- * Three states, and each is a different shape rather than a different colour
- * alone — filled accent pill for the current stage, a check in a green disc for
- * a finished one, a hollow ring for one not reached yet — so the flow is
- * readable without relying on colour perception.
- *
- * A stage that cannot be entered is a disabled button, not a missing one: the
- * shape of the flow should not change as prerequisites are met.
+ * Current, done and not-yet are told apart by weight, a check and an underline,
+ * so the flow reads without colour. A step that cannot be entered stays visible
+ * and says why in its tooltip; the shape of the flow never changes.
  */
 
 import { FiCheck } from "react-icons/fi";
@@ -18,98 +14,51 @@ import { cn } from "@/lib/utils";
 import { STAGE_LABELS, type Stage, type StageReadiness } from "@/lib/stageModel";
 
 interface StageStepperProps {
-  current: Stage;
+  /** Null while a place outside the workflow, such as History, is open. */
+  current: Stage | null;
   gate: (stage: Stage) => StageReadiness;
   complete: (stage: Stage) => boolean;
-  onSelect: (stage: Stage, reviewView?: "plan" | "review") => void;
+  onSelect: (stage: Stage) => void;
 }
-
-type VisualStep = {
-  id: Stage;
-  stage: Stage;
-  labelKey: string;
-  /** The full sentence, which only the tooltip has room for. */
-  descriptionKey: string;
-  /** Two or three words, which is what the rail can actually show. */
-  hintKey: string;
-};
-
-const VISUAL_STEPS: VisualStep[] = STAGE_LABELS.map((entry) => ({
-  id: entry.stage,
-  stage: entry.stage,
-  labelKey: `stage.${entry.stage}.label`,
-  descriptionKey: `stage.${entry.stage}.description`,
-  hintKey: `stage.${entry.stage}.hint`,
-}));
 
 export function StageStepper({ current, gate, complete, onSelect }: StageStepperProps) {
   const { t } = useI18n();
   return (
-    <nav
-      aria-label={t("stage.navigation")}
-      className="relative h-14 shrink-0 overflow-hidden border-b border-border bg-card md:h-stepper md:overflow-x-auto xl:h-stepper-wide"
-    >
-      <ol className="workspace-frame relative grid h-full min-w-0 grid-cols-1 gap-1 py-1 md:grid-cols-4">
-        {VISUAL_STEPS.map((entry, index) => {
-          const active = entry.stage === current;
-          const isComplete = complete(entry.stage);
-          const readiness = gate(entry.stage);
+    <nav aria-label={t("stage.navigation")} className="h-full min-w-0">
+      <ol className="flex h-full min-w-0 items-stretch">
+        {STAGE_LABELS.map(({ stage }, index) => {
+          const active = stage === current;
+          const done = complete(stage) && !active;
+          const readiness = gate(stage);
           const reachable = readiness.canEnter || active;
           return (
-            <li key={entry.id} className={cn("min-w-0", active ? "block" : "hidden md:block")}>
-              <Tooltip label={readiness.reason ?? t(entry.descriptionKey)}>
+            <li
+              key={stage}
+              className={cn("min-w-0", !active && current !== null && "hidden sm:block")}
+            >
+              <Tooltip label={readiness.reason ?? t(`stage.${stage}.description`)}>
                 <button
                   type="button"
-                  data-stage-id={entry.id}
+                  data-stage-id={stage}
                   disabled={!reachable}
                   aria-current={active ? "step" : undefined}
-                  onClick={() =>
-                    onSelect(entry.stage, entry.stage === "review" ? "review" : undefined)
-                  }
+                  onClick={() => onSelect(stage)}
                   className={cn(
-                    "relative z-[1] flex h-full w-full items-center gap-2 rounded-panel border border-transparent px-2 text-left transition-colors",
-                    "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                    active && "border-primary/40 bg-tint-primary text-foreground",
-                    !active &&
-                      reachable &&
-                      "hover:border-border hover:bg-muted hover:text-foreground",
-                    !reachable &&
-                      "cursor-not-allowed border-dashed border-border bg-muted/45 text-faint",
+                    "relative flex h-full items-center gap-2 px-3 text-xs transition-colors lg:px-4",
+                    "after:absolute after:inset-x-3 after:bottom-0 after:h-0.5 lg:after:inset-x-4",
+                    "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                    active
+                      ? "font-semibold text-foreground after:bg-primary"
+                      : reachable
+                        ? "text-muted-foreground hover:text-foreground"
+                        : "cursor-not-allowed text-faint",
                   )}
                 >
-                  <span
-                    className={cn(
-                      "flex h-6 w-6 shrink-0 items-center justify-center rounded-full border text-3xs font-bold tabular-nums",
-                      active &&
-                        "border-primary bg-primary text-primary-foreground shadow-[0_0_0_2px_hsl(var(--primary)/0.12)]",
-                      isComplete && !active && "border-success/40 bg-tint-success text-success",
-                      !active && !isComplete && "border border-border text-faint",
-                    )}
-                  >
-                    {isComplete && !active ? <FiCheck className="h-3 w-3" /> : index + 1}
+                  <span className="grid w-3 shrink-0 place-items-center tabular-nums" aria-hidden>
+                    {done ? <FiCheck className="h-3.5 w-3.5 text-success" /> : index + 1}
                   </span>
-                  <span className="min-w-0">
-                    <span
-                      className={cn(
-                        "block truncate text-xs font-semibold",
-                        active
-                          ? "text-foreground"
-                          : isComplete
-                            ? "text-muted-foreground"
-                            : "text-faint",
-                      )}
-                    >
-                      {t(entry.labelKey)}
-                    </span>
-                    {/* A locked step shows what it is for, not why it is
-                        locked. Every locked step shares one blocking reason, so
-                        printing it here repeated the same sentence down the
-                        whole rail; it is stated once in the footer, and this
-                        row's tooltip still carries it. */}
-                    <span className="mt-0.5 block truncate text-3xs font-normal text-faint">
-                      {isComplete && readiness.canEnter ? t("stage.complete") : t(entry.hintKey)}
-                    </span>
-                  </span>
+                  <span className="truncate">{t(`stage.${stage}.label`)}</span>
+                  {done && <span className="sr-only">{t("stage.complete")}</span>}
                 </button>
               </Tooltip>
             </li>

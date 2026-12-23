@@ -1,4 +1,5 @@
 import { FiCpu, FiAlertTriangle, FiZap } from "react-icons/fi";
+import { Suggested } from "@/components/ui/suggested";
 import { SettingRow } from "@/components/ui/setting-row";
 import { Select, SelectItem } from "@/components/ui/select";
 import { Toggle } from "@/components/ui/toggle";
@@ -48,10 +49,12 @@ export function AiCapabilityChip({ hardware, config }: { hardware: HardwareInfo;
       <span>
         <span className="font-medium text-foreground">{summary}</span>
         {" · "}
-        <span data-tier-recommendation className="font-medium text-suggest">
-          {t("config.ai.recommended", {
-            tier: TIER_LABEL[normalizeTier(hardware.recommended_tier)],
-          })}
+        <span data-tier-recommendation className="inline-flex align-middle">
+          <Suggested
+            label={t("config.ai.recommended", {
+              tier: TIER_LABEL[normalizeTier(hardware.recommended_tier)],
+            })}
+          />
         </span>
         {eff !== "off" && eff !== hardware.recommended_tier && (
           <span className="text-warning"> {t("config.ai.running", { tier: TIER_LABEL[eff] })}</span>

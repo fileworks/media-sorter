@@ -9,6 +9,7 @@ import {
   openSurface,
   tabStops,
   undersizedTargets,
+  chooseLanguage,
 } from "./support";
 
 /**
@@ -66,8 +67,8 @@ async function goToReview(page: Page) {
  */
 async function goToResolve(page: Page) {
   await goToReview(page);
-  await page.getByRole("tab", { name: /decide the duplicates/i }).click();
-  await expect(page.getByRole("tab", { name: /decide the duplicates/i })).toHaveAttribute(
+  await page.getByRole("tab", { name: /^duplicates/i }).click();
+  await expect(page.getByRole("tab", { name: /^duplicates/i })).toHaveAttribute(
     "aria-selected",
     "true",
   );
@@ -173,9 +174,9 @@ async function expectDetailFact(dialog: Locator, label: string, value: string | 
   await expect(term.locator("xpath=following-sibling::dd[1]")).toHaveText(value);
 }
 
-async function openDetail(page: Page, name: string) {
+async function openDetail(page: Page, name: string, label = name) {
   const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const exact = page.getByRole("button", { name, exact: true });
+  const exact = page.getByRole("button", { name: label, exact: true });
   const trigger =
     (await exact.count()) === 1
       ? exact
@@ -223,7 +224,7 @@ test.describe("1.4.3 contrast", () => {
       await page.evaluate((value) => localStorage.setItem("mediasort_theme", value), theme);
       await page.reload();
       await goToReview(page);
-      await page.getByRole("tab", { name: /browse the result/i }).click();
+      await page.getByRole("tab", { name: /^all files/i }).click();
       const file = page.getByRole("button", { name: "IMG_0001.jpg", exact: true });
       if ((await file.count()) === 0) {
         await page.getByRole("button", { name: /^IMG_0001\.jpg · / }).click();
@@ -253,7 +254,8 @@ test.describe("1.4.3 contrast", () => {
           body: JSON.stringify({ error: "Save failed", code: "INTERNAL_ERROR" }),
         }),
       );
-      await page.getByRole("tab", { name: /decide the duplicates/i }).click();
+      // The tab that is not open yet: only a change is saved.
+      await page.getByRole("tab", { selected: false }).first().click();
       const retry = page.getByRole("button", { name: "Try again", exact: true });
       await expect(retry).toBeVisible();
       await retry.hover();
@@ -396,31 +398,28 @@ test.describe("later stages", () => {
       await openSurface(page, stage);
       await expectReducedMotion(page);
     }
-    await page.getByRole("tab", { name: /decide the duplicates/i }).click();
+    await page.getByRole("tab", { name: /^duplicates/i }).click();
     await expectReducedMotion(page);
-    await page
-      .getByRole("button", { name: /^compare .* with /i })
-      .first()
-      .click();
+    await page.getByRole("button", { name: "Compare closely" }).click();
     await expect(page.getByRole("dialog", { name: /compare copies/i })).toBeVisible();
     await expectReducedMotion(page);
     await page.getByRole("button", { name: /close/i }).last().click();
-    await page.getByRole("button", { name: /these are not duplicates/i }).click();
-    await page.getByRole("button", { name: /to execute/i }).click();
+    await page.getByRole("button", { name: /^keep all copies$/i }).click();
+    await page.getByRole("button", { name: "Continue", exact: true }).click();
     await expectReducedMotion(page);
-    await page.getByRole("checkbox").check();
-    await page.getByRole("button", { name: /execute the reviewed plan/i }).click();
-    await expect(page.getByRole("heading", { name: /finished|done/i }).first()).toBeVisible();
+    await page.getByRole("button", { name: /^start (copying|moving)$/i }).click();
+    await expect(page.getByRole("heading", { name: /the run is finished/i }).first()).toBeVisible();
     await expectReducedMotion(page);
   });
 
   test("reflow at 200% covers every stage including execute", async ({ page }) => {
     await goToResolve(page);
-    await page.getByRole("button", { name: /these are not duplicates/i }).click();
-    await page.getByRole("button", { name: /to execute/i }).click();
+    await page.getByRole("button", { name: /^keep all copies$/i }).click();
+    await page.getByRole("button", { name: "Continue", exact: true }).click();
     for (const stage of ["sources", "recipe", "configure", "plan", "review", "execute"]) {
       await page.setViewportSize({ width: 1280, height: 900 });
-      if (stage === "execute") await page.getByRole("button", { name: /to execute/i }).click();
+      if (stage === "execute")
+        await page.getByRole("button", { name: "Continue", exact: true }).click();
       else await openSurface(page, stage);
       // CSS zoom relays out text and controls; the existing CDP test separately
       // proves Chromium's visual-viewport page scale.
@@ -454,21 +453,19 @@ test.describe("later stages", () => {
     // its warning is a different question, and it is asked where a single file
     // is being looked at — and once more in the preflight below, immediately
     // before the run that acts on those units.
-    await expect(page.getByText(/media-unit evidence/i)).toHaveCount(0);
+    await expect(page.getByText(/files that belong together/i)).toHaveCount(0);
     await expectTargetsAndFocus(page, "Plan");
     await page
       .getByRole("button", { name: /to review|review/i })
       .last()
       .click();
-    await expect(
-      page.getByRole("heading", { name: /check the plan|review/i }).first(),
-    ).toBeVisible();
+    await expect(page.getByRole("heading", { name: /review the result/i }).first()).toBeVisible();
     if (process.env.UPDATE_MEDIA_SORTER_SCREENSHOT === "1") {
       // The documented screenshot is the Review screen with its real plan in
       // it. Waiting only for the heading captured an empty, still-animating
       // page, and the button that was clicked to get here keeps focus — which
       // holds its tooltip open across the shot.
-      await expect(page.getByRole("tab", { name: /decide the duplicates/i })).toBeVisible();
+      await expect(page.getByRole("tab", { name: /^duplicates/i })).toBeVisible();
       await expect(page.getByText(/IMG_0001\.jpg/).first()).toBeVisible();
       await page.mouse.move(0, 0);
       await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
@@ -479,11 +476,11 @@ test.describe("later stages", () => {
     // Every committed real-format fixture must be inspectable in Chromium.
     // The facts below are intentionally read from the UI, not inferred from
     // file extensions or nearby API assertions.
-    await page.getByRole("tab", { name: /browse the result/i }).click();
+    await page.getByRole("tab", { name: /^all files/i }).click();
     let detail = await openDetail(page, "corrupt.jpg");
     await expectDetailFact(detail, "File type", "JPG");
     await expectDetailFact(detail, "Resolution", "unknown");
-    await expectDetailFact(detail, "Goes to", "no destination");
+    await expectDetailFact(detail, "Goes to", /stays in its folder/i);
     await expectDetailFact(detail, "Planned result", "Could not be read");
     await expectDetailFact(detail, "Protection", "Input — eligible for planned action");
     await expect(detail.getByText("No preview for this file")).toBeVisible();
@@ -514,21 +511,13 @@ test.describe("later stages", () => {
     ).toBeVisible();
     await closeDetail(page);
 
-    await page.getByRole("tab", { name: /decide the duplicates/i }).click();
-    // The ranking is folded away: the recommendation sentence is what the
-    // reader needs, and six labelled fields above the copies were most of the
-    // panel. Everything it used to state is still one click away.
-    await expect(page.getByText(/primary rule/i)).toBeHidden();
-    await page.getByText(/how this was ranked/i).click();
-    await expect(page.getByText(/primary rule/i)).toBeVisible();
-    await expect(page.getByText(/deciding fact/i)).toBeVisible();
-    await expect(page.getByText(/unknown facts/i)).toBeVisible();
-    await expect(page.getByText(/tie-break/i)).toBeVisible();
-    await expect(page.getByText(/limitation/i)).toBeVisible();
-    await expect(page.getByText(/modification date unknown.*IMG_0001-copy/i)).toBeVisible();
+    await page.getByRole("tab", { name: /^duplicates/i }).click();
+    // One reason beside the suggested copy, not a list of rules.
+    await expect(page.getByText("Suggested", { exact: true })).toBeVisible();
+    await expect(page.getByText("Original name", { exact: true })).toBeVisible();
     await expectTargetsAndFocus(page, "Resolve");
 
-    await openDetail(page, "IMG_0001.jpg");
+    await openDetail(page, "IMG_0001.jpg", "Details of IMG_0001.jpg");
     await expect(
       page.getByText(
         /IMG_0001\.xmp, IMG_0001\.mov follow IMG_0001\.jpg into its sorting folder or its _copies\/ folder/,
@@ -540,10 +529,7 @@ test.describe("later stages", () => {
 
     // Comparing is one press from the copy being compared, and its label names
     // the copy it would put beside it.
-    await page
-      .getByRole("button", { name: /^compare .* with /i })
-      .first()
-      .click();
+    await page.getByRole("button", { name: "Compare closely" }).click();
     await expect(page.getByRole("dialog", { name: /compare copies/i })).toBeVisible();
     await expect(
       page.getByText("Main photo/video: associated files follow its destination."),
@@ -553,18 +539,18 @@ test.describe("later stages", () => {
     await expectTargetsAndFocus(page, "Compare");
     await page.getByRole("button", { name: /close/i }).last().click();
 
-    await page.getByRole("button", { name: /these are not duplicates/i }).click();
-    await expect(page.getByRole("button", { name: /to execute/i })).toBeEnabled();
+    await page.getByRole("button", { name: /^keep all copies$/i }).click();
+    await expect(page.getByRole("button", { name: "Continue", exact: true })).toBeEnabled();
 
     // A page reload recreates the renderer. The backend recovery proof and the
     // exact Review position plus the explicit keep-all decision must survive it.
     await page.reload();
     await expect(page.locator('[data-stage-id="review"]')).toHaveAttribute("aria-current", "step");
-    await expect(page.getByRole("tab", { name: /decide the duplicates/i })).toHaveAttribute(
+    await expect(page.getByRole("tab", { name: /^duplicates/i })).toHaveAttribute(
       "aria-selected",
       "true",
     );
-    await expect(page.getByText(/every set has been decided/i)).toBeVisible();
+    await expect(page.getByText(/all duplicates are decided/i)).toBeVisible();
     const persistedDecisions = await page.evaluate(async () => {
       const response = await fetch("http://127.0.0.1:8000/api/sorting/plans/e2e-plan/recovery");
       const recovery = (await response.json()) as {
@@ -576,22 +562,19 @@ test.describe("later stages", () => {
       { group_id: "e2e-exact-set", kind: "keep_all", member_id: null },
     ]);
 
-    await page.getByRole("button", { name: /to execute/i }).click();
-    await expect(
-      page.getByRole("heading", { name: /before this runs|execute/i }).first(),
-    ).toBeVisible();
-    await page.getByText(/media-unit evidence \(1\)/i).click();
+    await page.getByRole("button", { name: "Continue", exact: true }).click();
+    await expect(page.getByRole("heading", { name: /ready to run/i }).first()).toBeVisible();
+    await page.getByText(/files that belong together \(1\)/i).click();
     await expect(
       page.getByText(/IMG_0001\.mov.*motion component.*follows the main file’s destination/i),
     ).toBeVisible();
     await expectTargetsAndFocus(page, "Execute preflight");
-    await page.getByRole("checkbox").check();
-    await page.getByRole("button", { name: /execute the reviewed plan/i }).click();
+    await page.getByRole("button", { name: /^start (copying|moving)$/i }).click();
 
-    await expect(page.getByRole("heading", { name: /finished|done/i }).first()).toBeVisible({
+    await expect(page.getByRole("heading", { name: /the run is finished/i }).first()).toBeVisible({
       timeout: 10_000,
     });
-    await expect(page.getByRole("cell", { name: "IMG_0001.xmp", exact: true })).toBeVisible();
+    await expect(page.getByRole("cell", { name: /^IMG_0001\.xmp/ }).first()).toBeVisible();
     await expect(page.getByText(/edit sidecar/i).first()).toBeVisible();
     await expect(page.getByText(/motion metadata remained unknown/i)).toBeVisible();
     const reportSearch = page.getByRole("searchbox");
@@ -611,7 +594,7 @@ test.describe("later stages", () => {
         document: false,
         body: false,
       });
-      await expect(page.getByRole("button", { name: /^All \(/ })).toHaveAttribute(
+      await expect(page.getByRole("button", { name: /^All\s*\d+$/ })).toHaveAttribute(
         "aria-pressed",
         "true",
       );
@@ -620,6 +603,10 @@ test.describe("later stages", () => {
       document.documentElement.style.zoom = "1";
     });
     await page.setViewportSize({ width: 1280, height: 800 });
+    // The passing notice may lie over the page for its few seconds.
+    await expect(page.getByText("Sorting complete. The report is ready.")).toHaveCount(0, {
+      timeout: 15_000,
+    });
     await expectTargetsAndFocus(page, "Finished run");
   });
 
@@ -652,12 +639,9 @@ test.describe("later stages", () => {
         `${stage} needs ${stageBox.scrollWidth}px inside a ${stageBox.clientWidth}px window`,
       ).toBeLessThanOrEqual(stageBox.clientWidth);
     }
-    await page.getByRole("tab", { name: /decide the duplicates/i }).click();
+    await page.getByRole("tab", { name: /^duplicates/i }).click();
 
-    await page
-      .getByRole("button", { name: /^compare .* with /i })
-      .first()
-      .click();
+    await page.getByRole("button", { name: "Compare closely" }).click();
     const comparison = page.getByRole("dialog", { name: /compare copies/i });
     await expect(comparison).toBeVisible();
     const comparisonBox = await comparison.evaluate((element) => ({
@@ -722,13 +706,10 @@ test.describe("later stages", () => {
       });
       // Each scenario gets the normal test deadline. Start in the other locale
       // so the target selection must persist an interface change, including English.
-      const language = page.getByRole("combobox", { name: /Language|Sprache/ });
       const initialLocale = item.locale === "de" ? "en" : "de";
-      if ((await language.inputValue()) !== initialLocale) {
-        await language.selectOption(initialLocale);
-      }
-
-      await language.selectOption(item.locale);
+      await chooseLanguage(page, initialLocale);
+      await expect(page.locator("html")).toHaveAttribute("lang", initialLocale);
+      await chooseLanguage(page, item.locale);
 
       await page.evaluate(({ theme }) => {
         localStorage.setItem("mediasort_theme", theme);
@@ -759,7 +740,7 @@ test.describe("later stages", () => {
     await page.locator("[data-open-settings]").click();
     await page.setViewportSize({ width: 360, height: 800 });
     await expectTargetsAndFocus(page, "Configure at 360px");
-    await page.getByRole("button", { name: /edit settings/i }).click();
+    await page.getByRole("button", { name: /edit and discard plan/i }).click();
     await page.getByRole("button", { name: /discard and edit/i }).click();
 
     const input = page.locator("#remove-duplicates");

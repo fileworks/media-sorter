@@ -80,6 +80,7 @@ from app.services.outcome_provenance import build_outcome_provenance
 from app.services.quarantine import store_for_state_root
 from app.services.repair_service import RepairService
 from app.services.rule_engine_service import RuleEngineService
+from app.services.run_log import publish_file_lines
 from app.services.sorting_support import (
     SortingSupportMixin,
     as_reviewed,
@@ -576,8 +577,9 @@ class SortingService(SortingSupportMixin):
             if any(item["status"] == "incomplete_unit" for item in unit_records):
                 stats["incomplete_units"] += 1
 
+            if execution is not None:
+                publish_file_lines(unit_records, rich_task)
             if rich_task is not None:
-                rich_task.record_outcome(status)
                 if self._collisions_planned > collisions_reported:
                     rich_task.record_outcome(
                         "name_collision",
@@ -605,7 +607,7 @@ class SortingService(SortingSupportMixin):
             if unit_records is not None
             for record in unit_records
         ]
-        file_records.extend(
+        unmatched: list[dict[str, Any]] = [
             {
                 "id": str(uuid.uuid4()),
                 "operation_id": operation_id,
@@ -630,7 +632,10 @@ class SortingService(SortingSupportMixin):
                 "unit_primary_path": None,
             }
             for finding in traversal.unmatched_companions
-        )
+        ]
+        file_records.extend(unmatched)
+        if execution is not None:
+            publish_file_lines(unmatched, rich_task)
         if (
             execution is not None
             and execution.plan_guard is not None
@@ -644,10 +649,9 @@ class SortingService(SortingSupportMixin):
                 operation_id,
                 execution,
             )
-            missing = self._count_unprocessed(unprocessed, stats)
+            self._count_unprocessed(unprocessed, stats)
             file_records.extend(unprocessed)
-            if rich_task is not None and missing:
-                rich_task.record_outcome("failed", count=missing)
+            publish_file_lines(unprocessed, rich_task)
         # Every reported record is either changed, deliberately left alone, or
         # needs attention. A cancellation leaves no record for work that never
         # started, which makes this an honest remaining-work count.
@@ -847,6 +851,7 @@ class SortingService(SortingSupportMixin):
             ai = operation_ai if use_operation_services else self._ai
             classifier = operation_classifier if use_operation_services else self._classifier
             rule_tags: list[str] = []
+            date_note: str | None = None
             route_suffix: str | None = None
             evaluation: Any | None = None
             if rules is not None:
@@ -1440,13 +1445,9 @@ class SortingService(SortingSupportMixin):
                 ):
                     dest = promote_no_clobber(dest, self._fs.find_available_filename(planned_final))
 
-                # Override EXIF creation date if configured. This rewrites media
-                # bytes, so Organize Only records the correction in the report
-                # instead — see the derived-metadata handling below.
-                if config.override_metadata:
+                if config.override_metadata and record["suspicious"]:
                     authorization.require("embedded_metadata")
-                    dt = datetime(extracted_date.year, extracted_date.month, extracted_date.day)
-                    self._metadata.set_creation_date(dest, dt)
+                    date_note = self._correct_date(dest, extracted_date, meta_source)
 
                 # AI tagging (best-effort) on the final placed file: analyse the
                 # content, merge the tags into the record, and optionally embed
@@ -1513,8 +1514,9 @@ class SortingService(SortingSupportMixin):
 
             # A suspicious-EXIF file that recovered via a fallback date may have
             # set error_message above — clear it so success records never carry
-            # failure evidence (the `suspicious` fields keep the reason).
-            record.update(status="success", dest_path=str(dest), error_message=None)
+            # failure evidence (the `suspicious` fields keep the reason). Only a
+            # requested date correction that was not possible is still said.
+            record.update(status="success", dest_path=str(dest), error_message=date_note)
             if authorization.requested and config.remove_duplicates and not dry_run:
                 remember_derived_result(config, original_sha256, dest)
 

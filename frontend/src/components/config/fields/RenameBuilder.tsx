@@ -177,7 +177,7 @@ export function RenameBuilder({
         <div className="overflow-x-auto rounded-panel bg-muted/30 p-2">
           <table className="w-full text-left font-mono text-xs">
             <thead>
-              <tr className="border-b border-border text-3xs uppercase tracking-[0.08em] text-faint">
+              <tr className="border-b border-border text-3xs text-faint">
                 <th scope="col" className="py-1 pr-3 font-sans font-medium">
                   {t("config.rename.before")}
                 </th>

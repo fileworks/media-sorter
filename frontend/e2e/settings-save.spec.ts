@@ -28,7 +28,7 @@ test("a preview waits for settings that could not be saved, and sends them first
 
   // A number still being typed counts too: leaving the field saves it.
   await page.getByLabel("Minimum file size (KB)").fill("500");
-  const preview = page.getByRole("button", { name: "Preview changes" });
+  const preview = page.getByRole("button", { name: "Preview the result" });
   await preview.click();
   await expect(page.getByText(/could not be saved and checked/i)).toBeVisible();
   expect(requests).toEqual(["saved min_file_size_kb"]);

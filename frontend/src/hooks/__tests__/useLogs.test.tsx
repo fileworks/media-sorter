@@ -62,6 +62,9 @@ it("ignores messages and repeated close events from a replaced socket", async ()
   });
   expect(result.current.logs).toEqual([]);
   expect(result.current.isConnected).toBe(true);
-  act(() => current.onmessage?.({ data: JSON.stringify({ message: "current log" }) }));
-  expect(result.current.logs).toEqual([{ message: "current log" }]);
+  act(() =>
+    current.onmessage?.({ data: JSON.stringify({ level: "error", message: "current log" }) }),
+  );
+  act(() => vi.advanceTimersByTime(200));
+  expect(result.current.logs).toEqual([{ level: "error", message: "current log" }]);
 });

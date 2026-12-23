@@ -1,6 +1,6 @@
 /** Screen 3 — fine-tune the active recipe against its named baseline. */
 
-import { useCallback, useLayoutEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from "react";
 import {
   FiAlertCircle,
   FiArrowLeft,
@@ -30,12 +30,27 @@ import { useConfigDefaults, useSettingsBaseline } from "@/hooks/useConfigDefault
 import { useConfigSections } from "@/hooks/useConfigSections";
 import { useScrollSpy } from "@/hooks/useScrollSpy";
 import { useI18n } from "@/i18n/I18nContext";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
+import { ContentConsent } from "@/components/config/ContentConsent";
+import { needsConsent } from "@/lib/configGates";
 import { ResetDialog, type ResetDestination, type ResetRow } from "@/components/config/ResetDialog";
 import { changedKeys, configFieldLabel, formatConfigValue } from "@/lib/configDiff";
 import { INVENTED_SAMPLES, summariesFor, type SampleFile } from "@/lib/configSummary";
-import { captureRecipeSettings } from "@/lib/configRecipes";
+import { captureRecipeSettings, withPermission } from "@/lib/configRecipes";
 import { cn } from "@/lib/utils";
 import type { Config, RecipeSettings, SavedRecipe } from "@/types/api";
+
+/** Settings that decide what may be rewritten inside a file. */
+const CONTENT_KEYS: ReadonlySet<string> = new Set<keyof Config>([
+  "convert_images",
+  "convert_videos",
+  "override_metadata",
+  "repair_enabled",
+  "ai_tagging_enabled",
+  "embed_tags_in_files",
+  "preservation_profile",
+  "optimization_profile",
+]);
 
 interface ConfigureScreenProps {
   /** Settings are locked while an operation is running. */
@@ -98,7 +113,7 @@ export function ConfigureScreen({
 }: ConfigureScreenProps) {
   /** Read-only for either reason: a run is in flight, or a plan exists. */
   const readOnly = disabled || locked;
-  const { t, tCount } = useI18n();
+  const { t, tCount, locale } = useI18n();
   const { config, isLoading, error, fieldErrors, resetConfig } = useConfig();
   const defaults = useConfigDefaults();
   const sectionMeta = useConfigSections();
@@ -112,6 +127,7 @@ export function ConfigureScreen({
     () => (config ? summariesFor(config, t, tCount) : {}),
     [config, t, tCount],
   );
+  const [asking, setAsking] = useState<Partial<Config> | null>(null);
   const [pendingReset, setPendingReset] = useState<{
     title: string;
     destinations: ResetDestination[];
@@ -179,11 +195,11 @@ export function ConfigureScreen({
         .filter((key) => JSON.stringify(config[key]) !== JSON.stringify(patch[key]))
         .map((key) => ({
           key: String(key),
-          setting: configFieldLabel(key),
-          current: formatConfigValue(config[key]),
-          result: formatConfigValue(patch[key]),
+          setting: configFieldLabel(key, locale),
+          current: formatConfigValue(config[key], locale),
+          result: formatConfigValue(patch[key], locale),
         }))
-        .sort((a, b) => a.setting.localeCompare(b.setting));
+        .sort((a, b) => a.setting.localeCompare(b.setting, locale));
       return {
         id,
         label,
@@ -193,7 +209,7 @@ export function ConfigureScreen({
           rows.length === 0 ? t("config.reset.alreadyThere", { target: label }) : undefined,
       };
     },
-    [config, t],
+    [config, locale, t],
   );
 
   const askToReset = useCallback(
@@ -277,8 +293,8 @@ export function ConfigureScreen({
               {
                 key: `${String(field.key)}.${field.property}`,
                 setting: field.label,
-                current: formatConfigValue(currentValue),
-                result: formatConfigValue(targetValue),
+                current: formatConfigValue(currentValue, locale),
+                result: formatConfigValue(targetValue, locale),
               },
             ]
           : [],
@@ -286,7 +302,7 @@ export function ConfigureScreen({
         unavailable: changedValue ? undefined : t("config.reset.alreadyThere", { target: label }),
       };
     },
-    [config, t],
+    [config, locale, t],
   );
 
   const revertNested = useCallback(
@@ -389,16 +405,31 @@ export function ConfigureScreen({
     setRequestedAnchor(null);
   }, [requestedAnchor, readOnly]);
 
+  // A section near the end cannot scroll to the top, so the one just asked for
+  // stays marked until the reader moves on.
+  const [chosenAnchor, setChosenAnchor] = useState<string | null>(null);
+  useEffect(() => {
+    if (chosenAnchor === null) return;
+    const release = () => setChosenAnchor(null);
+    const events = ["wheel", "touchmove", "keydown", "pointerdown"] as const;
+    for (const name of events) window.addEventListener(name, release, { passive: true });
+    return () => {
+      for (const name of events) window.removeEventListener(name, release);
+    };
+  }, [chosenAnchor]);
+
   const openSetting = (anchorId: string) => {
     if (!document.getElementById(anchorId)) return;
     setRailOpen(false);
     setRequestedAnchor(anchorId);
+    setChosenAnchor(anchorId);
   };
 
   // The rail follows the reader rather than only the last thing they clicked:
   // scrolling to a section marks that section, which is what makes the rail a
   // position indicator instead of a list of links.
-  const activeAnchor = useScrollSpy(SPY_ANCHORS, STICKY_HEADER_OFFSET);
+  const readAnchor = useScrollSpy(SPY_ANCHORS, STICKY_HEADER_OFFSET);
+  const activeAnchor = chosenAnchor ?? readAnchor;
   const activeGroup = CONFIG_RAIL.find((entry) => entry.id === activeAnchor)?.group ?? "sort";
 
   const submitRecipe = async () => {
@@ -440,7 +471,6 @@ export function ConfigureScreen({
   return (
     <div>
       <ScreenHeader
-        eyebrow={t("stage.position", { current: 2, total: 4 })}
         title={
           baseline.origin
             ? t("config.title.recipe", {
@@ -517,7 +547,7 @@ export function ConfigureScreen({
                   <span
                     id={`config-rail-group-${group.id}`}
                     className={cn(
-                      "text-3xs font-bold uppercase tracking-[0.12em] transition-colors",
+                      "text-3xs font-bold transition-colors",
                       activeGroup === group.id ? "text-primary" : "text-faint",
                     )}
                   >
@@ -653,9 +683,6 @@ export function ConfigureScreen({
             `select`, `textarea` and `button` below is disabled by the browser
             and picks up its own `:disabled` styling, with no prop threaded
             through forty fields to be forgotten by the forty-first. */}
-        {/* The trailing space is what makes the rail honest: without it the last
-            two or three settings can never be scrolled to the top of the pane,
-            so the rail could never mark them as the one being read. */}
         {/* The read-only boundary, drawn around the settings and nothing else
             — the rail beside it stays live, because navigating to a heading to
             *read* a setting is not editing it. `read-only-region` is the same
@@ -663,7 +690,7 @@ export function ConfigureScreen({
         <fieldset
           disabled={readOnly}
           className={cn(
-            "settings-content m-0 min-w-0 space-y-4 border-0 p-0 pb-[55dvh]",
+            "settings-content m-0 min-w-0 space-y-4 border-0 p-0",
             readOnly && "read-only-region",
           )}
         >
@@ -695,8 +722,26 @@ export function ConfigureScreen({
         destinations={pendingReset?.destinations ?? []}
         onClose={() => setPendingReset(null)}
         onConfirm={(destination) => {
-          onSaveConfig(destination.patch);
           setPendingReset(null);
+          const { patch } = destination;
+          // Only a reset that touches those settings may decide what is allowed
+          // inside files, and it asks like the switches themselves do.
+          if (!config || !Object.keys(patch).some((key) => CONTENT_KEYS.has(key))) {
+            onSaveConfig(patch);
+          } else if (needsConsent(config, { ...config, ...patch })) setAsking(patch);
+          else onSaveConfig(withPermission(config, patch));
+        }}
+      />
+      <ConfirmDialog
+        open={asking !== null}
+        title={t("config.contents.title")}
+        description={config && asking && <ContentConsent config={{ ...config, ...asking }} />}
+        confirmLabel={t("config.contents.confirm")}
+        variant="default"
+        onClose={() => setAsking(null)}
+        onConfirm={() => {
+          if (config && asking) onSaveConfig(withPermission(config, asking));
+          setAsking(null);
         }}
       />
     </div>

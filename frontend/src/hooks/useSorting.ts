@@ -57,8 +57,6 @@ export function useSorting() {
   const [reportMissing, setReportMissing] = useState(false);
   // The system "sort complete" notification must fire exactly once.
   const notifiedRef = useRef(false);
-  // Tracks which percentage milestones (25, 50, 75) have already been toasted.
-  const milestonesRef = useRef(new Set<number>());
   /** The operation whose report has been announced, successfully or not. */
   const reportAnnouncedRef = useRef<string | null>(null);
   const releaseLoaderRef = useRef<(() => void) | null>(null);
@@ -109,46 +107,6 @@ export function useSorting() {
       setUiStatus(s);
     }
 
-    // Milestone toasts at 25%, 50%, 75% (non-blocking, fire once each).
-    // Gate on the "sorting" phase: the ranking pre-pass also walks 0→100% while
-    // status is already "running", so without this the toasts would fire (and be
-    // exhausted) during ranking, before any file is actually sorted. An absent
-    // phase (older backend) falls through to no toast — the safe default.
-    if (s === "running" && progress.progress?.phase === "sorting") {
-      const { current, total, percentage } = progress.progress;
-      if (total > 0 && percentage !== undefined) {
-        const milestones = [
-          {
-            pct: 25,
-            msg: t("sort.milestone.25", {
-              current: formatNumber(current),
-              total: formatNumber(total),
-            }),
-          },
-          {
-            pct: 50,
-            msg: t("sort.milestone.50", {
-              current: formatNumber(current),
-              total: formatNumber(total),
-            }),
-          },
-          {
-            pct: 75,
-            msg: t("sort.milestone.75", {
-              current: formatNumber(current),
-              total: formatNumber(total),
-            }),
-          },
-        ];
-        for (const m of milestones) {
-          if (percentage >= m.pct && !milestonesRef.current.has(m.pct)) {
-            milestonesRef.current.add(m.pct);
-            toast(m.msg, "info");
-          }
-        }
-      }
-    }
-
     if (hasPersistedTerminalReport(s)) {
       releaseLoader();
       // `result` is optional and loosely typed — read every field defensively
@@ -192,7 +150,10 @@ export function useSorting() {
     if (operationId === null || reportAnnouncedRef.current === operationId) return;
     if (report !== null) {
       reportAnnouncedRef.current = operationId;
-      toast(t(uiStatus === "completed" ? "sort.reportReady" : "sort.cancelledReportReady"), "info");
+      toast(
+        t(uiStatus === "completed" ? "sort.reportReady" : "sort.cancelledReportReady"),
+        uiStatus === "completed" ? "success" : "info",
+      );
     } else if (reportFailed && !reportFetching) {
       reportAnnouncedRef.current = operationId;
       toast(t("sort.reportLoadFailed"), "warning");
@@ -233,7 +194,6 @@ export function useSorting() {
       setOperationId(null);
       setReportMissing(false);
       notifiedRef.current = false;
-      milestonesRef.current = new Set();
       reportAnnouncedRef.current = null;
       lastEventSequenceRef.current = 0;
       releaseLoader();
@@ -289,7 +249,6 @@ export function useSorting() {
       setError(null);
       setReportMissing(false);
       notifiedRef.current = false;
-      milestonesRef.current = new Set();
       reportAnnouncedRef.current = null;
       lastEventSequenceRef.current = 0;
       releaseLoader();
@@ -321,7 +280,6 @@ export function useSorting() {
     setError(null);
     setReportMissing(false);
     notifiedRef.current = false;
-    milestonesRef.current = new Set();
     reportAnnouncedRef.current = null;
     lastEventSequenceRef.current = 0;
     releaseLoader();

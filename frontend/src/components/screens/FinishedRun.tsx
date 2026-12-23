@@ -4,29 +4,37 @@ import { ReportPanel } from "@/components/ReportPanel";
 import { ScreenHeader } from "@/components/screens/ScreenHeader";
 import { Button } from "@/components/ui/button";
 import { useI18n } from "@/i18n/I18nContext";
+import { revealPath } from "@/lib/reveal";
+import { isTauri } from "@/lib/utils";
 import type { OperationReport } from "@/types/api";
 
 export function FinishedRun({
   report,
   onStartNewRun,
-  onOpenHistory,
 }: {
   report: OperationReport;
   onStartNewRun: () => void;
-  onOpenHistory: () => void;
 }) {
   const { t } = useI18n();
 
   return (
     <div className="space-y-4">
-      <ScreenHeader eyebrow={t("stage.complete")} title={t("execute.titleDone")} />
+      <ScreenHeader
+        title={t("execute.titleDone")}
+        actions={
+          <>
+            {isTauri && report.dest_path && (
+              <Button variant="outline" size="sm" onClick={() => void revealPath(report.dest_path)}>
+                {t("execute.showResult")}
+              </Button>
+            )}
+            <Button size="sm" onClick={onStartNewRun}>
+              {t("report.startNewRun")}
+            </Button>
+          </>
+        }
+      />
       <ReportPanel report={report} />
-      <div className="flex flex-wrap justify-center gap-2">
-        <Button variant="outline" onClick={onOpenHistory}>
-          {t("execute.openHistory")}
-        </Button>
-        <Button onClick={onStartNewRun}>{t("report.startNewRun")}</Button>
-      </div>
     </div>
   );
 }

@@ -1,6 +1,6 @@
 /** Browse planned folders and resolve duplicate sets in place. */
 
-import { useMemo, useState, type FocusEvent } from "react";
+import { useLayoutEffect, useMemo } from "react";
 import {
   FiChevronDown,
   FiChevronRight,
@@ -8,20 +8,27 @@ import {
   FiFolder,
   FiLayers,
   FiLock,
+  FiStar,
 } from "react-icons/fi";
 
 import { StackVisual } from "@/components/screens/review/StackVisual";
 import { Button } from "@/components/ui/button";
+import { Suggested } from "@/components/ui/suggested";
 import { Thumbnail } from "@/components/ui/thumbnail";
 import { Tooltip } from "@/components/ui/tooltip";
 import { useGridColumns } from "@/hooks/useGridColumns";
+import { useFocusedLine } from "@/hooks/useFocusedLine";
 import { useVirtualWindow } from "@/hooks/useVirtualWindow";
-import { useViewportBudget } from "@/hooks/useViewportBudget";
 import { useI18n } from "@/i18n/I18nContext";
 import { MIN_TARGET_24 } from "@/lib/a11y";
 import { formatDate } from "@/lib/dateFormatters";
 import { formatBytes } from "@/lib/formatters";
-import { companionRoleLabel, companionStatusLabel, plannedStatusLabel } from "@/lib/evidenceLabels";
+import {
+  companionRoleLabel,
+  companionStatusLabel,
+  destinationText,
+  plannedStatusLabel,
+} from "@/lib/evidenceLabels";
 import { formatMetadataSource } from "@/lib/metadataSource";
 import { isDecidedState, isProposedState, isUndecidedState } from "@/lib/duplicateDecisions";
 import { cn } from "@/lib/utils";
@@ -40,8 +47,14 @@ export type ViewMode = "grid" | "list";
 const ROW_HEIGHT = 56;
 /** A row of tiles at a common window width; the real height is measured. */
 const TILE_ROW_HEIGHT = 200;
-const LIST_CHROME = 360;
-const LIST_MIN_HEIGHT = 260;
+/** Rows drawn before the pane has been measured; the real height follows at once. */
+const ASSUMED_HEIGHT = 800;
+/**
+ * Fills what the workspace leaves it. Stacked under the tree on a narrow
+ * window it needs a height of its own: nearly the whole visible area.
+ */
+const SCROLLER =
+  "max-h-[max(18rem,calc(100dvh-15rem))] min-h-0 flex-1 overflow-y-auto md:max-h-none";
 
 /** One line in the list: a subfolder heading, a file, a set, or a set opened. */
 type Line =
@@ -128,8 +141,6 @@ interface BrowsePaneProps {
   onCompare: (entry: SetEntry) => void;
   /** Library root, stripped from planned destinations so rows show the tail. */
   destinationRoot: string;
-  /** Remove a second border when the pane already sits inside Review's shell. */
-  embedded?: boolean;
 }
 
 export function BrowsePane({
@@ -152,7 +163,6 @@ export function BrowsePane({
   onKeepAll,
   onCompare,
   destinationRoot,
-  embedded = false,
 }: BrowsePaneProps) {
   const { t, locale } = useI18n();
   // Sort within destination groups without reordering the hierarchy.
@@ -180,20 +190,15 @@ export function BrowsePane({
     [columns, grid, groups],
   );
   const windowed: readonly { key: string }[] = grid ? tileLines : lines;
-  const [focusedKey, setFocusedKey] = useState<string | null>(null);
-  const focusedIndex = useMemo(
-    () => (focusedKey === null ? -1 : windowed.findIndex((line) => line.key === focusedKey)),
-    [focusedKey, windowed],
-  );
-  const maxHeight = useViewportBudget({ reserved: LIST_CHROME, min: LIST_MIN_HEIGHT });
+  const { pinnedIndex, trackFocus } = useFocusedLine(windowed);
 
   const windowing = useVirtualWindow({
     count: windowed.length,
     estimateSize: grid ? TILE_ROW_HEIGHT : ROW_HEIGHT,
-    maxHeight,
+    maxHeight: ASSUMED_HEIGHT,
     overscan: grid ? 3 : 10,
     anchorKey: windowed[0]?.key ?? null,
-    pinnedIndex: focusedIndex === -1 ? null : focusedIndex,
+    pinnedIndex,
     // Heights are stored against the line's own key. Expanding a set inserts a
     // line and shifts every index below it; keyed by index that invalidated
     // every measured height at once, so the list re-laid itself out on the
@@ -201,16 +206,11 @@ export function BrowsePane({
     keyForIndex: (index) => windowed[index]?.key ?? String(index),
   });
 
-  /** Keep the line that holds focus rendered while it is scrolled out of view. */
-  const trackFocus = {
-    onFocus: (event: FocusEvent<HTMLDivElement>) => {
-      const line = (event.target as HTMLElement).closest<HTMLElement>("[data-virtual-index]");
-      setFocusedKey(windowed[Number(line?.dataset.virtualIndex)]?.key ?? null);
-    },
-    onBlur: (event: FocusEvent<HTMLDivElement>) => {
-      if (!event.currentTarget.contains(event.relatedTarget)) setFocusedKey(null);
-    },
-  };
+  // Another folder or view starts at its beginning, not where the last one was left.
+  const { scrollRef } = windowing;
+  useLayoutEffect(() => {
+    if (scrollRef.current) scrollRef.current.scrollTop = 0;
+  }, [scrollRef, selectedPath, grid]);
 
   if (grid) {
     return (
@@ -218,8 +218,7 @@ export function BrowsePane({
         ref={windowing.scrollRef}
         onScroll={windowing.onScroll}
         {...trackFocus}
-        className={cn("overflow-y-auto", !embedded && "rounded-window border border-border")}
-        style={{ maxHeight }}
+        className={SCROLLER}
         role="group"
         aria-label={t("review.items")}
       >
@@ -244,7 +243,7 @@ export function BrowsePane({
               >
                 {line.kind === "group" ? (
                   group.direct ? (
-                    <h3 className="flex items-center gap-2 border-b border-success/40 bg-tint-success px-3 py-2 text-3xs font-semibold uppercase tracking-[0.08em] text-success">
+                    <h3 className="flex items-center gap-2 border-b border-success/40 bg-tint-success px-3 py-2 text-3xs font-semibold text-success">
                       <FiCornerDownRight className="h-3 w-3" aria-hidden />
                       {t("review.browse.landsHere")}
                     </h3>
@@ -309,15 +308,14 @@ export function BrowsePane({
       ref={windowing.scrollRef}
       onScroll={windowing.onScroll}
       {...trackFocus}
-      className={cn("overflow-y-auto", !embedded && "rounded-window border border-border")}
-      style={{ maxHeight }}
+      className={SCROLLER}
       role="group"
       aria-label={t("review.items")}
     >
       {/* Header and rows share the same responsive grid. */}
       <div
         aria-hidden
-        className="asset-grid sticky top-0 z-20 border-b border-border bg-card px-3 py-1 text-3xs font-bold uppercase tracking-wider text-faint"
+        className="asset-grid sticky top-0 z-20 border-b border-border bg-card px-3 py-1 text-3xs font-bold text-faint"
       >
         <span />
         <span />
@@ -421,9 +419,7 @@ function GroupHeader({
       ) : (
         <FiFolder className="h-3 w-3 shrink-0 text-faint" aria-hidden />
       )}
-      <span className="min-w-0 truncate text-3xs font-semibold uppercase tracking-[0.08em] text-foreground">
-        {label}
-      </span>
+      <span className="min-w-0 truncate text-3xs font-semibold text-foreground">{label}</span>
       <span className="shrink-0 text-3xs tabular-nums text-faint">{count}</span>
       <span className="flex-1" />
       {onOpen !== null && (
@@ -537,7 +533,7 @@ function SetHeader({
           ? "border-success/40 bg-tint-success"
           : proposed
             ? "border-suggest/40 bg-tint-suggest"
-            : "border-primary/40 bg-tint-primary",
+            : "border-warning/40 bg-tint-warning",
       )}
     >
       {!entry.hasBaseline && (
@@ -643,17 +639,18 @@ function SetHeader({
           box, no edge, nothing that offers to be clicked. */}
       <span
         className={cn(
-          "flex shrink-0 items-center gap-2 whitespace-nowrap text-3xs font-bold uppercase tracking-[0.06em]",
-          settled ? "text-success" : proposed ? "text-suggest" : "text-primary",
+          "flex shrink-0 items-center gap-2 whitespace-nowrap text-3xs font-bold",
+          settled ? "text-success" : proposed ? "text-suggest" : "text-warning",
         )}
       >
-        <span
-          aria-hidden
-          className={cn(
-            "h-1.5 w-1.5 rounded-full",
-            settled ? "bg-success" : proposed ? "bg-suggest" : "bg-primary",
-          )}
-        />
+        {proposed && !settled ? (
+          <FiStar className="h-3 w-3" aria-hidden />
+        ) : (
+          <span
+            aria-hidden
+            className={cn("h-1.5 w-1.5 rounded-full", settled ? "bg-success" : "bg-warning")}
+          />
+        )}
         {t(
           settled
             ? "review.stack.state.decided"
@@ -766,11 +763,8 @@ function SetCopies({
                 </label>
                 <div className="absolute right-1 top-1 flex flex-col items-end gap-1">
                   {suggested && (
-                    <span
-                      data-copy-recommended
-                      className="rounded-control border border-suggest/40 bg-tint-suggest px-2 py-0.5 text-3xs font-semibold text-suggest"
-                    >
-                      {t("recipes.recommended")}
+                    <span data-copy-recommended>
+                      <Suggested label={t("review.resolve.recommendation")} />
                     </span>
                   )}
                   {(kept || locked) && (
@@ -1076,11 +1070,11 @@ function FileLine({
         )}
       </span>
 
-      <Tooltip label={row.destination ?? t(row.reason.key, row.reason.params)}>
+      <Tooltip label={destinationText(row, t)}>
         <button
           type="button"
           data-file-destination
-          aria-label={row.destination ?? t(row.reason.key, row.reason.params)}
+          aria-label={destinationText(row, t)}
           onClick={(event) => {
             event.stopPropagation();
             onOpenDetail();
@@ -1089,7 +1083,9 @@ function FileLine({
           title={row.destination ?? undefined}
         >
           {row.destination === null
-            ? ""
+            ? row.status === "organize" || row.status === "duplicate"
+              ? ""
+              : t("review.destination.stays")
             : (destinationFolder(relativeDestination(row.destination, destinationRoot)) ?? "")}
         </button>
       </Tooltip>
@@ -1114,7 +1110,7 @@ function mediaUnitSummary(
       file: companion.source.split(/[\\/]/).pop() ?? companion.source,
       role: companionRoleLabel(companion.role, t),
       status: companionStatusLabel(companion.status, t),
-      destination: companion.destination ?? t("review.destination.none"),
+      destination: companion.destination ?? t("review.destination.stays"),
       warning: companion.warning ?? t("review.browse.unit.noWarning"),
     }),
   );

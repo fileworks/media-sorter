@@ -12,6 +12,7 @@ import {
   type DecisionSet,
   type DuplicateDecision,
 } from "@/lib/duplicateDecisions";
+import { rememberReview, restoreReview, type CarriedReview } from "@/lib/carriedReview";
 import { planDuplicateSets, reviewedSetsFrom, toReviewRows } from "@/lib/reviewRows";
 import { REVIEW_SORTS, type ReviewSort } from "@/lib/reviewSort";
 import { dropScopedExcept, readStored, removeStored, writeStored } from "@/lib/storage";
@@ -88,6 +89,11 @@ function canonicalReviewState(state: PlanReviewState): PlanReviewState {
   };
 }
 
+/** Holds the last answers across plans; the owner clears it to start over. */
+export interface ReviewCarry {
+  current: CarriedReview | null;
+}
+
 /**
  * The Review screen's run state: what keeper was overridden, what is selected,
  * and what is being looked at.
@@ -102,6 +108,7 @@ export function useReviewSurface(
   catalogReady = true,
   recoveredState: PlanReviewState | null = null,
   recoveredStateSaved = true,
+  carry?: ReviewCarry,
 ) {
   const [initialState] = useState<PlanReviewState | null>(() =>
     recoveredState?.config_fingerprint === result.config_fingerprint ? recoveredState : null,
@@ -244,6 +251,13 @@ export function useReviewSurface(
     ],
   );
 
+  // Answers given for the plan before this one, applied once its sets are known.
+  // Until then nothing is reported or remembered: an early "nothing decided"
+  // would replace the very answers that are about to come back.
+  const [pendingCarry, setPendingCarry] = useState<CarriedReview | null>(() =>
+    initialState === null ? (carry?.current ?? null) : null,
+  );
+
   /** Serialise and coalesce saves so a slower older response cannot win. */
   const flushPersistence = useCallback(() => {
     if (savingRef.current || desiredStateRef.current === null) return;
@@ -272,12 +286,15 @@ export function useReviewSurface(
   }, [saveState]);
 
   useEffect(() => {
+    // The answers given before are still on their way back. Saving now would
+    // store "nothing decided" for this plan and win after a restart.
+    if (pendingCarry !== null) return;
     desiredStateRef.current = {
       fingerprint: JSON.stringify(durableState),
       state: durableState,
     };
     flushPersistence();
-  }, [durableState, flushPersistence]);
+  }, [durableState, flushPersistence, pendingCarry]);
 
   const retryPersistence = useCallback(() => {
     setPersistenceState("saving");
@@ -421,6 +438,7 @@ export function useReviewSurface(
     for (const group of stacks) {
       sets.set(group.group_id, {
         id: group.group_id,
+        kind: group.kind,
         members: new Map(
           group.members
             .filter((member) => member.role !== "reference")
@@ -432,6 +450,7 @@ export function useReviewSurface(
     for (const set of planDuplicateSets(result.items)) {
       sets.set(set.id, {
         id: set.id,
+        kind: set.kind,
         members: new Map(set.memberPaths.map((path) => [path, path])),
         keepable: set.keepable,
       });
@@ -481,6 +500,54 @@ export function useReviewSurface(
         : null;
     });
   }, [catalogReady, liveSets, protectedSetIds]);
+
+  const [carried, setCarried] = useState<{
+    kept: number;
+    reopened: number;
+    tagsDropped: number;
+  } | null>(null);
+  const versions = useMemo(
+    () =>
+      new Map(
+        result.items.map((item) => [
+          item.source,
+          `${item.file_size ?? "?"} ${item.file_modified ?? "?"}`,
+        ]),
+      ),
+    [result.items],
+  );
+  useEffect(() => {
+    if (carry === undefined || !catalogReady) return;
+    if (pendingCarry !== null) {
+      const editable = new Map([...liveSets].filter(([id]) => !protectedSetIds.has(id)));
+      const taggable = new Set(
+        result.items.filter((item) => Array.isArray(item.ai_tags)).map((item) => item.source),
+      );
+      const restored = restoreReview(pendingCarry, editable, versions, taggable);
+      if (pendingCarry.answers.size > 0 || restored.tagsDropped > 0) {
+        setCarried({
+          kept: restored.decisions.size,
+          reopened: restored.reopened,
+          tagsDropped: restored.tagsDropped,
+        });
+      }
+      setDecisions(restored.decisions);
+      setTagEdits(restored.tags);
+      setPendingCarry(null);
+      return;
+    }
+    carry.current = rememberReview(decisions, liveSets, versions, tagEdits);
+  }, [
+    carry,
+    catalogReady,
+    decisions,
+    liveSets,
+    pendingCarry,
+    protectedSetIds,
+    result.items,
+    versions,
+    tagEdits,
+  ]);
 
   const chooseKeeper = useCallback(
     (groupId: string, memberId: string) => {
@@ -532,11 +599,17 @@ export function useReviewSurface(
     });
   }, []);
 
-  const acceptAllProposals = useCallback(() => {
-    chooseKeepers(
-      [...proposals].map(([groupId, proposal]) => ({ groupId, memberId: proposal.memberId })),
-    );
-  }, [chooseKeepers, proposals]);
+  /** Take the rule's answer for every open set, or for the ones named. */
+  const acceptProposals = useCallback(
+    (setIds?: ReadonlySet<string>) => {
+      chooseKeepers(
+        [...proposals]
+          .filter(([groupId]) => setIds?.has(groupId) ?? true)
+          .map(([groupId, proposal]) => ({ groupId, memberId: proposal.memberId })),
+      );
+    },
+    [chooseKeepers, proposals],
+  );
 
   const toggleSetSelection = useCallback((groupId: string) => {
     setSelectedSetIds((current) => {
@@ -577,7 +650,10 @@ export function useReviewSurface(
     markManyNotDuplicates,
     clearDecision,
     clearDecisions,
-    acceptAllProposals,
+    acceptProposals,
+    carried,
+    /** False while answers from the plan before are still being applied. */
+    settled: pendingCarry === null,
     reviewedSets,
     tagEdits,
     setAiTags,

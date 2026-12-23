@@ -29,7 +29,11 @@ function TreeNode({ node }: { node: FolderPreviewNode }) {
       <span
         className={cn(
           "flex items-center gap-2 py-px",
-          review ? "text-warning" : file ? "text-foreground" : "text-muted-foreground",
+          review
+            ? "italic text-muted-foreground"
+            : file
+              ? "text-foreground"
+              : "text-muted-foreground",
         )}
       >
         {file ? (
@@ -74,10 +78,7 @@ export function FolderTreePreview({
       className="rounded-window border border-border bg-card p-4 xl:sticky xl:top-4"
     >
       <div className="mb-2 flex flex-wrap items-baseline gap-2">
-        <h2
-          id={headingId}
-          className="text-3xs font-semibold uppercase tracking-[0.1em] text-foreground"
-        >
+        <h2 id={headingId} className="text-3xs font-semibold text-foreground">
           {t("config.folder.previewTitle")}
         </h2>
         {invented && !deduplicateOnly && (

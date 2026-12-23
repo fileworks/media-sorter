@@ -67,7 +67,7 @@ describe("stable workflow chrome", () => {
   it("shares one centered workspace frame across the content and both rails", () => {
     for (const path of [
       "src/components/StageShell.tsx",
-      "src/components/shell/StageStepper.tsx",
+      "src/pages/MainPage.tsx",
       "src/components/shell/ActionBar.tsx",
     ]) {
       expect(sourceOf(path), path).toContain("workspace-frame");
@@ -128,8 +128,14 @@ describe("the confirmation policy", () => {
     expect(filesMatching(/<ConfirmDialog\b/)).toEqual([
       // 1 · discarding a computed plan by moving back a stage
       "src/components/StageShell.tsx",
+      // 8 · a setting that lets the run rewrite the contents of files
+      "src/components/config/groups/EnrichGroup.tsx",
+      "src/components/screens/ConfigureScreen.tsx",
+      "src/components/screens/RecipeScreen.tsx",
       // 7 · clearing all or selected duplicate decisions
       "src/components/screens/review/ResolveQueue.tsx",
+      // 9 · calculating again, which can also drop the decisions made so far
+      "src/components/screens/review/ReviewFilters.tsx",
       "src/components/screens/review/SelectedSetActions.tsx",
       // 3 · a configuration reset · 4 · cancelling a running operation
       "src/pages/MainPage.tsx",
@@ -158,6 +164,7 @@ describe("the confirmation policy", () => {
     );
     expect(reviewSurfaces).toEqual([
       "src/components/screens/review/ResolveQueue.tsx",
+      "src/components/screens/review/ReviewFilters.tsx",
       "src/components/screens/review/SelectedSetActions.tsx",
     ]);
 
@@ -168,6 +175,16 @@ describe("the confirmation policy", () => {
     const selected = sourceOf("src/components/screens/review/SelectedSetActions.tsx");
     expect(selected.match(/<ConfirmDialog\b/g)).toHaveLength(1);
     expect(selected).toContain('t("review.setSelection.reset.title")');
+  });
+});
+
+describe("starting a run", () => {
+  it("ties the button and its action to the same preflight answer", () => {
+    const main = sourceOf("src/pages/MainPage.tsx");
+    expect(main).toContain("const runAllowed = runCheck.executable;");
+    expect(main).toMatch(/ok: runAllowed && !isSorting,/);
+    expect(main).toMatch(/const startRun = useCallback\(\(\) => \{\s+if \([^{]*!runAllowed \|\|/);
+    expect(main.match(/sorting\.startSorting\(/g)).toHaveLength(1);
   });
 });
 
@@ -186,6 +203,7 @@ describe("one dialog mechanism", () => {
 
   it("lets nothing else portal, trap focus, or answer Escape for itself", () => {
     expect(filesMatching(/createPortal/)).toEqual([
+      "src/components/ui/menu.tsx",
       "src/components/ui/modal.tsx",
       "src/components/ui/tooltip.tsx",
     ]);
@@ -306,19 +324,17 @@ describe("spacing and semantic advice", () => {
     );
   });
 
-  it("presents a recommended recipe as advice", () => {
-    const recipe = sourceOf("src/components/screens/RecipeGrid.tsx");
-    const badge = /<span\s+data-recipe-recommendation\b[^>]*>/.exec(recipe)?.[0];
-    expect(badge).toContain("bg-tint-suggest");
-    expect(badge).toContain("text-suggest");
-    expect(badge).not.toContain("success");
+  it("presents every recommendation through the one suggestion mark", () => {
+    const mark = sourceOf("src/components/ui/suggested.tsx");
+    expect(mark).toContain('tone="suggest"');
+    expect(sourceOf("src/components/screens/RecipeGrid.tsx")).toMatch(
+      /data-recipe-recommendation>\s*<Suggested/,
+    );
   });
 
   it("presents a recommended model tier as advice, not a completed choice", () => {
     const source = sourceOf("src/components/config/fields/AiEngine.tsx");
-    const badge = /<span\s+data-tier-recommendation\b[^>]*>/.exec(source)?.[0];
-    expect(badge).toContain("text-suggest");
-    expect(badge).not.toContain("success");
+    expect(source).toMatch(/data-tier-recommendation[^>]*>\s*<Suggested\b/);
   });
 
   it("uses one model selector for tagging and categorization", () => {
@@ -383,24 +399,22 @@ describe("one four-step workflow", () => {
     expect(messages).not.toMatch(/(?:step|Schritt) [56]\b/);
   });
 
-  it("keeps every surface header on the same four-step scale", () => {
-    const screens: Record<string, number> = {
-      SourcesScreen: 1,
-      RecipeScreen: 2,
-      ConfigureScreen: 2,
-      ReviewScreen: 3,
-      ReviewPlanLifecycle: 3,
-      PlanScreen: 3,
-      ExecuteScreen: 4,
-    };
-    for (const [screen, step] of Object.entries(screens)) {
-      const source = sourceOf(`src/components/screens/${screen}.tsx`);
-      const headers = [...source.matchAll(/<ScreenHeader\b[\s\S]*?\/>/g)];
-      expect(headers.length, screen).toBeGreaterThan(0);
-      for (const [header] of headers) {
-        expect(header, screen).toContain(`current: ${step}, total: 4`);
-      }
+  it("opens every surface with the one shared heading", () => {
+    for (const screen of [
+      "SourcesScreen",
+      "RecipeScreen",
+      "ConfigureScreen",
+      "ReviewScreen",
+      "ReviewPlanLifecycle",
+      "ExecuteScreen",
+      "FinishedRun",
+    ]) {
+      expect(sourceOf(`src/components/screens/${screen}.tsx`), screen).toMatch(/<ScreenHeader\b/);
     }
+    // Review shares its heading's line with the summary, to spare the height.
+    expect(sourceOf("src/components/screens/ReviewScreen.tsx")).toMatch(
+      /<h1\s+id="current-stage-heading"\s+className="shrink-0 text-base/,
+    );
   });
 });
 

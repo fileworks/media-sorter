@@ -152,6 +152,15 @@ export function Modal({
 
   useFocusTrap(panelRef, open, isTopmost, restoreTargetRef.current);
 
+  // The layer is inert until the stack has registered it as topmost, and a
+  // browser refuses to focus into an inert subtree. So the trap's first focus
+  // call can be lost; this one runs once the layer can take it.
+  useEffect(() => {
+    if (!open || !topmost) return;
+    const panel = panelRef.current;
+    if (panel && !panel.contains(document.activeElement)) panel.focus();
+  }, [open, topmost]);
+
   useEffect(() => {
     if (!open) return;
     const onKey = (event: KeyboardEvent) => {
@@ -172,7 +181,7 @@ export function Modal({
         "modal-backdrop-enter fixed inset-0 z-[120] flex items-center justify-center overflow-y-auto p-4",
         // No blur: at 2px it reads as a rendering fault rather than depth. The
         // scrim is deepened instead, which separates the panel just as well.
-        "bg-foreground/65",
+        "bg-foreground/65 dark:bg-background/80",
       )}
       // Only a press that starts *and* ends on the backdrop dismisses: a drag
       // that begins inside the panel — selecting a path, dragging the compare
@@ -279,10 +288,15 @@ export function ModalShortcuts({ onKey }: { onKey: (event: KeyboardEvent) => voi
     if (!topmost) return;
     const listener = (event: KeyboardEvent) => {
       const target = event.target;
+      // Neither a digit nor an arrow does anything to a plain button, so both
+      // work right after a click on one.
+      const idleOnButtons = /^\d$|^Arrow/.test(event.key);
       if (
         target instanceof Element &&
         target.closest(
-          "input, textarea, select, button, a, video, audio, [contenteditable='true'], [role='slider']",
+          idleOnButtons
+            ? "input, textarea, select, video, audio, [contenteditable='true'], [role='slider'], [role='radio'], [role='tab'], [role='menuitem']"
+            : "input, textarea, select, button, a, video, audio, [contenteditable='true'], [role='slider']",
         )
       ) {
         return;

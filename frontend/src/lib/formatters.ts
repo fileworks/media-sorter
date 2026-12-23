@@ -217,3 +217,8 @@ export function formatBytesShort(bytes: number): string {
   const rounded = value >= 100 || unit === 0 ? Math.round(value) : Number(value.toFixed(1));
   return `${bytes < 0 ? "-" : ""}${rounded} ${units[unit]}`;
 }
+
+/** The last part of a path, which is what a person calls the folder or file. */
+export function leaf(path: string): string {
+  return path.split(/[/\\]/).pop() ?? path;
+}

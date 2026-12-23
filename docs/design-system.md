@@ -66,8 +66,9 @@ banner at the top of the screen scrolls away.
   through `--font-ui` for readable compact text in WebView2. Geist Mono is reserved
   for paths, filenames, values, ordinals, and shortcuts. Geist fonts are bundled
   locally. UI text uses normal font features and browser text rendering.
-- The body is 13px. Screen headings are 22px on a full viewport and remain at least
-  20px on compact viewports. Section headings are 14–18px; metadata never drops below
+- The body is 13px. A screen heading is one compact 18px line with its
+  explanation beside it, because height is scarce on laptops; Review also puts “Calculate
+  again” on that line. Section headings are 14–16px; metadata never drops below
   10px outside Windows and 11px on Windows, with at least a 16px line box there.
 - Spacing follows a 4px base: 4 / 8 / 12 / 16 / 20 / 24px, with 8 / 12 / 16 dominant.
   Padding, margins and gaps use whole steps. The 2px sub-step is reserved for the
@@ -82,25 +83,23 @@ banner at the top of the screen scrolls away.
   whatever they were authored at, so on macOS the tile ratio changes nothing and
   only the mark's share of the plate reads as large or small. (Verified with
   `NSWorkspace.icon(forFile:)` on 26.6: this app, Mail, Notes, Terminal and VS
-   Code all render their plate at exactly 412px of 512.) Linux retains that canvas.
-   Windows does not normalize the plate: the generator crops the canonical tile
-   and centres it at **94%** of the ICO canvas, with every 16–256px frame derived
-    from that Windows source. Its folder/arrow mark is enlarged separately to
-    89% of the tile (about 84% of the canvas), rather than enlarging only the
-    background plate. At native `Ready`, the shell also sets `ICON_BIG` from
-    the executable's shared 256px ICO resource: Tauri's normal window-icon path
-    only sets the small title-bar icon, which otherwise becomes the taskbar fallback.
-    Windows owns that shared handle for the process lifetime and scales it for DPI.
-    The ICNS and other canonical assets keep their macOS
-   padding. An earlier revision inset the
+  Code all render their plate at exactly 412px of 512.) Linux retains that canvas.
+  Windows does not normalize the plate: the generator crops the canonical tile
+  and centres it at **94%** of the ICO canvas, with every 16–256px frame derived
+  from that Windows source. At native `Ready`, the shell also sets `ICON_BIG` from
+  the executable's shared 256px ICO resource: Tauri's normal window-icon path
+  only sets the small title-bar icon, which otherwise becomes the taskbar fallback.
+  Windows owns that shared handle for the process lifetime and scales it for DPI.
+  The ICNS and other canonical assets keep their macOS
+  padding. An earlier revision inset the
   tile to 744/1024 to look smaller in the dock, which that normalisation now
   undoes; all it bought was an upscale on macOS and an undersized icon
   everywhere else. All three numbers (tile ratio, tile centring, mark centring)
   are asserted against the rendered PNG by `scripts/generate_branding.py`,
   because a geometry that lives only inside an approved blob drifts and the icon
   has shipped at the wrong size more than once. `branding/app-icon.svg` is the
-  drawing; `branding/app-icon.png` is rendered from it (`rsvg-convert -w 1024 -h
-  1024`) and is what `make branding` consumes — changing the drawing means
+  drawing; `branding/app-icon.png` is rendered from it by `maintenance`'s
+  `identity/icons.py` and is what `make branding` consumes — changing the drawing means
   re-rendering it and updating `APPROVED_SOURCE_SHA256`. `icons/icon.icns` is
   listed in `tauri.conf.json`'s bundle icons — without it Tauri synthesises its
   own icon set from the PNGs and the verified `.icns` never ships.
@@ -139,12 +138,13 @@ banner at the top of the screen scrolls away.
 
 ## Workflow and component rules
 
-The visible flow is Sources → Setup → Review → Execute. Setup offers recipes and
-optional detailed adjustments without adding another required step. Review includes
-a read-only plan summary. Every screen has one `ScreenHeader`, one persistent primary
-action at the bottom right, and a quiet safety or estimate sentence in the footer. Review
-has destination-browse and duplicate-decision modes. A recommendation is `suggest`
-and dashed; a settled keeper is `success` and solid. Either mode can decide a set,
+The visible flow is Folders → Rules → Review → Run. Rules offers presets and
+optional detailed settings without adding another required step. Every screen has one
+persistent primary action at the bottom right and a quiet safety or estimate sentence in
+the footer. Review has destination-browse and duplicate-decision modes and opens on the
+duplicates while any are undecided. Colour carries one meaning each: red error, orange
+warning, green success, violet recommendation. Every recommendation uses the shared
+`Suggested` mark; a settled keeper is `success` and solid. Either mode can decide a set,
 in bulk as well as one at a time, so a run can be finished without opening the
 decision queue at all.
 
@@ -156,10 +156,10 @@ distinguished. A pending path is labeled as pending rather than guessed. Compare
 and decision controls still resolve the complete set from any projected folder.
 If decisions empty the selected branch, Browse returns to the whole result after
 the destination calculation completes.
-Recommended and Kept are independent labels. Compare
+Suggested and Kept are independent labels. Compare
 stays open after Apply, with Next available and saving/retry feedback in place.
-Recipe previews likewise never apply themselves: Setup names the current settings
-separately and places optional adjustments below the recipe workspace.
+Presets are one radio list. Choosing one applies it at once and offers Undo; one that
+rewrites or removes originals asks first. Settings stay readable while a plan locks them.
 
 `SelectedSetActions` owns the identical selection scope and actions in Browse and
 duplicate review. “Remove selected decisions” and “Clear set selection” are separate:
@@ -176,6 +176,32 @@ Use the shared `Button`, `Select`, `Input`, `Toggle`, `Modal`, `Tooltip`, `Setti
 and `StateView` before adding local control chrome. A component owns its layout; global
 CSS owns tokens, native control normalization, motion accessibility, and the two review
 row grids below.
+
+### Search, filters and charts
+
+`SearchField` and `FilterSelect` are the only search and filter controls. A filter
+that narrows is tinted, and one “Reset filters” clears search and filters together.
+What a filter hides is not acted on: in Review's duplicate list, selecting all,
+accepting suggestions and resetting decisions cover the sets shown, and stepping
+walks those.
+
+`components/ui/charts.tsx` draws every chart. Each mark has its number in text, so
+nothing depends on colour or length alone. `lib/runParts.ts` splits a run into the
+same parts, in the same order and colours, for the report and the history. In a
+report the numbers are counted from the file records and open exactly those records;
+charts and the table answer to the same filters. A bar is coloured by what became of
+its files, never by a colour of its own.
+
+A long table carries one search field above it and its filters in the column headers,
+next to the sort arrow (`Menu` with `groups`). Its columns have fixed shares of the
+width, so sorting and paging move nothing, and it starts with ten rows a page.
+
+A suggestion is violet with a star everywhere: `Suggested` for a label, the `suggest`
+button variant for taking one. Nothing else uses either.
+
+The run screen's log shows one line per file in the report's own words. `lib/runLog.ts`
+decides which backend lines a person sees; event codes and hashed paths are not among
+them.
 
 ### Review row grids
 
@@ -198,8 +224,8 @@ destination. It is gone. Members of an exact set are byte-identical, so four of 
 columns printed the same value once per row while the two facts that *can* differ — the
 source folder and the recorded date — were given no more weight than the four that
 cannot. A duplicate set is a list of copies, not a table of facts: a copy row leads with
-the folder, follows with date · size · destination in one quiet line, and puts keep and
-compare on the copy they act on.
+the folder, follows with date · size · destination in one quiet line, and puts keep on
+the copy it acts on. Compare concerns the whole set and sits above its copies.
 
 Collapsed Browse set headers offer **Compare** beside **Decide this set** in both
 list and grid views; **Accept recommendation** uses the shared `suggest` variant.
@@ -234,6 +260,9 @@ A header outside one is offset by the scrollbar and drifts out of line with its 
 - Minimum supported width: 320px.
 - Below 768px only the active workflow step is shown; the footer gives Back and the
   primary action equal space.
+- From 768px, Review fills the window (`.workspace-fill`, `.fill-screen`, `.fill-pane` in
+  `index.css`): the page itself does not scroll, each pane scrolls its own content and
+  ends at the footer. Below that, panes stack, stay bounded and the page scrolls.
 - Two-column recipe, plan, configure, review, compare, and approval layouts collapse to
   one column before their content becomes cramped.
 - Long paths truncate with an accessible title. Long option labels wrap; comparison
@@ -244,20 +273,22 @@ A header outside one is offset by the scrollbar and drifts out of line with its 
 
 ## Identity contract
 
-The Kontur family is the only current repository identity. Every repository keeps the
-approved SVG at `.github/icon.svg`, references it from the README at 72×72, and stores a
-self-contained 1280×640 `.github/social-preview.svg` plus rendered PNG. Public preview
-copy states the product benefit and useful operating facts; internal direction names and
-artwork versions are excluded. The shared template and semantic copy live in
-`maintenance/identity/social_previews.py`. Regenerate all six from the workspace parent:
+Every Fileworks repository shows the same blue tile with one white object on it.
+All six drawings, and every tracked copy of them, come from one module,
+`maintenance/identity/icons.py`; the preview cards and their public copy from
+`maintenance/identity/social_previews.py`. Each repository keeps its copy at
+`.github/icon.svg`, shows it in the README at 72×72 above the title, and stores a
+1280×640 `.github/social-preview.svg` plus PNG. Regenerate from the workspace parent:
 
 ```bash
-maintenance/.venv/bin/python -m maintenance.identity.social_previews
+python -m maintenance.identity.icons
+python -m maintenance.identity.social_previews
 ```
 
 GitHub's social-preview setting still requires uploading the resulting PNG.
 
-MediaSorter additionally uses the tight glyph as `frontend/public/icon.svg`. Desktop
+MediaSorter uses the same tile as `frontend/public/icon.svg`, `favicon.ico` and, drawn
+with the `brand` tokens, as `AppMark`: the logo keeps its colours in both themes. Desktop
 bundle artwork uses `branding/app-icon.svg`; the generator applies the platform
 geometry described above. Never hand-edit generated PNG, ICO, ICNS, BMP, or DMG artwork;
 change the canonical SVG/generator and run:

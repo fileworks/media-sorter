@@ -20,6 +20,8 @@ import shutil
 import sqlite3
 import sys
 import tempfile
+import threading
+import time
 from collections.abc import Iterator, Sequence
 from contextlib import closing, contextmanager, suppress
 from dataclasses import dataclass
@@ -37,6 +39,7 @@ from app.core.catalog_schema import (
     CatalogCorruptionError,
     apply_schema,
     fingerprint,
+    refuse_newer_schema,
 )
 from app.core.duplicate_plans import AiProvenance
 from app.core.logging_config import get_logger
@@ -110,6 +113,14 @@ class ObservedFile:
         )
 
 
+_FileKey = tuple[str, int, int]
+_FileState = tuple[tuple[int, int, int, int, int, int] | None, ...]
+
+
+class CatalogBusyError(CatalogCorruptionError):
+    """The catalog kept changing while it was inspected, so nothing was decided about it."""
+
+
 @dataclass(frozen=True)
 class CatalogDiagnostics:
     path: str
@@ -132,6 +143,98 @@ class CatalogUnit:
     members: tuple[FileRecord, ...]
 
 
+# Reentrant: a catalog the garbage collector closes may do so while this is held.
+_open_lock = threading.RLock()
+#: How many catalogs this process has open, by path, volume and file id.
+_open_counts: dict[_FileKey, int] = {}
+#: What each file and its siblings looked like when this process last let go of it.
+_left_behind: dict[_FileKey, _FileState] = {}
+_PREFLIGHT_ATTEMPTS = 5
+
+
+def _register_open(path: Path) -> None:
+    """Inspect a catalog before a writable open, unless nobody else touched it.
+
+    The inspection protects a newer build's file from an older one. It copies the
+    whole catalog, and it refuses a file that changes meanwhile, so repeating it
+    while a scan of this very process writes blocked the review for nothing. It
+    is skipped while this process holds the file open, and as long as the file is
+    exactly as this process left it, with no log of another process beside it.
+    ``_open`` checks the version again anyway.
+    """
+    with _open_lock:
+        key = _file_key(path)
+        known = key is not None and (
+            _open_counts.get(key, 0) > 0 or _left_behind.get(key) == _file_state(path)
+        )
+        for attempt in range(1, _PREFLIGHT_ATTEMPTS + 1):
+            if known:
+                break
+            try:
+                _preflight_schema_read_only(path)
+                break
+            except CatalogBusyError:  # another process wrote during the copy
+                if attempt == _PREFLIGHT_ATTEMPTS:
+                    raise
+                time.sleep(0.05 * attempt)
+
+
+def _count_open(path: Path) -> _FileKey | None:
+    key = _file_key(path)
+    if key is not None:
+        _open_counts[key] = _open_counts.get(key, 0) + 1
+    return key
+
+
+def _register_close(path: Path, key: _FileKey | None) -> None:
+    if key is None:
+        return
+    with _open_lock:
+        remaining = _open_counts.get(key, 1) - 1
+        if remaining > 0:
+            _open_counts[key] = remaining
+            return
+        _open_counts.pop(key, None)
+        _left_behind.pop(key, None)
+        state = _file_state(path)
+        if _file_key(path) == key and _settled_and_known(path, state):
+            _left_behind[key] = state
+
+
+def _settled_and_known(path: Path, state: _FileState) -> bool:
+    """Whether the main file alone holds the catalog, in a version this build knows.
+
+    A log that is still there belongs to another process, which may have written
+    anything into it. Without one, the header's version (bytes 60 to 63) counts.
+    """
+    _main, log, _index, journal = state
+    if log is not None or journal is not None:
+        return False
+    try:
+        with path.open("rb") as stream:
+            stream.seek(60)
+            version = int.from_bytes(stream.read(4), "big")
+    except OSError:
+        return False
+    return version <= CATALOG_SCHEMA_VERSION and _file_state(path) == state
+
+
+def _siblings(path: Path) -> tuple[Path, ...]:
+    return (path, *(path.with_name(path.name + end) for end in ("-wal", "-shm", "-journal")))
+
+
+def _file_state(path: Path) -> _FileState:
+    return tuple(_stat_identity(candidate) for candidate in _siblings(path))
+
+
+def _file_key(path: Path) -> _FileKey | None:
+    try:
+        observed = path.stat()
+    except FileNotFoundError:
+        return None
+    return (str(path), observed.st_dev, observed.st_ino) if observed.st_ino else None
+
+
 def _preflight_schema_read_only(path: Path) -> None:
     """Read a catalog's version without opening a writable SQLite handle.
 
@@ -139,20 +242,15 @@ def _preflight_schema_read_only(path: Path) -> None:
     a side effect of an ordinary connection. A downgraded binary must refuse
     before that point, so the future-schema check opens only a disposable clone.
     """
-    if not path.is_file() or path.stat().st_size == 0:
+    main = _stat_identity(path)
+    if main is None or not path.is_file() or main[2] == 0:
         return
     # The effective schema may live only in a valid WAL. Opening the original,
     # even read-only, may recover/checkpoint it and alter or remove siblings.
     # Inspect a coherent disposable clone instead. Clone/no-atime copy keeps
     # the original files' bytes and stat metadata untouched.
-    siblings = (
-        path,
-        path.with_name(path.name + "-wal"),
-        path.with_name(path.name + "-shm"),
-        path.with_name(path.name + "-journal"),
-    )
+    before = _file_state(path)
     try:
-        before = {candidate: _stat_identity(candidate) for candidate in siblings}
         with tempfile.TemporaryDirectory(prefix="mediasort-catalog-preflight-") as temporary:
             snapshot_root = Path(temporary)
             snapshot = snapshot_root / path.name
@@ -165,13 +263,19 @@ def _preflight_schema_read_only(path: Path) -> None:
             # locks. SQLite safely rebuilds one beside the disposable WAL.
             with closing(sqlite3.connect(snapshot)) as connection:
                 version = int(connection.execute("PRAGMA user_version").fetchone()[0])
-        after = {candidate: _stat_identity(candidate) for candidate in siblings}
+        after = _file_state(path)
     except (OSError, sqlite3.DatabaseError, ValueError) as exc:
+        # A writer that removed the WAL or checkpointed during the copy leaves a
+        # torn clone. That says nothing about the catalog, so look again.
+        if _file_state(path) != before:
+            raise CatalogBusyError(
+                f"Catalog changed while its schema was inspected: {path}; refusing writable open"
+            ) from exc
         raise CatalogCorruptionError(
             f"Catalog schema could not be inspected without mutation: {path}: {exc}"
         ) from exc
     if after != before:
-        raise CatalogCorruptionError(
+        raise CatalogBusyError(
             f"Catalog changed while its schema was inspected: {path}; refusing writable open"
         )
     if version > CATALOG_SCHEMA_VERSION:
@@ -312,21 +416,26 @@ class MediaCatalog:
 
     def __init__(self, path: Path, *, busy_timeout_ms: int = 10_000) -> None:
         self.path = path
-        _preflight_schema_read_only(path)
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        self._connection = self._open(busy_timeout_ms)
+        with _open_lock:
+            _register_open(path)
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            self._connection = self._open(busy_timeout_ms)
+            self._open_key = _count_open(path)
         try:
             self.schema_version = self._initialize()
         except BaseException:
-            self._connection.close()
+            self.close()
             raise
 
     def _open(self, busy_timeout_ms: int) -> sqlite3.Connection:
         connection = sqlite3.connect(self.path, isolation_level=None)
         try:
             connection.row_factory = sqlite3.Row
-            connection.execute("PRAGMA journal_mode=WAL")
             connection.execute(f"PRAGMA busy_timeout={busy_timeout_ms}")
+            # Another process may have upgraded this file since it was inspected.
+            # Ask before the first statement that can write to it.
+            refuse_newer_schema(connection)
+            connection.execute("PRAGMA journal_mode=WAL")
             connection.execute("PRAGMA foreign_keys=ON")
             connection.execute("PRAGMA synchronous=NORMAL")
             return connection
@@ -342,18 +451,27 @@ class MediaCatalog:
         if 0 < current_version < CATALOG_SCHEMA_VERSION:
             backup = self.path.with_name(f"{self.path.name}.v{current_version}.backup")
             if not backup.exists():
-                with closing(sqlite3.connect(backup)) as destination, destination:
-                    self._connection.backup(destination)
-        # Not wrapped in `transaction()`: sqlite3's ``executescript`` commits any
-        # open transaction before it runs, so an explicit BEGIN here would leave
-        # the COMMIT with nothing to close. The schema is idempotent
-        # (``IF NOT EXISTS`` throughout), which is what makes that safe.
+                self._back_up(backup, current_version)
         return apply_schema(self._connection)
+
+    def _back_up(self, backup: Path, version: int) -> None:
+        """Publish a complete backup under its final name, or none at all."""
+        with tempfile.TemporaryDirectory(prefix=f"{backup.name}.", dir=backup.parent) as folder:
+            partial = Path(folder) / backup.name
+            with closing(sqlite3.connect(partial)) as destination:
+                self._connection.backup(destination)
+                copied = int(destination.execute("PRAGMA user_version").fetchone()[0])
+            # Another process may have migrated the catalog in the meantime. It
+            # took its own backup first, and this copy is not the old version.
+            if copied == version and not backup.exists():
+                os.replace(partial, backup)
 
     def close(self) -> None:
         connection = getattr(self, "_connection", None)
         if connection is not None:
             connection.close()
+            key, self._open_key = self._open_key, None
+            _register_close(self.path, key)
 
     def __del__(self) -> None:
         """Best-effort fallback for callers that forget the context manager."""

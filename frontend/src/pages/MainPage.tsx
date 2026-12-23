@@ -12,24 +12,33 @@
  * and then "preview" as two separate acts was asking them to know why.
  */
 
-import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  Suspense,
+  lazy,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { useQuery } from "@tanstack/react-query";
-import { FiActivity, FiArrowLeft } from "react-icons/fi";
 
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { FolderBrowserDialog } from "@/components/FolderBrowserDialog";
+import { isRunning, preflight } from "@/lib/operationCenter";
 import { ExecutePreflight, OperationCenter } from "@/components/OperationCenter";
 import { PlanRecoveryNotice } from "@/components/PlanRecoveryNotice";
 import { RecoveryNotices } from "@/components/RecoveryBanner";
 import { StageShell, type StageNav } from "@/components/StageShell";
 import { StateView } from "@/components/StateView";
 import { UpdateBanner } from "@/components/UpdateBanner";
+import { StageStepper } from "@/components/shell/StageStepper";
 import { StageFooter } from "@/components/shell/StageFooter";
 import { StartupScreen } from "@/components/shell/StartupScreen";
 import { TitleBar, type BackendState } from "@/components/shell/TitleBar";
 import { ConfigureScreen } from "@/components/screens/ConfigureScreen";
 import { ExecuteScreen } from "@/components/screens/ExecuteScreen";
-import { PlanScreen } from "@/components/screens/PlanScreen";
 import { SetupScreen } from "@/components/screens/SetupScreen";
 import { RecipeScreen } from "@/components/screens/RecipeScreen";
 import { ReviewPlanLifecycle } from "@/components/screens/ReviewPlanLifecycle";
@@ -37,13 +46,11 @@ import { ScreenHeader } from "@/components/screens/ScreenHeader";
 import { RunLog } from "@/components/screens/RunLog";
 import { SourcesScreen } from "@/components/screens/SourcesScreen";
 import { Button } from "@/components/ui/button";
-import { Modal, ModalBody, ModalHeader } from "@/components/ui/modal";
 import { useToast } from "@/context/toast-context";
 import { useAnalysis } from "@/hooks/useAnalysis";
 
 import { planImpactFingerprint, usePlanImpact } from "@/hooks/usePlanImpact";
 import { useConfig } from "@/hooks/useConfig";
-import { useConfigDefaults } from "@/hooks/useConfigDefaults";
 import { useGlobalLoader } from "@/hooks/useGlobalLoader";
 import { useInitialProgressRestoration } from "@/hooks/useInitialProgressRestoration";
 import { useReviewDurability } from "@/hooks/useReviewDurability";
@@ -58,8 +65,8 @@ import { useStartupRecovery } from "@/hooks/useStartupRecovery";
 import { useTheme } from "@/hooks/useTheme";
 import { useUpdateCheck } from "@/hooks/useUpdateCheck";
 import { useI18n } from "@/i18n/I18nContext";
-import { splitValidation } from "@/lib/configGates";
-import { dropScopedExcept, readStored, writeStored } from "@/lib/storage";
+import { requestedCapabilities, splitValidation } from "@/lib/configGates";
+import type { CarriedReview } from "@/lib/carriedReview";
 import { sampleFiles } from "@/lib/configSummary";
 import { extractErrorMessage } from "@/lib/errorUtils";
 import {
@@ -69,7 +76,13 @@ import {
   type RunDecisions,
 } from "@/lib/runDecisions";
 import { activeCards, blockingConflicts, rootCards, validateRoots } from "@/lib/sourcesStage";
-import { stageComplete, type StageInputs, type StageKey, type StageState } from "@/lib/stageModel";
+import {
+  readiness,
+  stageComplete,
+  type StageInputs,
+  type StageKey,
+  type StageState,
+} from "@/lib/stageModel";
 import { isTauri } from "@/lib/utils";
 import { invalidationForConfigPatch } from "@/lib/workflowInvalidation";
 import {
@@ -97,19 +110,6 @@ const FinishedRun = lazy(() =>
   import("@/components/screens/FinishedRun").then((module) => ({ default: module.FinishedRun })),
 );
 
-const REVIEW_STOP_PREFIX = "mediasort_review_stop:";
-
-function recoveredReviewStop(planId: string): "plan" | "review" {
-  return readStored(`${REVIEW_STOP_PREFIX}${planId}`) === "plan" ? "plan" : "review";
-}
-
-function storeReviewStop(planId: string, view: "plan" | "review"): void {
-  writeStored(`${REVIEW_STOP_PREFIX}${planId}`, view);
-  // Only the plan currently under review can be returned to; older stops are
-  // unreachable state that would grow with every dry run.
-  dropScopedExcept(REVIEW_STOP_PREFIX, planId);
-}
-
 export default function MainPage({ onReady }: { onReady?: () => void }) {
   const { toast } = useToast();
   const { theme, toggle: toggleTheme } = useTheme();
@@ -125,20 +125,19 @@ export default function MainPage({ onReady }: { onReady?: () => void }) {
   const { setLocale, locale, t, tCount } = useI18n();
 
   const [historyOpen, setHistoryOpen] = useState(false);
-  const [operationCenterOpen, setOperationCenterOpen] = useState(false);
   const [cancelConfirmOpen, setCancelConfirmOpen] = useState(false);
   const [acknowledgedImpact, setAcknowledgedImpact] = useState<string | null>(null);
   const [excludedForRun, setExcludedForRun] = useState<string[]>([]);
   const [stage, setStage] = useState<StageState["stage"]>("sources");
   const [requestedStage, setRequestedStage] = useState<StageState["stage"] | null>(null);
-  const [reviewView, setReviewView] = useState<"plan" | "review">("review");
   const [pendingSettingAnchor, setPendingSettingAnchor] = useState<string | null>(null);
   const [adjustingSettings, setAdjustingSettings] = useState(false);
   // What Review decided for this run. Lifted here so Execute sends it, and so
   // the preflight can ask the plan what those decisions leave.
   const [runDecisions, setRunDecisions] = useState<RunDecisions>(EMPTY_RUN_DECISIONS);
+  // The answers themselves outlive the plan they were given on.
+  const reviewCarry = useRef<CarriedReview | null>(null);
 
-  const configDefaults = useConfigDefaults();
   const analysis = useAnalysis();
   const adoptPlanScope = useCallback((excludedRoots: string[]) => {
     setExcludedForRun((current) =>
@@ -155,7 +154,7 @@ export default function MainPage({ onReady }: { onReady?: () => void }) {
   const scan = analysis.result ?? preview.recoveredScan;
   const sorting = useSorting();
   const loaderActive = useGlobalLoader();
-  const { logs } = useLogs();
+  const { logs, clear: clearLogs } = useLogs();
   const { data: updateInfo } = useUpdateCheck(config?.update_check_enabled === true);
 
   const { data: health, isError: healthError } = useQuery({
@@ -174,32 +173,12 @@ export default function MainPage({ onReady }: { onReady?: () => void }) {
   const { diagnostics, diagnosticsError, recoveryOperations, workBlocked, recoveryReason } =
     startupRecovery;
 
-  /**
-   * A new plan invalidates the acknowledgement it was going to be run under,
-   * and a *recovered* plan restores the stop the user left it at.
-   *
-   * What it deliberately no longer does is force the view back to Review. That
-   * reset ran whenever the plan changed — including the moment "Recalculate"
-   * cleared it — so asking Plan for a fresh plan moved you off Plan twice: to
-   * Configure while it computed, and to Review when it arrived. Which of the
-   * two stops is being read is now only ever decided by the thing that
-   * navigates: the footer's "Preview changes", recovery, or the user.
-   */
   useEffect(() => {
     setAcknowledgedImpact(null);
     if (preview.result !== null && preview.recovered) {
-      setReviewView(recoveredReviewStop(preview.result.plan_id));
       setRequestedStage("review");
     }
   }, [preview.recovered, preview.result]);
-
-  const changeReviewView = useCallback(
-    (next: "plan" | "review") => {
-      setReviewView(next);
-      if (preview.result !== null) storeReviewStop(preview.result.plan_id, next);
-    },
-    [preview.result],
-  );
 
   const scanned = scan !== null && analysis.error === null;
   const planned = preview.result !== null && preview.error === null;
@@ -414,10 +393,10 @@ export default function MainPage({ onReady }: { onReady?: () => void }) {
     sorting.clearReport();
     analysis.clear();
     preview.clear();
+    reviewCarry.current = null;
     setExcludedForRun([]);
     setRunDecisions(EMPTY_RUN_DECISIONS);
     setAcknowledgedImpact(null);
-    setReviewView("review");
     setRequestedStage("sources");
   }, [analysis, preview, sorting]);
 
@@ -510,10 +489,35 @@ export default function MainPage({ onReady }: { onReady?: () => void }) {
   const impactAcknowledged = acknowledgedImpact === impactFingerprint;
   const impact = runImpact.isSuccess ? runImpact.data : undefined;
 
+  const preflightInput: PreflightInput = {
+    impactState: runImpact.isError ? "error" : runImpact.isSuccess ? "ready" : "loading",
+    actionableGroups: impact?.actionable_groups ?? 0,
+    quarantineCount: impact?.quarantine_count ?? 0,
+    quarantineBytes: impact?.quarantine_bytes ?? 0,
+    copyCount: impact?.copy_count ?? 0,
+    moveCount: impact?.move_count ?? 0,
+    skipCount: impact?.skip_count ?? 0,
+    referenceFolders: activeRootCards.filter((card) => card.role === "reference").length,
+    sourceMutations: impact?.source_mutations ?? 0,
+    acknowledgedSourceMutations: impactAcknowledged,
+    unresolvedFiles: impact?.unresolved_count ?? 0,
+    freeBytes: knownFreeBytes(analysis.result?.disk_space),
+    requiredBytes: impact?.required_bytes ?? null,
+    conversionWithoutOriginals: impact?.conversion_without_originals ?? 0,
+    companionsLeftInPlace: impact?.companions_left_in_place ?? 0,
+    embeddedTagCount: impact?.embedded_tag_count ?? 0,
+    rewritesContents: config
+      ? requestedCapabilities({ ...config, embed_tags_in_files: false }).length > 0
+      : false,
+  };
+  // The same answer the run screen shows, so its button and this guard agree.
+  const runCheck = preflight(preflightInput);
+  const runAllowed = runCheck.executable;
+
   const startRun = useCallback(() => {
     if (
       !runImpact.isSuccess ||
-      !impactAcknowledged ||
+      !runAllowed ||
       runDecisions.planId !== preview.result?.plan_id ||
       runDecisions.outstandingSets !== 0 ||
       runDecisions.persistenceState !== "saved" ||
@@ -521,14 +525,16 @@ export default function MainPage({ onReady }: { onReady?: () => void }) {
     ) {
       return;
     }
+    clearLogs();
     void sorting.startSorting(false, preview.result?.config_fingerprint, preview.result?.plan_id, {
       excludedRoots: excludedForRun,
       reviewedSets: runDecisions.reviewedSets,
       reviewedTags: runDecisions.reviewedTags,
     });
   }, [
+    clearLogs,
     excludedForRun,
-    impactAcknowledged,
+    runAllowed,
     preview.result,
     runDecisions,
     runImpact.isSuccess,
@@ -574,24 +580,6 @@ export default function MainPage({ onReady }: { onReady?: () => void }) {
     },
     [preview.result?.plan_id],
   );
-  const preflightInput: PreflightInput = {
-    impactState: runImpact.isError ? "error" : runImpact.isSuccess ? "ready" : "loading",
-    actionableGroups: impact?.actionable_groups ?? 0,
-    quarantineCount: impact?.quarantine_count ?? 0,
-    quarantineBytes: impact?.quarantine_bytes ?? 0,
-    copyCount: impact?.copy_count ?? 0,
-    moveCount: impact?.move_count ?? 0,
-    skipCount: impact?.skip_count ?? 0,
-    referenceFolders: activeRootCards.filter((card) => card.role === "reference").length,
-    sourceMutations: impact?.source_mutations ?? 0,
-    acknowledgedSourceMutations: impactAcknowledged,
-    unresolvedFiles: impact?.unresolved_count ?? 0,
-    freeBytes: knownFreeBytes(analysis.result?.disk_space),
-    requiredBytes: impact?.required_bytes ?? null,
-    conversionWithoutOriginals: impact?.conversion_without_originals ?? 0,
-    companionsLeftInPlace: impact?.companions_left_in_place ?? 0,
-    embeddedTagCount: impact?.embedded_tag_count ?? 0,
-  };
 
   /** Open Configure and focus a named setting row once it has mounted. */
   const openSetting = useCallback((anchorId: string, nav: StageNav) => {
@@ -636,36 +624,32 @@ export default function MainPage({ onReady }: { onReady?: () => void }) {
     [activeTask, historyMeta?.operations, recoveryOperations],
   );
 
-  const titleBar = (
+  // Diagnostics are polled and lag behind; work this window saw finish is over.
+  const activeOperation = isAnyRunning && operations.some(isRunning);
+  const titleBar = (steps: ReactNode) => (
     <TitleBar
-      runLabel={t(
-        isSorting
-          ? "app.runInProgress"
-          : sorting.report
-            ? "app.runFinished"
-            : planned
-              ? "app.runPlanned"
-              : "app.newRun",
-      )}
       backend={backendState}
       version={health?.version ?? null}
       theme={theme}
       onToggleTheme={toggleTheme}
       locale={locale}
       onLocaleChange={setLocale}
-      historyCount={historyMeta?.total ?? 0}
-      onOpenHistory={() => setHistoryOpen(true)}
+      onOpenHistory={() => {
+        // The shell unmounts behind History; come back to the same step.
+        setRequestedStage(stage);
+        setHistoryOpen((open) => !open);
+      }}
+      historyOpen={historyOpen}
+      historyNotice={
+        recoveryOperations.length > 0
+          ? t("operations.needsAttention")
+          : activeOperation
+            ? t("app.runInProgress")
+            : null
+      }
       busy={isAnyRunning || loaderActive}
     >
-      <button
-        type="button"
-        onClick={() => setOperationCenterOpen(true)}
-        aria-label={t("operations.title")}
-        className="inline-flex h-8 shrink-0 items-center gap-2 rounded-panel px-2 text-2xs font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-      >
-        <FiActivity className="h-3.5 w-3.5" aria-hidden />
-        <span className="hidden lg:inline">{t("operations.title")}</span>
-      </button>
+      {steps}
     </TitleBar>
   );
 
@@ -738,21 +722,33 @@ export default function MainPage({ onReady }: { onReady?: () => void }) {
   if (historyOpen) {
     return (
       <div className="flex h-screen flex-col overflow-hidden bg-background">
-        {titleBar}
-        <div className="border-b border-border bg-card px-4 py-3 sm:px-5">
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => setHistoryOpen(false)}
-            className="text-muted-foreground"
-          >
-            <FiArrowLeft className="h-4 w-4" aria-hidden />
-            {t("app.back")}
-          </Button>
-        </div>
-        <main className="flex-1 overflow-y-auto px-4 py-5 sm:px-6">
-          <div className="mx-auto max-w-3xl">
-            <ScreenHeader title={t("history.title")} subtitle={t("history.subtitle")} />
+        {titleBar(
+          <StageStepper
+            current={null}
+            gate={(candidate) => readiness(candidate, stageInputs)}
+            complete={(candidate) => stageComplete(candidate, stageInputs, sorting.report !== null)}
+            onSelect={(candidate) => {
+              setRequestedStage(candidate);
+              setHistoryOpen(false);
+            }}
+          />,
+        )}
+        <main className="flex-1 overflow-y-auto" aria-labelledby="current-stage-heading">
+          <div className="workspace-frame space-y-3 py-4">
+            <ScreenHeader
+              title={t("history.title")}
+              actions={
+                <Button variant="outline" size="sm" onClick={() => setHistoryOpen(false)}>
+                  {t("app.back")}
+                </Button>
+              }
+            />
+            {(activeOperation || recoveryOperations.length > 0) && (
+              <OperationCenter
+                operations={operations}
+                progress={sorting.progress?.progress ?? preview.progress ?? analysis.progress}
+              />
+            )}
             <Suspense
               fallback={<StateView variant="loading" layout="page" title={t("state.loading")} />}
             >
@@ -770,7 +766,6 @@ export default function MainPage({ onReady }: { onReady?: () => void }) {
         inputs={stageInputs}
         stageKey={stageKey}
         requestedStage={requestedStage}
-        onReviewViewChange={changeReviewView}
         titleBar={titleBar}
         banners={banners}
         planExists={planExists}
@@ -796,17 +791,34 @@ export default function MainPage({ onReady }: { onReady?: () => void }) {
                     ? t("footer.busy")
                     : null,
             }}
+            run={
+              sorting.status === "idle" && !sorting.report
+                ? {
+                    label: t(
+                      preflightInput.sourceMutations > 0
+                        ? "preflight.executeMove"
+                        : "preflight.execute",
+                    ),
+                    ok: runAllowed && !isSorting,
+                    reason: t(
+                      runCheck.canExecute
+                        ? "preflight.needsAcknowledgement"
+                        : preflightInput.impactState === "loading"
+                          ? "preflight.blocking.impactLoading"
+                          : "preflight.seeAbove",
+                    ),
+                    onStart: startRun,
+                  }
+                : null
+            }
             onPreview={() => {
               // Review owns both the computation and its result. Move first so
               // the first visible state is progress, then replace it in place.
               // This is the one path that *asks* to be taken to the finished
               // plan's review, so it is the one path that names the stop.
-              changeReviewView("review");
               nav.go("review");
               void buildPlan();
             }}
-            reviewView={reviewView}
-            onOpenReview={() => changeReviewView("review")}
           />
         )}
       >
@@ -836,7 +848,6 @@ export default function MainPage({ onReady }: { onReady?: () => void }) {
           if (state.stage === "configure") {
             return config ? (
               <SetupScreen
-                locked={locked}
                 adjusting={adjustingSettings}
                 onAdjustingChange={setAdjustingSettings}
                 recipe={
@@ -845,9 +856,10 @@ export default function MainPage({ onReady }: { onReady?: () => void }) {
                     savedRecipes={savedRecipes}
                     onApply={handleConfigSave}
                     onDelete={(id) => deleteRecipe.mutate(id)}
-                    disabled={isAnyRunning}
-                    planExists={planExists}
-                    defaults={configDefaults}
+                    disabled={isAnyRunning || locked}
+                    onOpenSetting={(anchorId) =>
+                      anchorId ? openSetting(anchorId, nav) : setAdjustingSettings(true)
+                    }
                   />
                 }
                 settings={(onBack) => (
@@ -879,46 +891,41 @@ export default function MainPage({ onReady }: { onReady?: () => void }) {
                 onRetry={() => void buildPlan()}
               >
                 {preview.result && config ? (
-                  reviewView === "plan" ? (
-                    <PlanScreen
+                  <Suspense
+                    fallback={
+                      <StateView variant="loading" layout="page" title={t("state.loading")} />
+                    }
+                  >
+                    <ReviewScreen
+                      key={preview.result.plan_id}
                       result={preview.result}
-                      inputCount={activeRootCards.filter((card) => card.role === "input").length}
-                      referenceCount={
-                        activeRootCards.filter((card) => card.role === "reference").length
+                      config={config}
+                      recoveredState={
+                        runDecisions.planId === preview.result.plan_id
+                          ? (runDecisions.reviewState ?? preview.recoveryEvidence?.review_state)
+                          : preview.recoveryEvidence?.review_state
                       }
-                      onRecalculate={() => void buildPlan()}
-                      onOpenReview={() => changeReviewView("review")}
+                      recoveredStateSaved={
+                        runDecisions.planId !== preview.result.plan_id ||
+                        runDecisions.persistenceState === "saved"
+                      }
+                      planPersistenceState={preview.persistenceState}
+                      planPersistenceError={preview.persistenceError}
+                      onRetryPlanPersistence={preview.retryPersistence}
+                      onOpenSetting={(anchorId) => openSetting(anchorId, nav)}
+                      onOpenSources={() => nav.go("sources")}
+                      carry={reviewCarry}
+                      onRecalculate={(reset) => {
+                        if (reset) reviewCarry.current = null;
+                        void buildPlan();
+                      }}
+                      onRerunPreview={() => {
+                        setRunDecisions(EMPTY_RUN_DECISIONS);
+                        void preview.generatePreview(excludedForRun);
+                      }}
+                      onDecisionsChange={publishRunDecisions}
                     />
-                  ) : (
-                    <Suspense
-                      fallback={
-                        <StateView variant="loading" layout="page" title={t("state.loading")} />
-                      }
-                    >
-                      <ReviewScreen
-                        key={preview.result.plan_id}
-                        result={preview.result}
-                        config={config}
-                        recoveredState={
-                          runDecisions.planId === preview.result.plan_id
-                            ? (runDecisions.reviewState ?? preview.recoveryEvidence?.review_state)
-                            : preview.recoveryEvidence?.review_state
-                        }
-                        recoveredStateSaved={
-                          runDecisions.planId !== preview.result.plan_id ||
-                          runDecisions.persistenceState === "saved"
-                        }
-                        planPersistenceState={preview.persistenceState}
-                        planPersistenceError={preview.persistenceError}
-                        onRetryPlanPersistence={preview.retryPersistence}
-                        onOpenSetting={(anchorId) => openSetting(anchorId, nav)}
-                        onOpenSources={() => nav.go("sources")}
-                        onOpenPlan={() => changeReviewView("plan")}
-                        onRerunPreview={() => void buildPlan()}
-                        onDecisionsChange={publishRunDecisions}
-                      />
-                    </Suspense>
-                  )
+                  </Suspense>
                 ) : null}
               </ReviewPlanLifecycle>
             );
@@ -932,11 +939,7 @@ export default function MainPage({ onReady }: { onReady?: () => void }) {
               <Suspense
                 fallback={<StateView variant="loading" layout="page" title={t("state.loading")} />}
               >
-                <FinishedRun
-                  report={sorting.report}
-                  onStartNewRun={startNewRun}
-                  onOpenHistory={() => setHistoryOpen(true)}
-                />
+                <FinishedRun report={sorting.report} onStartNewRun={startNewRun} />
               </Suspense>
             );
           }
@@ -946,19 +949,13 @@ export default function MainPage({ onReady }: { onReady?: () => void }) {
             // pointing at nothing on the one screen that decides to move files.
             return (
               <div className="mx-auto max-w-5xl">
-                <ScreenHeader
-                  eyebrow={t("stage.position", { current: 4, total: 4 })}
-                  title={t("preflight.title")}
-                  subtitle={t("preflight.description")}
-                />
+                <ScreenHeader title={t("preflight.title")} subtitle={t("preflight.description")} />
                 <ExecutePreflight
                   input={preflightInput}
                   companionItems={preview.result?.items ?? []}
                   onAcknowledge={(acknowledged) =>
                     setAcknowledgedImpact(acknowledged ? impactFingerprint : null)
                   }
-                  onExecute={startRun}
-                  busy={isSorting}
                 />
               </div>
             );
@@ -982,30 +979,15 @@ export default function MainPage({ onReady }: { onReady?: () => void }) {
               onStartNewRun={startNewRun}
               onOpenHistory={() => setHistoryOpen(true)}
             >
-              <RunLog entries={logs} running={isSorting} />
+              <RunLog
+                entries={logs}
+                running={isSorting}
+                destinationRoot={config.target_directory}
+              />
             </ExecuteScreen>
           );
         }}
       </StageShell>
-
-      <Modal
-        open={operationCenterOpen}
-        onClose={() => setOperationCenterOpen(false)}
-        title={t("operations.title")}
-        size="md"
-      >
-        <ModalHeader />
-        <ModalBody>
-          <OperationCenter
-            operations={operations}
-            progress={sorting.progress?.progress ?? preview.progress ?? analysis.progress}
-            onOpen={() => {
-              setOperationCenterOpen(false);
-              setHistoryOpen(true);
-            }}
-          />
-        </ModalBody>
-      </Modal>
 
       <FolderBrowserDialog {...folderBrowser} />
 

@@ -97,8 +97,8 @@ confirmed: the set states what it decided, in the same band, and clears it in on
 A copy row leads with the two facts that can actually differ between byte-identical
 members — the source folder, and the recorded date with its provenance. Size and planned
 destination follow in one quiet line, because for an exact set they are the same value
-printed once per copy. Keep and Compare sit on the copy; Compare names the copy it would
-put beside it, which for a pair is simply the other one.
+printed once per copy. Keep sits on the copy. **Compare closely** sits above the copies,
+because it concerns the whole set.
 
 The list, the position, and the arrow keys all read one order — the one the sort control
 sets. A counter that named a row twelve places down the list was worse than no counter.
@@ -109,8 +109,7 @@ offered a *rule* to a person who had already looked at the pictures.
 The strip above the queue holds the two ways a set gets decided, and only those: the
 rule's offer with the rule that makes it on the left, and the selection with what to do
 with it on the right. Everything that acts on the *list* rather than on a decision — its
-order, walking to the next open set, clearing what has been decided — sits in the list's
-own header. Selecting all and clearing that selection had ended up on opposite sides of
+order and, in its menu, clearing what has been decided — sits in the list's own header. Selecting all and clearing that selection had ended up on opposite sides of
 the screen; they are two halves of one gesture and are both in the strip.
 
 **The keep rule never leaves the screen, and the action beside it is named after the rule
@@ -119,10 +118,9 @@ ticked, so selecting sets for a bulk decision removed the control that decided t
 the dialog that opened next silently applied the rule that had just vanished. It now sits
 outside that swap, and both bulk dialogs carry it as an operand, so whichever door the
 decision is taken through, the rule about to run is on screen and adjustable. The button
-that takes the rule's offer over every open set reads "Apply to *N* open sets", not
-"Accept *N* recommendations": accepting is not a second, cleverer algorithm standing next
-to the keep rule, it *is* the keep rule, run over every set nobody has answered — and the
-old name implied otherwise on the one screen where the distinction matters.
+that takes the rule's offer over every open set reads "Accept all *N* suggestions…" and
+opens a dialog that names the rule, because accepting is not a second algorithm: it *is*
+the rule, run over every set nobody has answered.
 
 **The list marks what is done and what a bulk action covers.** A decided set loses its
 status dot and takes a check: a dot is a claim on attention, and a finished set is not
@@ -130,17 +128,21 @@ making one. Sets ticked for a bulk action are checked and tinted in the list its
 "5 sets selected" names five rows a reader can see rather than five rows they have to
 take on trust.
 
-A comparison opened on a set of three or more copies steps through every *pair*, not
-every other copy against a fixed first one — that arrangement could never put the second
-copy beside the third, which is the comparison a person reaches for once they have ruled
-the first out. **Each copy is lettered — A, B, C — for as long as its set is open**, and
-the letters name the *copies*, not the sides of the screen: lettering by position meant
-stepping from one pair to the next silently redefined "A", so the badge over the image,
-the keeper radio and the fact column all changed meaning mid-comparison with nothing
-saying so. Every pairing is listed as a chip (`A ↔ B`, `A ↔ C`, `B ↔ C`) with the current
-one marked, so the whole matrix is one press away rather than a ring to be walked. How
-you are looking — side-by-side, difference, the slider, the zoom — survives a change of
-pair and of set; only the draft keeper, which is a fact about *these two copies*, resets.
+A comparison opened on a set of three or more copies finds the best one by elimination
+(`lib/copyContest.ts`): the best copy so far stays on the left, the next one appears on the
+right, and the reader says which is better. A set of *n* copies is settled after *n* − 1
+answers, and the result is applied only by **Keep the best**. Stepping through every
+pairing asked ten questions for five copies and left the reader to remember the answers.
+A strip below the pictures shows every copy with its state; choosing one puts it on the
+right, so any pair stays one press away. **Each copy is lettered — A, B, C — for as long
+as its set is open**, and the letters name the *copies*, not the sides of the screen. Keys
+1 and 2 answer, the arrows show another copy, and a held key answers once. When only one
+copy can be kept, the comparison shows the differences and asks nothing. How you are
+looking — side-by-side, difference, the slider, the zoom — survives a change of pair and
+of set.
+
+In every comparison the facts that differ come first and the better value is marked, for
+example “4× the pixels”; equal facts are folded below them.
 
 Every decision covering more than one set states its impact before it acts, in one dialog
 rather than as counts crammed onto a toolbar button. The dialog names the scope, then gives
@@ -307,6 +309,16 @@ selected sets. A selected action derives its impact from the live selection on e
 so a changed selection changes the confirmation rather than applying to an unseen scope.
 Catalog-plan API bulk commands additionally freeze their `scope_generation`; if the catalog,
 rule, plan, or filter changes before application, the server refuses the stale command.
+
+## Calculating again
+
+A new plan keeps the answers given on the one before it: which copy to keep, “not
+duplicates”, and changed tags. `lib/carriedReview.ts` remembers an answer by the kind,
+paths and sizes of the set's files, because set and member ids belong to one plan. It
+is given again only to a set where all of that is unchanged; any other set opens again,
+and Review says how many were kept and reopened. “Calculate again” asks first when there
+is something to lose, and resetting the answers is an unticked choice there. Starting a
+new run forgets them.
 
 ## Drift
 

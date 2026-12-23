@@ -1,15 +1,9 @@
 /**
  * The marks and glyphs the design draws itself, rather than borrowing.
  *
- * Everything here follows one geometry — a 32-unit box, 1.9-unit strokes, round
- * caps and joins, no fills — which is the same construction Feather (`react-icons/fi`,
- * used everywhere else in the app) is built on. That is deliberate: the product
- * mark and the interface icons have to read as one family, and matching the
- * stroke system is what does that, not matching a shape.
- *
- * Colour comes from the theme, never from a literal. The frame and the folder
- * take the ink colours; only the arrow — the gesture the whole product family
- * shares — takes the accent.
+ * Interface glyphs are strokes with round caps and joins and no fills, the
+ * construction of Feather (`react-icons/fi`), which everything else here uses.
+ * The logo is the one exception: it is the app icon.
  */
 
 import type { SVGProps } from "react";
@@ -17,11 +11,10 @@ import type { SVGProps } from "react";
 import { cn } from "@/lib/utils";
 
 /**
- * The product mark: media arriving into an ordered folder.
+ * The product mark: a photo going into a folder, on the Fileworks tile.
  *
- * The static twins of this live in `public/icon.svg` (tight favicon artwork)
- * and `src-tauri/icons/icon.svg` (the same mark on a padded OS tile). This one
- * flips with the theme, so keep the geometry in step with both.
+ * The same drawing as `public/icon.svg`. A logo keeps its colours, so the
+ * `brand` tokens are the same in both themes.
  */
 export function AppMark({
   className,
@@ -30,7 +23,7 @@ export function AppMark({
 }: SVGProps<SVGSVGElement> & { title?: string }) {
   return (
     <svg
-      viewBox="0 0 32 32"
+      viewBox="0 0 48 48"
       fill="none"
       role={title ? "img" : "presentation"}
       aria-hidden={title ? undefined : true}
@@ -38,19 +31,20 @@ export function AppMark({
       {...props}
     >
       {title && <title>{title}</title>}
+      <rect width="48" height="48" rx="11.5" className="fill-brand" />
+      <rect x="13" y="8" width="22" height="20" rx="3" className="fill-brand-soft" />
+      <circle cx="19" cy="13" r="2" className="fill-brand" />
+      <path className="fill-brand" d="m18 22 8-9.5 9 9.5z" />
       <path
-        d="M4.6 10.8a2.2 2.2 0 0 1 2.2-2.2h4.9l2.5 2.9h11.1a2.2 2.2 0 0 1 2.2 2.2v9.9a2.2 2.2 0 0 1-2.2 2.2H6.8a2.2 2.2 0 0 1-2.2-2.2z"
-        className="stroke-foreground"
-        strokeWidth={1.9}
-        strokeLinecap="round"
-        strokeLinejoin="round"
+        className="fill-white"
+        d="M8 21a3 3 0 0 1 3-3h7.5l3.5 3.5h15a3 3 0 0 1 3 3V37a3 3 0 0 1-3 3H11a3 3 0 0 1-3-3z"
       />
       <path
-        d="M16 15.2v6.2m-2.8-2.8 2.8 2.8 2.8-2.8"
         className="stroke-brand"
-        strokeWidth={1.9}
+        strokeWidth={2.8}
         strokeLinecap="round"
         strokeLinejoin="round"
+        d="M24 26v8.5m-4-4 4 4 4-4"
       />
     </svg>
   );

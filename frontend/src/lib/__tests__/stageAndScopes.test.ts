@@ -305,7 +305,7 @@ describe("Review's owner boundary", () => {
    * included the moment "Recalculate" cleared it — so a request for a fresh
    * plan, made from Plan, moved the user off Plan.
    */
-  it("never rewrites the review stop from the plan-result effect", () => {
+  it("moves to Review from the plan-result effect only for a recovered plan", () => {
     const pages = import.meta.glob("../../pages/MainPage.tsx", {
       query: "?raw",
       import: "default",
@@ -319,10 +319,9 @@ describe("Review's owner boundary", () => {
     const body = effect.slice(0, effect.indexOf("}, [preview.recovered, preview.result]);"));
 
     expect(body, "the effect was renamed or removed").not.toBe("");
-    // The recovered plan restores the stop it was left at. Nothing else in
-    // here may set one.
-    expect(body).toContain("recoveredReviewStop(preview.result.plan_id)");
-    expect(body).not.toContain('setReviewView("review")');
+    // Only a recovered plan may move the reader, and only to the step that shows it.
+    expect(body.match(/setRequestedStage\(/g)).toHaveLength(1);
+    expect(body).toMatch(/preview\.recovered\) \{\s*setRequestedStage\("review"\)/);
   });
 });
 

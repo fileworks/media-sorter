@@ -2,7 +2,6 @@ import {
   keeperByPolicy,
   keeperRanking,
   type DuplicateGroup,
-  type GroupMember,
   type KeeperRankingRung,
 } from "@/lib/reviewWorkbench";
 import type { KeeperPolicyId } from "@/services/api";
@@ -24,54 +23,20 @@ export interface RationaleMessage {
 }
 
 export interface KeeperRationale {
-  primaryRung: RationaleMessage;
+  /** The one fact that decided it. */
   winningRung: RationaleMessage;
-  knownFacts: RationaleMessage[];
-  unknownFacts: RationaleMessage[];
-  tieBreak: RationaleMessage | null;
+  /** What the rule could not know, when that matters for the answer. */
   limitation: RationaleMessage | null;
-  comparisons: RationaleComparison[];
 }
 
-export interface RationaleComparison {
-  member: string;
-  selected: boolean;
-  values: Array<{
-    rung: RationaleMessage;
-    value: number | string | null;
-    format: "bytes" | "number" | "text";
-  }>;
-}
-
-function memberName(member: GroupMember): string {
-  return member.relative_path.split(/[\\/]/).pop() ?? member.relative_path;
-}
-
-function unknownFactMessages(group: DuplicateGroup, policy: KeeperPolicyId): RationaleMessage[] {
-  const messages: RationaleMessage[] = [];
-  if (["newest", "oldest", "smart"].includes(policy)) {
-    const members = group.members
-      .filter((member) => !member.facts.modified_at.known)
-      .map(memberName);
-    if (members.length > 0) {
-      messages.push({
-        key: "review.resolve.rationale.unknown.modifiedDate",
-        params: { members: members.join(", ") },
-      });
-    }
-  }
-  if (["best_quality", "highest_resolution"].includes(policy)) {
-    const members = group.members
-      .filter((member) => !member.facts.width.known || !member.facts.height.known)
-      .map(memberName);
-    if (members.length > 0) {
-      messages.push({
-        key: "review.resolve.rationale.unknown.dimensions",
-        params: { members: members.join(", ") },
-      });
-    }
-  }
-  return messages;
+/** Whether a fact this rule ranks by is missing from one of the copies. */
+function lacksFacts(group: DuplicateGroup, policy: KeeperPolicyId): boolean {
+  return group.members.some(({ facts }) =>
+    ["newest", "oldest", "smart"].includes(policy)
+      ? !facts.modified_at.known
+      : ["best_quality", "highest_resolution"].includes(policy) &&
+        (!facts.width.known || !facts.height.known),
+  );
 }
 
 const RUNG_KEYS: Record<KeeperRankingRung, string> = {
@@ -87,19 +52,13 @@ const RUNG_KEYS: Record<KeeperRankingRung, string> = {
   stable_identity: "review.resolve.rationale.rung.stableIdentity",
 };
 
-function valueFormat(rung: KeeperRankingRung): "bytes" | "number" | "text" {
-  if (rung === "largest_size" || rung === "smallest_size") return "bytes";
-  if (rung === "stable_identity") return "text";
-  return "number";
-}
-
 function limitation(
   policy: KeeperPolicyId,
-  unknownFacts: readonly RationaleMessage[],
+  factsMissing: boolean,
   staysInPlace: boolean,
 ): RationaleMessage | null {
   if (staysInPlace) return { key: "review.resolve.rationale.limitation.staysInPlace" };
-  if (unknownFacts.length === 0) return null;
+  if (!factsMissing) return null;
   if (policy === "best_quality") {
     return { key: "review.resolve.rationale.limitation.unmeasuredQuality" };
   }
@@ -115,63 +74,16 @@ function limitation(
   return null;
 }
 
-/** Explain the exact facts and limits behind the rule's current candidate. */
-export function keeperRationale(
-  group: DuplicateGroup,
-  policy: KeeperPolicyId,
-  memberId: string,
-): KeeperRationale {
-  const winner = group.members.find((member) => member.member_id === memberId);
-  const ranking = keeperRanking(group, policy);
-  const unknownFacts = unknownFactMessages(group, policy);
-  const knownFacts: RationaleMessage[] = [
-    {
-      key: "review.resolve.rationale.fact.members",
-      params: { count: group.member_count },
-    },
-    { key: `review.resolve.rationale.fact.match.${group.kind}` },
-  ];
-  if (winner !== undefined) {
-    knownFacts.push({
-      key: "review.resolve.rationale.fact.size",
-      params: { bytes: winner.facts.size_bytes },
-    });
-    if (winner.facts.modified_at.known) {
-      knownFacts.push({ key: "review.resolve.rationale.fact.modifiedDate" });
-    }
-    if (winner.facts.width.known && winner.facts.height.known) {
-      knownFacts.push({
-        key: "review.resolve.rationale.fact.dimensions",
-        params: {
-          width: Number(winner.facts.width.value ?? 0),
-          height: Number(winner.facts.height.value ?? 0),
-        },
-      });
-    }
-  }
-  const decisiveRung = ranking?.decisiveRung ?? "stable_identity";
-  const primaryRung = ranking?.primaryRung ?? decisiveRung;
+/** Why the rule suggests this copy, in one fact, and what it could not see. */
+export function keeperRationale(group: DuplicateGroup, policy: KeeperPolicyId): KeeperRationale {
+  const decisiveRung = keeperRanking(group, policy)?.decisiveRung ?? "stable_identity";
   return {
-    primaryRung: { key: RUNG_KEYS[primaryRung] },
     winningRung: { key: RUNG_KEYS[decisiveRung] },
-    knownFacts,
-    unknownFacts,
-    tieBreak:
-      decisiveRung === primaryRung
-        ? null
-        : decisiveRung === "stable_identity"
-          ? { key: "review.resolve.rationale.tie.stableIdentity" }
-          : { key: RUNG_KEYS[decisiveRung] },
-    limitation: limitation(policy, unknownFacts, group.keepable_member_ids !== undefined),
-    comparisons: group.members.map((member) => ({
-      member: memberName(member),
-      selected: member.member_id === memberId,
-      values: (ranking?.trace ?? []).map((criterion) => ({
-        rung: { key: RUNG_KEYS[criterion.rung] },
-        value: criterion.values[member.member_id] ?? null,
-        format: valueFormat(criterion.rung),
-      })),
-    })),
+    limitation: limitation(
+      policy,
+      lacksFacts(group, policy),
+      group.keepable_member_ids !== undefined,
+    ),
   };
 }
 
@@ -220,7 +132,7 @@ export function keeperRecommendations(
       recommendations.set(group.group_id, {
         memberId,
         policy,
-        rationale: keeperRationale(group, policy, memberId),
+        rationale: keeperRationale(group, policy),
       });
     }
   }
@@ -263,6 +175,7 @@ export function decisionState(
 export interface DecisionSet {
   id: string;
   members: ReadonlyMap<string, string>;
+  kind?: string;
   /** The only member ids that can be kept, when that is not all of them. */
   keepable?: readonly string[];
 }

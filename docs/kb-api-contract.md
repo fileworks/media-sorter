@@ -11,7 +11,11 @@
 Every error goes through the global `MediaSortException` handler:
 
 ```json
-{ "error": "Task 'abc' not found", "code": "TASK_NOT_FOUND", "details": { "task_id": "abc" } }
+{
+  "error": "Task 'abc' not found",
+  "code": "TASK_NOT_FOUND",
+  "details": { "task_id": "abc" }
+}
 ```
 
 | Status | Code | Raised by |
@@ -179,9 +183,24 @@ offset: int = Query(default=0, ge=0)
 ```
 
 The optional `search` matches source and destination folders, case-insensitively,
-before paging. `total` then counts the matches.
+before paging. `result` (`success`, `attention`, `cancelled`) and `days` (at most this
+many days ago) narrow further. `attention` holds every run that neither completed
+cleanly nor was cancelled, including old entries without a recorded outcome.
 
-Response: `{"operations": [...], "total": n, "limit": l, "offset": o}`.
+Response: `{"operations": [...], "total": n, "totals": {...}, "limit": l, "offset": o}`.
+Each operation carries `counts`: its file records per group (`sorted`, `duplicates`,
+`quarantined`, `skipped`, `attention`), the grouping the report and the live counters
+use; a run without records falls back to its stored totals. `total` and `totals` cover
+every match, not the page: `runs`, the same five groups and `timeline` (`{"unit": "month" | "day", "points":
+[{"start": "YYYY-MM" | "YYYY-MM-DD", "sorted": n, "duplicates": n}]}`: the twelve newest
+months that have a run, oldest first, or the days while every match is in one month).
+
+### Live log (`WS /api/logs`)
+
+Each message is `{"timestamp", "level", "message", "context"}`. Two codes are written for
+people (`services/run_log.py`): `run.phase` (`phase`, `total`) and `run.file` (`status`,
+`source`, `destination`, `duplicate_of`, `error`), one per file. They name the user's own
+files and therefore go to connected windows only, never into the log file.
 
 ## CORS & WebSocket Origins
 - CORS (bootstrap.py): explicit `localhost`/`127.0.0.1` + the three Tauri origins (`tauri://localhost`, `https://tauri.localhost`, `http://tauri.localhost`) + a regex for any `localhost:<port>` Vite dev server

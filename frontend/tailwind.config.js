@@ -40,7 +40,7 @@ export default {
         // AA-compliant tertiary text.
         faint: "hsl(var(--faint))",
         // Decorative accents; never use these for text.
-        brand: "hsl(var(--brand))",
+        brand: { DEFAULT: "hsl(var(--brand))", soft: "hsl(var(--brand-soft))" },
         decor: {
           success: "hsl(var(--decor-success))",
           warning: "hsl(var(--decor-warning))",
@@ -79,9 +79,9 @@ export default {
       },
       // Named compact type steps avoid arbitrary values below text-xs.
       fontSize: {
-        xs: ["0.8125rem", { lineHeight: "1.125rem" }],
-        "2xs": ["0.6875rem", { lineHeight: "1rem" }],
-        "3xs": ["0.625rem", { lineHeight: "0.875rem" }],
+        xs: ["0.8125rem", { lineHeight: "1.25rem" }],
+        "2xs": ["0.8125rem", { lineHeight: "1.125rem" }],
+        "3xs": ["0.75rem", { lineHeight: "1.0625rem" }],
       },
       // Every radius resolves to one of three steps — see `--radius-*` in
       // index.css. The Tailwind names are kept so 130 existing usages keep
@@ -115,7 +115,7 @@ export default {
       // the heaviest thing in the window rather than the quietest. The values
       // still clear the 24px target floor for every control they hold.
       height: {
-        titlebar: "3rem", // 48px
+        titlebar: "3.25rem", // 52px
         stepper: "3.5rem", // 56px at tablet widths
         "stepper-wide": "3.875rem", // 62px on a full desktop
       },

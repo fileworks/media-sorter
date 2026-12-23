@@ -37,13 +37,15 @@ test.beforeEach(async ({ page }) => {
   await openSurface(page, "configure");
   await openSurface(page, "plan");
   await openSurface(page, "configure");
-  await expect(page.getByRole("button", { name: /edit settings/i })).toBeVisible();
+  await expect(page.getByRole("button", { name: /edit and discard plan/i })).toBeVisible();
 });
 
 test("text inside the locked region can still be selected", async ({ page }) => {
   // A setting's own explanation, inside the locked region — the kind of line a
   // reader highlights to quote or to search for.
-  const sentence = page.getByText("What this run is for.", { exact: true });
+  const sentence = page.getByText("Whether the originals stay in the input folder.", {
+    exact: true,
+  });
   await expect(sentence).toBeVisible();
 
   const selected = await sentence.evaluate((element) => {
@@ -55,7 +57,7 @@ test("text inside the locked region can still be selected", async ({ page }) => 
     return selection?.toString() ?? "";
   });
 
-  expect(selected).toContain("What this run is for.");
+  expect(selected).toContain("Whether the originals stay in the input folder.");
 });
 
 test("every control inside it is disabled, and the way out is not", async ({ page }) => {
@@ -72,7 +74,7 @@ test("every control inside it is disabled, and the way out is not", async ({ pag
   );
   expect(live).toBe(0);
 
-  const unlock = page.getByRole("button", { name: /edit settings/i });
+  const unlock = page.getByRole("button", { name: /edit and discard plan/i });
   await expect(unlock).toBeEnabled();
   expect(await unlock.evaluate((element) => element.closest("fieldset[disabled]"))).toBeNull();
 });

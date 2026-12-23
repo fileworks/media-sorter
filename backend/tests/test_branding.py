@@ -51,14 +51,14 @@ def test_canonical_geometry_is_a_contract_not_a_hash() -> None:
     assert edge == round(canvas * 824 / 1024), "the tile is Apple's 824/1024 grid"
     assert 0.09 <= (1 - edge / canvas) / 2 <= 0.20, "macOS wants 9-20% clear space"
 
-    full_bleed = Image.new("RGBA", (canvas, canvas), (239, 234, 226, 255))
-    full_bleed.paste((42, 37, 31, 255), (400, 400, 600, 600))
+    full_bleed = Image.new("RGBA", (canvas, canvas), (16, 91, 188, 255))
+    full_bleed.paste((255, 255, 255, 255), (400, 400, 600, 600))
     with pytest.raises(generate_branding.BrandingError, match="tile width"):
         generate_branding._validate_geometry(Path("full-bleed.png"), full_bleed)
 
     off_centre = Image.new("RGBA", (canvas, canvas), (0, 0, 0, 0))
-    off_centre.paste((239, 234, 226, 255), (tile[0], tile[1], tile[2] + 1, tile[3] + 1))
-    off_centre.paste((42, 37, 31, 255), (400, 500, 600, 700))
+    off_centre.paste((16, 91, 188, 255), (tile[0], tile[1], tile[2] + 1, tile[3] + 1))
+    off_centre.paste((255, 255, 255, 255), (400, 500, 600, 700))
     with pytest.raises(generate_branding.BrandingError, match="off centre"):
         generate_branding._validate_geometry(Path("off-centre.png"), off_centre)
 
@@ -86,10 +86,6 @@ def test_windows_ico_fills_its_canvas_without_changing_macos_padding() -> None:
             frame = image.ico.getimage((size, size)).convert("RGBA")
             left, _, right, _ = generate_branding._bounding_box(frame, lambda pixel: pixel[3] > 128)
             assert 0.92 <= (right - left + 1) / size <= 0.97
-            mark = generate_branding._bounding_box(
-                frame, lambda pixel: pixel[3] > 128 and sum(pixel[:3]) < 500
-            )
-            assert 0.80 <= (mark[2] - mark[0] + 1) / size <= 0.89
     with Image.open(REPO_ROOT / "frontend/src-tauri/icons/icon.icns") as image:
         frame = image.convert("RGBA")
         left, _, right, _ = generate_branding._bounding_box(frame, lambda pixel: pixel[3] > 128)
@@ -114,7 +110,7 @@ def test_generated_branding_formats_and_dimensions() -> None:
 def test_freshness_compares_decoded_pixels_not_png_encoder_bytes(
     tmp_path: Path,
 ) -> None:
-    image = Image.new("RGBA", (32, 32), (255, 91, 0, 255))
+    image = Image.new("RGBA", (32, 32), (16, 91, 188, 255))
     uncompressed = tmp_path / "uncompressed.png"
     compressed = tmp_path / "compressed.png"
     image.save(uncompressed, "PNG", compress_level=0)

@@ -721,6 +721,8 @@ export interface PreviewItem {
    */
   status: PreviewItemStatus;
   file_size?: number;
+  /** When it was last changed, in nanoseconds; with the size it tells versions apart. */
+  file_modified?: string | null;
   /** Why the junk filter quarantined this file (junk status only). */
   quarantine_reason?: string | null;
   duplicate_type?: "exact" | "perceptual" | null;
@@ -1169,11 +1171,36 @@ export interface OperationListItem {
   unmatched_companions: number;
   remaining_files: number;
   duration_seconds: number | null;
+  /** The run's file records per part, the way its report counts them. */
+  counts: RecordCounts;
+}
+
+export type RecordCounts = Record<
+  "sorted" | "duplicates" | "quarantined" | "skipped" | "attention",
+  number
+>;
+
+/** How the history is narrowed, beside the text search. */
+export interface HistoryFilter {
+  result?: "success" | "attention" | "cancelled";
+  /** Only runs of the last so many days. */
+  days?: number;
+}
+
+/** Sums over every run that matches, not only the page that was fetched. */
+export interface HistoryTotals extends RecordCounts {
+  runs: number;
+  /** Oldest first, without the periods in which nothing ran. */
+  timeline: {
+    unit: "month" | "day";
+    points: { start: string; sorted: number; duplicates: number }[];
+  };
 }
 
 export interface OperationListResponse {
   operations: OperationListItem[];
   total: number;
+  totals?: HistoryTotals;
   limit: number;
   offset: number;
 }
@@ -1745,10 +1772,15 @@ export class MediaSorterApiClient {
   // ── Reports ──────────────────────────────────────────────────────────────────
 
   /** `search` covers the whole history; `total` then counts the matches. */
-  async listReports(limit = 20, offset = 0, search = ""): Promise<OperationListResponse> {
+  async listReports(
+    limit = 20,
+    offset = 0,
+    search = "",
+    filter: HistoryFilter = {},
+  ): Promise<OperationListResponse> {
     await this.ensureReady();
     const { data } = await this.http.get<OperationListResponse>("/api/reports", {
-      params: { limit, offset, search: search || undefined },
+      params: { limit, offset, search: search || undefined, ...filter },
     });
     return data;
   }

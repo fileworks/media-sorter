@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
 
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 
 import { EnrichGroup } from "@/components/config/groups/EnrichGroup";
-import { I18nProvider } from "@/i18n/I18nContext";
+import { I18nProvider, translate } from "@/i18n/I18nContext";
 import { TEST_CONFIG } from "@/lib/__tests__/configFixture";
 import { INVENTED_SAMPLES } from "@/lib/configSummary";
 import type { HardwareInfo } from "@/types/api";
@@ -93,21 +93,33 @@ it("shows the actual tag storage policy and explicitly enables sidecars without 
   const storage = screen.getByRole("combobox", { name: "Store generated tags" });
   expect((storage as HTMLSelectElement).value).toBe("report");
   fireEvent.change(storage, { target: { value: "sidecar" } });
-  expect(updateConfig).toHaveBeenCalledWith({
-    embed_tags_in_files: false,
-    preservation_profile: {
-      ...TEST_CONFIG.preservation_profile,
-      derived_metadata: "sidecar_and_report",
-    },
-  });
+  expect(updateConfig).toHaveBeenCalledWith(
+    expect.objectContaining({
+      embed_tags_in_files: false,
+      preservation_profile: {
+        ...TEST_CONFIG.preservation_profile,
+        derived_metadata: "sidecar_and_report",
+      },
+    }),
+  );
   fireEvent.change(storage, { target: { value: "report" } });
-  expect(updateConfig).toHaveBeenLastCalledWith({
-    embed_tags_in_files: false,
-    preservation_profile: { ...TEST_CONFIG.preservation_profile, derived_metadata: "report_only" },
-  });
+  expect(updateConfig).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      embed_tags_in_files: false,
+      preservation_profile: {
+        ...TEST_CONFIG.preservation_profile,
+        derived_metadata: "report_only",
+      },
+    }),
+  );
+  // Writing into the files themselves is asked about first.
+  updateConfig.mockClear();
   fireEvent.change(storage, { target: { value: "embedded" } });
-  expect(updateConfig).toHaveBeenLastCalledWith({
-    embed_tags_in_files: true,
-    preservation_profile: { ...TEST_CONFIG.preservation_profile, derived_metadata: "report_only" },
-  });
+  expect(updateConfig).not.toHaveBeenCalled();
+  fireEvent.click(
+    within(screen.getByRole("dialog")).getByRole("button", {
+      name: translate("en", "config.contents.confirm"),
+    }),
+  );
+  expect(updateConfig).toHaveBeenCalledWith(expect.objectContaining({ embed_tags_in_files: true }));
 });

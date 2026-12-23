@@ -49,7 +49,7 @@ function renderShell({
       <StageShell
         inputs={PLANNED}
         stageKey={PLAN_KEY}
-        titleBar={<div />}
+        titleBar={(steps) => <div>{steps}</div>}
         planExists={planExists}
         onUnlock={onUnlock}
       >
@@ -95,7 +95,7 @@ describe("the lock", () => {
     renderShell();
 
     expect(screen.getByTestId("locked").textContent).toBe("true");
-    expect(screen.getByText(translate("en", "stage.locked.title"))).toBeTruthy();
+    expect(screen.getByText(translate("en", "stage.locked.description"))).toBeTruthy();
 
     // The settings sit inside a disabled fieldset; the banner's action does not.
     const setting = screen.getByRole("button", { name: "A setting" });
@@ -123,7 +123,6 @@ describe("the lock", () => {
     const boundary = setting.closest("fieldset[disabled]") as HTMLElement;
     expect(boundary.className).toContain("read-only-region");
     expect(boundary.style.userSelect).toBe("");
-    expect(screen.getByText(translate("en", "stage.locked.selectable"))).toBeTruthy();
   });
 
   it("asks once before discarding, and only then unlocks", () => {
@@ -159,7 +158,7 @@ describe("the lock", () => {
     renderShell({ planExists: false });
 
     expect(screen.getByTestId("locked").textContent).toBe("false");
-    expect(screen.queryByText(translate("en", "stage.locked.title"))).toBeNull();
+    expect(screen.queryByText(translate("en", "stage.locked.description"))).toBeNull();
     expect(screen.getByRole("button", { name: "A setting" }).closest("[inert]")).toBeNull();
   });
 });

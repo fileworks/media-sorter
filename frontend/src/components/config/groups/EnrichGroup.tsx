@@ -1,5 +1,7 @@
 /** Enrich — optional conversion, tagging, and repair work. */
 
+import { useState } from "react";
+
 import { numberInRange } from "@/components/config/constants";
 import type { SectionProps } from "@/components/config/constants";
 import { AiCapabilityChip, ModelTierSelect } from "@/components/config/fields/AiEngine";
@@ -7,21 +9,38 @@ import { AiTagsInput } from "@/components/config/fields/AiTagsInput";
 import { CategorizeConfidenceSlider } from "@/components/config/fields/CategorizeConfidenceSlider";
 import { CategorySuggestions } from "@/components/config/fields/CategorySuggestions";
 import { CategoryTagsInput } from "@/components/config/fields/CategoryTagsInput";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { RuleBuilderInline } from "@/components/RuleBuilder";
 import { Button } from "@/components/ui/button";
 import { NumberInput } from "@/components/ui/number-input";
 import { Select, SelectItem } from "@/components/ui/select";
 import { Disclosure } from "@/components/ui/disclosure";
-import { Segmented, SettingGroup, SettingRow, SubSetting } from "@/components/ui/setting-row";
+import {
+  Segmented,
+  SettingGroup,
+  SettingRow,
+  SubSetting,
+  SettingSection,
+} from "@/components/ui/setting-row";
 import { Toggle } from "@/components/ui/toggle";
 import { useAiModels } from "@/hooks/useAiModels";
 import { useHardware } from "@/hooks/useHardware";
 import { useI18n } from "@/i18n/I18nContext";
+import { needsConsent } from "@/lib/configGates";
+import { withPermission } from "@/lib/configRecipes";
 import { isLocalAiOff, machineTooWeak } from "@/lib/aiTier";
+import { ContentConsent } from "@/components/config/ContentConsent";
 import type { Config } from "@/types/api";
 
 export function EnrichGroup({ config, updateConfig, onReset }: SectionProps) {
   const { t } = useI18n();
+  const [asking, setAsking] = useState<Partial<Config> | null>(null);
+  // Switching something on that rewrites file contents asks first; switching it
+  // off, or changing anything else, does not.
+  const changeContents = (patch: Partial<Config>) => {
+    if (needsConsent(config, { ...config, ...patch })) setAsking(patch);
+    else updateConfig(withPermission(config, patch));
+  };
   const { hardware, error: hardwareError, refetch: retryHardware } = useHardware();
   const { inventory } = useAiModels();
 
@@ -56,6 +75,19 @@ export function EnrichGroup({ config, updateConfig, onReset }: SectionProps) {
       onReset={onReset}
       resetLabel={t("config.rail.resetGroup")}
     >
+      <ConfirmDialog
+        open={asking !== null}
+        title={t("config.contents.title")}
+        description={asking && <ContentConsent config={{ ...config, ...asking }} />}
+        confirmLabel={t("config.contents.confirm")}
+        variant="default"
+        onClose={() => setAsking(null)}
+        onConfirm={() => {
+          if (asking) updateConfig(withPermission(config, asking));
+          setAsking(null);
+        }}
+      />
+      <SettingSection title={t("config.rail.conversion")} />
       <SettingRow
         id="setting-conversion"
         field={["convert_images", "image_format"]}
@@ -89,7 +121,7 @@ export function EnrichGroup({ config, updateConfig, onReset }: SectionProps) {
           id="convert-images"
           label={t("config.conversion.images")}
           checked={config.convert_images}
-          onChange={(value) => updateConfig({ convert_images: value })}
+          onChange={(value) => changeContents({ convert_images: value })}
         />
         <Select
           aria-label={t("config.conversion.imageFormat")}
@@ -132,7 +164,7 @@ export function EnrichGroup({ config, updateConfig, onReset }: SectionProps) {
           id="convert-videos"
           label={t("config.conversion.videos")}
           checked={config.convert_videos}
-          onChange={(value) => updateConfig({ convert_videos: value })}
+          onChange={(value) => changeContents({ convert_videos: value })}
         />
         <Select
           aria-label={t("config.conversion.videoFormat")}
@@ -149,6 +181,7 @@ export function EnrichGroup({ config, updateConfig, onReset }: SectionProps) {
         </Select>
       </SettingRow>
 
+      <SettingSection title={t("config.rail.ai")} />
       <div
         id="setting-ai"
         data-local-ai-setup
@@ -193,7 +226,7 @@ export function EnrichGroup({ config, updateConfig, onReset }: SectionProps) {
           id="ai-enabled"
           label={t("config.ai.enabled")}
           checked={config.ai_tagging_enabled}
-          onChange={(value) => updateConfig({ ai_tagging_enabled: value })}
+          onChange={(value) => changeContents({ ai_tagging_enabled: value })}
         />
       </SettingRow>
 
@@ -215,7 +248,7 @@ export function EnrichGroup({ config, updateConfig, onReset }: SectionProps) {
                     : "report"
               }
               onValueChange={(value) =>
-                updateConfig({
+                changeContents({
                   embed_tags_in_files: value === "embedded",
                   preservation_profile: {
                     ...config.preservation_profile,
@@ -401,6 +434,7 @@ export function EnrichGroup({ config, updateConfig, onReset }: SectionProps) {
         </Disclosure>
       )}
 
+      <SettingSection title={t("config.rail.rules")} />
       <SettingRow
         id="setting-rules"
         field={["rules_enabled", "rule_set"]}
@@ -422,6 +456,7 @@ export function EnrichGroup({ config, updateConfig, onReset }: SectionProps) {
         </Disclosure>
       )}
 
+      <SettingSection title={t("config.rail.maintenance")} />
       <SettingRow
         id="setting-maintenance"
         field="override_metadata"
@@ -433,7 +468,7 @@ export function EnrichGroup({ config, updateConfig, onReset }: SectionProps) {
           id="override-metadata"
           label={t("config.other.fixDates")}
           checked={config.override_metadata}
-          onChange={(value) => updateConfig({ override_metadata: value })}
+          onChange={(value) => changeContents({ override_metadata: value })}
         />
       </SettingRow>
 
@@ -447,7 +482,7 @@ export function EnrichGroup({ config, updateConfig, onReset }: SectionProps) {
           id="repair-enabled"
           label={t("config.other.repair")}
           checked={config.repair_enabled}
-          onChange={(value) => updateConfig({ repair_enabled: value })}
+          onChange={(value) => changeContents({ repair_enabled: value })}
         />
       </SettingRow>
 

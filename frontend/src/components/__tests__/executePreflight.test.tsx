@@ -1,11 +1,13 @@
 // @vitest-environment jsdom
 
-import { afterEach, describe, expect, it } from "vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 
 import { ExecutePreflight } from "@/components/OperationCenter";
+import { StageFooter } from "@/components/shell/StageFooter";
+import type { StageNav } from "@/components/StageShell";
 import { I18nProvider, translate } from "@/i18n/I18nContext";
-import type { PreflightInput } from "@/lib/operationCenter";
+import { preflight, type PreflightInput } from "@/lib/operationCenter";
 
 afterEach(cleanup);
 
@@ -32,7 +34,7 @@ describe("preflight blocker presentation", () => {
   it.each(["en", "de"] as const)("shows the actual capacity blocker in %s", (locale) => {
     render(
       <I18nProvider initialLocale={locale}>
-        <ExecutePreflight input={input} onAcknowledge={() => {}} onExecute={() => {}} />
+        <ExecutePreflight input={input} onAcknowledge={() => {}} />
       </I18nProvider>,
     );
 
@@ -42,8 +44,33 @@ describe("preflight blocker presentation", () => {
     expect(
       screen.queryByText(/interrupted operation|Nothing was lost|timestamp precision/i),
     ).toBeNull();
-    expect(
-      screen.getByRole("button", { name: translate(locale, "preflight.execute") }),
-    ).toHaveProperty("disabled", true);
+  });
+
+  it("keeps the start button from starting", () => {
+    const onStart = vi.fn();
+    const footer = (free: number) => (
+      <I18nProvider initialLocale="en">
+        <StageFooter
+          stage="execute"
+          nav={{} as StageNav}
+          analysis={null}
+          busy={false}
+          previewReady={{ ok: true, reason: null }}
+          onPreview={() => {}}
+          run={{
+            label: "Start copying",
+            ok: preflight({ ...input, freeBytes: free }).executable,
+            reason: "See above",
+            onStart,
+          }}
+        />
+      </I18nProvider>
+    );
+    const { rerender } = render(footer(1));
+    fireEvent.click(screen.getByRole("button", { name: "Start copying" }));
+    expect(onStart).not.toHaveBeenCalled();
+    rerender(footer(1_000_000));
+    fireEvent.click(screen.getByRole("button", { name: "Start copying" }));
+    expect(onStart).toHaveBeenCalledOnce();
   });
 });

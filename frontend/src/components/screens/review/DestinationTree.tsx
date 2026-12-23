@@ -5,6 +5,7 @@ import { FiChevronDown, FiChevronRight, FiSearch } from "react-icons/fi";
 
 import { Tooltip } from "@/components/ui/tooltip";
 import { Button } from "@/components/ui/button";
+import { useFocusedLine } from "@/hooks/useFocusedLine";
 import { useVirtualWindow } from "@/hooks/useVirtualWindow";
 import { useI18n } from "@/i18n/I18nContext";
 import { cn } from "@/lib/utils";
@@ -239,7 +240,11 @@ export function DestinationTree({
     () => (filtered ? visibleNodes(filtered, effectiveExpanded) : []),
     [effectiveExpanded, filtered],
   );
+  const { pinnedIndex, trackFocus } = useFocusedLine(
+    useMemo(() => visible.map((line) => ({ key: line.node.path })), [visible]),
+  );
   const treeWindow = useVirtualWindow({
+    pinnedIndex,
     count: visible.length,
     estimateSize: 32,
     maxHeight: 416,
@@ -259,18 +264,19 @@ export function DestinationTree({
   return (
     <section
       aria-label={t("review.tree.title")}
-      className={cn("bg-card", embedded ? "" : "rounded-window border border-border p-4")}
+      className={cn(
+        "flex h-full min-h-0 flex-col bg-card",
+        !embedded && "rounded-window border border-border p-4",
+      )}
     >
       <div
         className={cn(
-          "sticky top-0 z-20 flex items-start gap-2 bg-card",
+          "flex shrink-0 items-start gap-2 bg-card",
           embedded && "border-b border-border p-3",
         )}
       >
         <div className="min-w-0 flex-1">
-          <h2 className="text-3xs font-semibold uppercase tracking-[0.08em] text-faint">
-            {t("review.tree.title")}
-          </h2>
+          <h2 className="text-3xs font-semibold text-faint">{t("review.tree.title")}</h2>
           {destinationRoot && (
             <p
               className="mt-1 truncate font-mono text-3xs text-muted-foreground"
@@ -289,8 +295,8 @@ export function DestinationTree({
         </button>
       </div>
 
-      <div className={cn(embedded && "p-2")}>
-        <label className="mb-2 flex items-center gap-2 rounded-panel border border-border bg-background px-3 py-1">
+      <div className={cn("flex min-h-0 flex-1 flex-col", embedded && "p-2")}>
+        <label className="mb-2 flex shrink-0 items-center gap-2 rounded-panel border border-border bg-background px-3 py-1">
           <FiSearch className="h-3.5 w-3.5 shrink-0 text-faint" aria-hidden />
           <span className="sr-only">{t("review.tree.filter")}</span>
           <input
@@ -307,13 +313,15 @@ export function DestinationTree({
           />
         </label>
 
-        {filtered && filtered.count > 0 ? (
-          <div
-            ref={treeWindow.scrollRef}
-            onScroll={treeWindow.onScroll}
-            className="max-h-[min(26rem,45dvh)] overflow-y-auto overscroll-contain"
-            style={{ height: treeWindow.containerHeight }}
-          >
+        {/* The one scroller of this column; it stays mounted while the filter
+            matches nothing, so its height is still observed afterwards. */}
+        <div
+          ref={treeWindow.scrollRef}
+          onScroll={treeWindow.onScroll}
+          {...trackFocus}
+          className="max-h-[14rem] min-h-0 flex-1 overflow-y-auto md:max-h-none"
+        >
+          {filtered && filtered.count > 0 ? (
             <ul className="relative" style={{ height: treeWindow.totalSize }}>
               {treeWindow.virtualItems.map((virtual) => {
                 const line = visible[virtual.index];
@@ -323,9 +331,7 @@ export function DestinationTree({
                     key={line.node.path}
                     ref={treeWindow.measureElement}
                     data-virtual-index={virtual.index}
-                    // Clears the sticky tree heading when a row is scrolled
-                    // into view by the outer scroller.
-                    className="absolute inset-x-0 scroll-mt-8"
+                    className="absolute inset-x-0"
                     style={{ transform: `translateY(${virtual.start}px)` }}
                   >
                     <Row
@@ -344,47 +350,47 @@ export function DestinationTree({
                 );
               })}
             </ul>
-          </div>
-        ) : (
-          <p className="px-1 py-3 text-xs text-faint">
-            {needle ? t("review.tree.noMatches", { query }) : t("review.tree.empty")}
-          </p>
-        )}
+          ) : (
+            <p className="px-1 py-3 text-xs text-faint">
+              {needle ? t("review.tree.noMatches", { query }) : t("review.tree.empty")}
+            </p>
+          )}
 
-        {/* Keep excluded duplicate sets visible but collapsed. */}
-        {outOfScopeSets > 0 && (
-          <div className="mt-3 border-t border-border pt-3">
-            <button
-              type="button"
-              aria-expanded={alsoOpen}
-              onClick={() => setAlsoOpen((open) => !open)}
-              className="flex w-full items-center gap-2 text-left text-xs text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            >
-              {alsoOpen ? (
-                <FiChevronDown className="h-3 w-3 shrink-0" aria-hidden />
-              ) : (
-                <FiChevronRight className="h-3 w-3 shrink-0" aria-hidden />
-              )}
-              {tCount("review.browse.alsoInLibrary", outOfScopeSets)}
-            </button>
-            {alsoOpen && (
-              <div className="mt-2 space-y-2 pl-4">
-                <p className="text-xs leading-relaxed text-faint">
-                  {t("review.browse.alsoInLibrary.rule")}
-                </p>
-                {onOpenSources && (
-                  <Button variant="outline" onClick={onOpenSources}>
-                    {t("review.browse.openSources")}
-                  </Button>
+          {/* Keep excluded duplicate sets visible but collapsed. */}
+          {outOfScopeSets > 0 && (
+            <div className="mt-3 border-t border-border pt-3">
+              <button
+                type="button"
+                aria-expanded={alsoOpen}
+                onClick={() => setAlsoOpen((open) => !open)}
+                className="flex w-full items-center gap-2 text-left text-xs text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                {alsoOpen ? (
+                  <FiChevronDown className="h-3 w-3 shrink-0" aria-hidden />
+                ) : (
+                  <FiChevronRight className="h-3 w-3 shrink-0" aria-hidden />
                 )}
-              </div>
-            )}
-          </div>
-        )}
+                {tCount("review.browse.alsoInLibrary", outOfScopeSets)}
+              </button>
+              {alsoOpen && (
+                <div className="mt-2 space-y-2 pl-4">
+                  <p className="text-xs leading-relaxed text-faint">
+                    {t("review.browse.alsoInLibrary.rule")}
+                  </p>
+                  {onOpenSources && (
+                    <Button variant="outline" onClick={onOpenSources}>
+                      {t("review.browse.openSources")}
+                    </Button>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
 
-        <p className="mt-3 border-t border-border pt-3 text-3xs leading-relaxed text-faint">
-          {t("review.tree.note")}
-        </p>
+          <p className="mt-3 border-t border-border pt-3 text-3xs leading-relaxed text-faint">
+            {t("review.tree.note")}
+          </p>
+        </div>
       </div>
     </section>
   );

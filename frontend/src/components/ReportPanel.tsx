@@ -1,380 +1,286 @@
-import { useState, useMemo } from "react";
+/**
+ * A finished run: how it ended, what became of its files, and every one of them.
+ *
+ * One set of filters governs the table. The row above it sets them, and so do
+ * the tiles and the charts, so a number that raises a question opens its files.
+ */
+
+import { useMemo, useState } from "react";
 import type { IconType } from "react-icons";
 import {
   FiAlertTriangle,
   FiCheck,
-  FiClock,
-  FiCopy,
+  FiChevronRight,
+  FiFilter,
   FiHelpCircle,
-  FiLoader,
-  FiMinus,
-  FiSearch,
-  FiSlash,
+  FiInfo,
   FiX,
 } from "react-icons/fi";
+import { FileStatusBadge } from "@/components/FileStatusBadge";
 import { api } from "@/services/api";
 import { useToast } from "@/context/toast-context";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Tooltip } from "@/components/ui/tooltip";
+import { BarList, ColumnChart, ProportionBar } from "@/components/ui/charts";
+import { Menu, type MenuGroup } from "@/components/ui/menu";
+import { SearchField } from "@/components/ui/search-field";
+import { Select, SelectItem } from "@/components/ui/select";
 import { companionRoleLabel } from "@/lib/evidenceLabels";
 import { ValidationBadge } from "@/components/ui/validation-badge";
 import { triggerDownload } from "@/lib/download";
 import { cn } from "@/lib/utils";
-import { formatDuration } from "@/lib/formatters";
+import { formatBytes, formatDuration, leaf } from "@/lib/formatters";
 import { formatDate } from "@/lib/dateFormatters";
 import { formatMetadataSource } from "@/lib/metadataSource";
-import { useCountUp } from "@/hooks/useCountUp";
 import { REPORT_FILTER_TABS, reportTabForStatus, type ReportFilterTab } from "@/lib/reportStatuses";
+import { relativeDestination } from "@/lib/reviewRows";
+import {
+  dateSourceOf,
+  matchesReport,
+  NO_FACETS,
+  reportStats,
+  type ReportFacets,
+  type StatEntry,
+} from "@/lib/reportStats";
+import { partsOfFiles, reportParts, type RunPart } from "@/lib/runParts";
 import { presentOutcome, type StatusTone } from "@/lib/statusPresentation";
-import type { OperationOutcome, OperationReport, FileOperationRecord } from "@/types/api";
+import type { FileOperationRecord, OperationOutcome, OperationReport } from "@/types/api";
 import { useI18n } from "@/i18n/I18nContext";
-
-// ── Props ─────────────────────────────────────────────────────────────────────
 
 export interface ReportPanelProps {
   report: OperationReport;
 }
 
-// ── Formatters ────────────────────────────────────────────────────────────────
+// ── Outcome ───────────────────────────────────────────────────────────────────
 
-function pct(value: number, total: number, locale: string): string {
-  if (total === 0) return "0.0%";
-  return new Intl.NumberFormat(locale, {
-    style: "percent",
-    minimumFractionDigits: 1,
-    maximumFractionDigits: 1,
-  }).format(value / total);
-}
-
-// ── Section A — Summary Cards ─────────────────────────────────────────────────
-
-function SummaryCard({
-  label,
-  value,
-  subtext,
-  color,
-}: {
-  label: string;
-  value: number;
-  subtext: string;
-  color: string;
-}) {
-  const { locale } = useI18n();
-  const display = useCountUp(value);
-  return (
-    <div className="rounded-window border border-border bg-muted/30 p-4 text-center">
-      <p className="mb-1 text-xs text-muted-foreground">{label}</p>
-      <p className={cn("text-2xl font-bold tabular-nums", color)}>
-        {display.toLocaleString(locale)}
-      </p>
-      <p className="mt-0.5 text-xs text-muted-foreground">{subtext}</p>
-    </div>
-  );
-}
-
-// ── Section B — Statistics Dashboard ─────────────────────────────────────────
-
-/** CSS-only vertical bar chart for files-per-year. */
-function BarChart({ data }: { data: Record<string, number> | undefined }) {
-  const BAR_MAX_PX = 72;
-  const entries = Object.entries(data ?? {}).sort(([a], [b]) => a.localeCompare(b));
-  const max = Math.max(...entries.map(([, v]) => v), 1);
-
-  return (
-    <div
-      className="flex items-end gap-1 overflow-x-auto pb-1"
-      style={{ minHeight: `${BAR_MAX_PX + 40}px` }}
-    >
-      {entries.map(([label, value]) => (
-        <div key={label} className="flex min-w-[28px] flex-1 flex-col items-center gap-1">
-          <span className="text-3xs font-mono leading-none text-muted-foreground">{value}</span>
-          <div
-            className="w-full rounded-t-control bg-info/60 transition-colors hover:bg-info/80"
-            style={{ height: `${Math.max((value / max) * BAR_MAX_PX, 4)}px` }}
-          />
-          <span className="text-3xs leading-none text-muted-foreground">{label}</span>
-        </div>
-      ))}
-    </div>
-  );
-}
-
-/** Horizontal stacked percentage bar for file types.
- * Categorical series, not statuses: "which file type" is not "is this good or
- * bad", so these are their own named tokens rather than success/error reused
- * for something they do not mean. Defined in index.css, themed for both. */
-const TYPE_COLORS = [
-  "bg-chart-1",
-  "bg-chart-2",
-  "bg-chart-3",
-  "bg-chart-4",
-  "bg-chart-5",
-  "bg-chart-6",
-];
-
-function TypeBar({ data }: { data: Record<string, number> | undefined }) {
-  const safeData = data ?? {};
-  const total = Math.max(
-    Object.values(safeData).reduce((a, b) => a + b, 0),
-    1,
-  );
-  const entries = Object.entries(safeData).sort(([, a], [, b]) => b - a);
-  return (
-    <div className="space-y-3">
-      <div className="flex h-4 w-full overflow-hidden rounded-full">
-        {entries.map(([type, count], i) => (
-          <div
-            key={type}
-            className={TYPE_COLORS[i % TYPE_COLORS.length]}
-            style={{ width: `${(count / total) * 100}%` }}
-          />
-        ))}
-      </div>
-      <div className="flex flex-wrap gap-x-4 gap-y-1">
-        {entries.map(([type, count], i) => (
-          <div key={type} className="flex items-center gap-2 text-xs">
-            <span
-              className={cn("h-2.5 w-2.5 rounded-control", TYPE_COLORS[i % TYPE_COLORS.length])}
-            />
-            <span className="capitalize">{type.replace(/^\./, "")}</span>
-            <span className="text-muted-foreground">({count})</span>
-          </div>
-        ))}
-      </div>
-    </div>
-  );
-}
-
-/** Top camera models list with percentage bars. */
-function CameraTable({ data }: { data: Record<string, number> }) {
-  const { t, locale } = useI18n();
-  const total = Math.max(
-    Object.values(data).reduce((a, b) => a + b, 0),
-    1,
-  );
-  const entries = Object.entries(data)
-    .sort(([, a], [, b]) => b - a)
-    .slice(0, 8);
-
-  if (entries.length === 0) {
-    return <p className="text-xs italic text-muted-foreground">{t("report.noCamera")}</p>;
-  }
-
-  return (
-    <div className="space-y-2">
-      {entries.map(([model, count]) => (
-        <div key={model} className="space-y-0.5">
-          <div className="flex items-center justify-between text-xs">
-            <span className="truncate text-foreground" title={model}>
-              {!model || model.trim().toLowerCase() === "unknown" ? t("report.unknown") : model}
-            </span>
-            <span className="ml-2 shrink-0 tabular-nums text-muted-foreground">
-              {count.toLocaleString(locale)} (
-              {new Intl.NumberFormat(locale, { style: "percent" }).format(count / total)})
-            </span>
-          </div>
-          <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
-            <div
-              className="h-full rounded-full bg-muted-foreground/40"
-              style={{ width: `${(count / total) * 100}%` }}
-            />
-          </div>
-        </div>
-      ))}
-    </div>
-  );
-}
-
-type ReportStatistics = NonNullable<OperationReport["statistics"]>;
-
-function StatsDashboard({
-  statistics,
-  open,
-  onToggle,
-}: {
-  statistics: ReportStatistics;
-  open: boolean;
-  onToggle: () => void;
-}) {
-  const { t } = useI18n();
-  const hasYears = Object.keys(statistics.files_per_year ?? {}).length > 0;
-  const hasTypes = Object.keys(statistics.files_per_type ?? {}).length > 0;
-  const hasCameras = Object.keys(statistics.camera_models ?? {}).length > 0;
-
-  return (
-    <div className="rounded-window border border-border bg-card">
-      <button
-        type="button"
-        onClick={onToggle}
-        className="flex w-full items-center justify-between rounded-window px-4 py-3 text-sm font-medium text-foreground transition-colors hover:bg-muted/50"
-      >
-        <span>{t("report.statistics")}</span>
-        <span className="text-muted-foreground">{open ? "▲" : "▼"}</span>
-      </button>
-      {open && (
-        <div className="space-y-5 border-t border-border px-4 pb-5 pt-4">
-          {hasYears && (
-            <div>
-              <p className="mb-2 text-xs font-medium uppercase tracking-wider text-muted-foreground">
-                {t("report.filesPerYear")}
-              </p>
-              <BarChart data={statistics.files_per_year} />
-            </div>
-          )}
-          <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
-            {hasTypes && (
-              <div>
-                <p className="mb-2 text-xs font-medium uppercase tracking-wider text-muted-foreground">
-                  {t("report.fileTypes")}
-                </p>
-                <TypeBar data={statistics.files_per_type} />
-              </div>
-            )}
-            {hasCameras && (
-              <div>
-                <p className="mb-2 text-xs font-medium uppercase tracking-wider text-muted-foreground">
-                  {t("report.cameraModels")}
-                </p>
-                <CameraTable data={statistics.camera_models} />
-              </div>
-            )}
-          </div>
-          {!hasYears && !hasTypes && !hasCameras && (
-            <p className="text-xs italic text-muted-foreground">{t("report.noStatistics")}</p>
-          )}
-        </div>
-      )}
-    </div>
-  );
-}
-
-// ── Section C — File Table ────────────────────────────────────────────────────
-
-type FilterTab = ReportFilterTab;
-type SortCol = keyof Pick<
-  FileOperationRecord,
-  "source_path" | "dest_path" | "extracted_date" | "metadata_source" | "status"
->;
-
-const FILTER_TABS = REPORT_FILTER_TABS;
-
-const STATUS_STYLES: Record<string, { key: string; className: string; icon: IconType }> = {
-  success: {
-    key: "report.status.sorted",
-    className: "text-success bg-success/10",
-    icon: FiCheck,
-  },
-  unknown_date: {
-    key: "report.status.unknownDate",
-    className: "text-warning bg-warning/10",
-    icon: FiHelpCircle,
-  },
-  future_date: {
-    key: "report.status.futureDate",
-    className: "text-warning bg-warning/10",
-    icon: FiClock,
-  },
-  duplicate: {
-    key: "report.status.duplicate",
-    className: "text-info bg-info/10",
-    icon: FiCopy,
-  },
-  failed: {
-    key: "report.status.failed",
-    className: "text-error bg-error/10",
-    icon: FiX,
-  },
-  corrupted: {
-    key: "report.status.corrupted",
-    className: "text-warning bg-warning/10",
-    icon: FiAlertTriangle,
-  },
-  junk: {
-    key: "report.status.junk",
-    className: "text-warning bg-warning/10",
-    icon: FiSlash,
-  },
-  already_in_destination: {
-    key: "report.status.inDestination",
-    className: "text-info bg-info/10",
-    icon: FiCopy,
-  },
-  kept_in_place: {
-    key: "report.status.keptInPlace",
-    className: "text-muted-foreground bg-muted",
-    icon: FiMinus,
-  },
-  incomplete_unit: {
-    key: "report.status.incompleteUnit",
-    className: "text-error bg-error/10",
-    icon: FiX,
-  },
-  unmatched_companion: {
-    key: "report.status.unmatchedCompanion",
-    className: "text-warning bg-warning/10",
-    icon: FiAlertTriangle,
-  },
-  cancelled: {
-    key: "report.status.cancelled",
-    className: "text-info bg-info/10",
-    icon: FiSlash,
-  },
-  blocked: {
-    key: "report.status.blocked",
-    className: "text-error bg-error/10",
-    icon: FiX,
-  },
+const TONE: Record<StatusTone | "neutral", { className: string; icon: IconType }> = {
+  success: { className: "bg-tint-success text-success", icon: FiCheck },
+  warning: { className: "bg-tint-warning text-warning", icon: FiAlertTriangle },
+  info: { className: "bg-tint-info text-info", icon: FiInfo },
+  error: { className: "bg-tint-error text-error", icon: FiX },
+  neutral: { className: "bg-muted text-muted-foreground", icon: FiHelpCircle },
 };
 
-function StatusBadge({ status }: { status: string }) {
-  const { t } = useI18n();
-  const s = STATUS_STYLES[status] ?? {
-    key: status,
-    className: "text-muted-foreground bg-muted",
-    icon: FiMinus,
-  };
-  const Icon = s.icon;
-  return (
-    <span
+function outcomeTone(outcome: OperationOutcome) {
+  return TONE[outcome === "unknown" ? "neutral" : presentOutcome(outcome).tone];
+}
+
+/** One part of the run: its colour in the bar, its number, and the filter it sets. */
+function PartTile({
+  part,
+  active,
+  onSelect,
+}: {
+  part: { label: string; value: number; className?: string };
+  active: boolean;
+  onSelect: (() => void) | null;
+}) {
+  const { locale } = useI18n();
+  const body = (
+    <>
+      <span className="flex items-center gap-2 text-xs text-muted-foreground">
+        {part.className && (
+          <span aria-hidden className={cn("h-2 w-2 shrink-0 rounded-full", part.className)} />
+        )}
+        {part.label}
+      </span>
+      <span className="mt-0.5 block text-xl font-semibold tabular-nums text-foreground">
+        {part.value.toLocaleString(locale)}
+      </span>
+    </>
+  );
+  const box = "min-w-28 flex-1 rounded-panel border px-3 py-2 text-left";
+  return onSelect ? (
+    <button
+      type="button"
+      aria-pressed={active}
+      onClick={onSelect}
       className={cn(
-        "inline-flex items-center gap-1 whitespace-nowrap rounded-control px-2 py-0.5 text-xs font-medium",
-        s.className,
+        box,
+        "transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+        active
+          ? "border-primary bg-tint-primary"
+          : "border-border hover:border-border-strong hover:bg-muted/50",
       )}
     >
-      <Icon className="h-3 w-3 shrink-0" aria-hidden />
-      {t(s.key, {}, status)}
-    </span>
+      {body}
+    </button>
+  ) : (
+    <div className={cn(box, "border-border")}>{body}</div>
   );
 }
 
-const FILE_PAGE_SIZE = 50;
+// ── Statistics ────────────────────────────────────────────────────────────────
 
-const SORT_COLUMNS: { col: SortCol; key: string }[] = [
-  { col: "source_path", key: "report.column.source" },
-  { col: "dest_path", key: "report.column.destination" },
-  { col: "extracted_date", key: "report.column.date" },
-  { col: "metadata_source", key: "report.column.dateSource" },
-  { col: "status", key: "report.column.status" },
-];
+const CHART_ROWS = 6;
+/** More years than this need the whole width. */
+const WIDE_YEARS = 15;
 
-function leaf(path: string): string {
-  return path.split(/[/\\]/).pop() ?? path;
+function Chart({
+  title,
+  className,
+  children,
+}: {
+  title: string;
+  className?: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <section className={cn("min-w-0", className)}>
+      <h3 className="mb-3 text-xs font-semibold text-foreground">{title}</h3>
+      {children}
+    </section>
+  );
 }
 
-function FileTableSection({
+/**
+ * Figures and charts over what the filters leave. A chart ignores only its own
+ * filter, so the bars beside the chosen one stay there to switch to.
+ */
+function StatsDashboard({
   files,
-  suspiciousCount,
+  facets,
+  search,
+  onFacet,
 }: {
-  files: FileOperationRecord[];
-  suspiciousCount: number;
+  files: readonly FileOperationRecord[];
+  facets: ReportFacets;
+  search: string;
+  onFacet: (facet: keyof ReportFacets, value: string) => void;
 }) {
-  const { t, tCount, locale } = useI18n();
-  const [tab, setTab] = useState<FilterTab>("all");
-  const [search, setSearch] = useState("");
+  const { t, locale, formatNumber } = useI18n();
+  const { stats, years, formats, cameras } = useMemo(() => {
+    const without = (facet?: keyof ReportFacets) => {
+      const rest = facet === undefined ? facets : { ...facets, [facet]: "" };
+      return reportStats(files.filter((file) => matchesReport(file, rest, search)));
+    };
+    return {
+      stats: without(),
+      years: without("year").years,
+      formats: without("format").formats,
+      cameras: without("camera").cameras,
+    };
+  }, [files, facets, search]);
+  const bars = (entries: readonly StatEntry[], upper = false) =>
+    entries.map(([id, members]) => ({
+      id,
+      label: upper ? id.toUpperCase() : id,
+      value: members.length,
+      text: formatNumber(members.length),
+      parts: partsOfFiles(members),
+    }));
+  const known = stats.years.filter(([, members]) => members.length > 0);
+  const figures = [
+    { key: "report.figure.size", value: formatBytes(stats.bytes, { locale }) },
+    ...(known.length > 0
+      ? [
+          {
+            key: "report.figure.period",
+            value:
+              known.length === 1 ? known[0][0] : `${known[0][0]} – ${known[known.length - 1][0]}`,
+          },
+        ]
+      : []),
+    { key: "report.figure.cameras", value: formatNumber(stats.cameras.length) },
+    { key: "report.figure.undated", value: formatNumber(stats.undated) },
+  ];
+
+  return (
+    <section
+      aria-label={t("report.statistics")}
+      className="rounded-window border border-border bg-card"
+    >
+      <dl className="grid grid-cols-2 gap-px overflow-hidden rounded-t-window border-b border-border bg-border lg:grid-cols-4">
+        {figures.map(({ key, value }) => (
+          <div key={key} className="bg-card px-4 py-3">
+            <dt className="text-xs text-muted-foreground">{t(key)}</dt>
+            <dd className="mt-0.5 text-base font-semibold tabular-nums text-foreground">{value}</dd>
+          </div>
+        ))}
+      </dl>
+      <div className="grid gap-x-10 gap-y-6 p-4 md:grid-cols-2">
+        {years.length > 1 && (
+          <Chart
+            title={t("report.filesPerYear")}
+            className={years.length > WIDE_YEARS ? "md:col-span-2" : undefined}
+          >
+            <ColumnChart
+              bars={bars(years)}
+              selected={facets.year || null}
+              onSelect={(year) => onFacet("year", year)}
+            />
+          </Chart>
+        )}
+        {formats.length > 0 && (
+          <Chart title={t("report.fileTypes")}>
+            <BarList
+              bars={bars(formats.slice(0, CHART_ROWS), true)}
+              selected={facets.format || null}
+              onSelect={(format) => onFacet("format", format)}
+            />
+          </Chart>
+        )}
+        {cameras.length > 0 && (
+          <Chart title={t("report.cameraModels")}>
+            <BarList
+              bars={bars(cameras.slice(0, CHART_ROWS))}
+              selected={facets.camera || null}
+              onSelect={(camera) => onFacet("camera", camera)}
+            />
+          </Chart>
+        )}
+      </div>
+    </section>
+  );
+}
+
+// ── File table ────────────────────────────────────────────────────────────────
+
+type SortCol = keyof Pick<
+  FileOperationRecord,
+  "source_path" | "dest_path" | "extracted_date" | "status" | "file_size"
+>;
+
+const PAGE_SIZES = ["10", "25", "50", "100"] as const;
+
+/** Fixed shares of the width: sorting and paging must not move a column. */
+const COLUMNS: { col: SortCol; key: string; className: string }[] = [
+  { col: "source_path", key: "report.column.source", className: "w-[33%] md:w-[31%]" },
+  { col: "dest_path", key: "report.column.destination", className: "w-[25%] md:w-[26%]" },
+  { col: "extracted_date", key: "report.column.date", className: "w-[20%] md:w-[16%]" },
+  { col: "status", key: "report.column.status", className: "w-[22%] md:w-[18%]" },
+  { col: "file_size", key: "report.column.size", className: "hidden md:table-cell w-[9%]" },
+];
+
+function FileTable({
+  files,
+  total,
+  allFiles,
+  destinationRoot,
+  sourceRoots,
+  filters,
+  toolbar,
+}: {
+  /** What the filters leave. */
+  files: readonly FileOperationRecord[];
+  total: number;
+  allFiles: readonly FileOperationRecord[];
+  destinationRoot: string;
+  sourceRoots: readonly { path: string; display_name: string | null }[];
+  /** What each column can be narrowed by. */
+  filters: Partial<Record<SortCol, MenuGroup[]>>;
+  toolbar: React.ReactNode;
+}) {
+  const { t, tCount, locale, formatNumber } = useI18n();
   const [sortCol, setSortCol] = useState<SortCol>("source_path");
   const [sortDir, setSortDir] = useState<"asc" | "desc">("asc");
+  const [size, setSize] = useState<(typeof PAGE_SIZES)[number]>("10");
   const [page, setPage] = useState(0);
+  const [shown, setShown] = useState(files);
+  if (shown !== files) {
+    setShown(files);
+    setPage(0);
+  }
+  const pageSize = Number(size);
 
   const handleSortClick = (col: SortCol) => {
     if (col === sortCol) {
@@ -386,93 +292,72 @@ function FileTableSection({
     setPage(0);
   };
 
-  // One table decides both which rows a tab shows and the number on it. They
-  // were two lists of the same strings, free to disagree.
-  const tabCounts = useMemo(() => {
-    const counts: Record<FilterTab, number> = {
-      all: files.length,
-      sorted: 0,
-      quarantined: 0,
-      duplicates: 0,
-      failed: 0,
-    };
-    for (const f of files) {
-      const tab = reportTabForStatus(f.status);
-      if (tab !== null) counts[tab]++;
-    }
-    return counts;
-  }, [files]);
-
-  const activeStatuses = FILTER_TABS.find((t) => t.id === tab)?.statuses ?? null;
-
-  const filtered = useMemo(() => {
-    let result = files;
-    if (activeStatuses) {
-      result = result.filter((f) => activeStatuses.includes(f.status));
-    }
-    if (search.trim()) {
-      const q = search.trim().toLowerCase();
-      result = result.filter((f) => f.source_path.toLowerCase().includes(q));
-    }
-    return result;
-  }, [files, activeStatuses, search]);
+  // Files that other files belong to. A photo on its own is not one of them.
+  const mainFiles = useMemo(
+    () =>
+      new Set(
+        allFiles.flatMap((f) =>
+          f.unit_primary_path && f.unit_primary_path !== f.source_path ? [f.unit_primary_path] : [],
+        ),
+      ),
+    [allFiles],
+  );
+  const suspiciousCount = useMemo(() => files.filter((f) => f.suspicious === true).length, [files]);
 
   const sorted = useMemo(() => {
-    return [...filtered].sort((a, b) => {
-      const aVal = String(a[sortCol] ?? "");
-      const bVal = String(b[sortCol] ?? "");
-      const cmp = aVal.localeCompare(bVal);
+    const collator = new Intl.Collator(locale, { numeric: true });
+    return [...files].sort((a, b) => {
+      const cmp =
+        sortCol === "file_size"
+          ? (a.file_size ?? -1) - (b.file_size ?? -1)
+          : collator.compare(String(a[sortCol] ?? ""), String(b[sortCol] ?? ""));
       return sortDir === "asc" ? cmp : -cmp;
     });
-  }, [filtered, sortCol, sortDir]);
+  }, [files, sortCol, sortDir, locale]);
 
-  const totalPages = Math.max(1, Math.ceil(sorted.length / FILE_PAGE_SIZE));
+  const totalPages = Math.max(1, Math.ceil(sorted.length / pageSize));
   const safePage = Math.min(page, totalPages - 1);
-  const pageFiles = sorted.slice(safePage * FILE_PAGE_SIZE, (safePage + 1) * FILE_PAGE_SIZE);
+  const pageFiles = sorted.slice(safePage * pageSize, (safePage + 1) * pageSize);
 
-  const SortIcon = ({ col }: { col: SortCol }) => (
-    <span className="ml-1 text-muted-foreground/60">
-      {sortCol === col ? (sortDir === "asc" ? "↑" : "↓") : "↕"}
-    </span>
-  );
+  /** The folder a file came from, starting at the source it was picked with. */
+  const cameFrom = (path: string): string => {
+    const folder = path.slice(0, -leaf(path).length);
+    for (const root of sourceRoots) {
+      const inside = relativeDestination(folder, root.path);
+      if (inside !== relativeDestination(folder)) {
+        return [root.display_name ?? leaf(root.path), inside].filter(Boolean).join("/");
+      }
+    }
+    return folder;
+  };
+
+  /** Under the name: what the file belongs to, or else the folder it came from. */
+  const about = (f: FileOperationRecord): string => {
+    if (f.unit_id && f.unit_primary_path !== f.source_path) {
+      return [
+        f.companion_role
+          ? t("report.unit.companion", { role: companionRoleLabel(f.companion_role, t) })
+          : t("report.unit.unknownRole"),
+        f.unit_primary_path
+          ? t("report.unit.primaryFile", { file: leaf(f.unit_primary_path) })
+          : t("report.unit.primaryUnknown"),
+      ].join(" · ");
+    }
+    const parts = [mainFiles.has(f.source_path) ? t("report.unit.primary") : "", ...f.tags];
+    return parts.filter(Boolean).join(" · ") || cameFrom(f.source_path);
+  };
 
   return (
-    <div className="rounded-window border border-border bg-card">
-      {/* Filters + Search */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3">
-        <div className="flex flex-wrap gap-1">
-          {FILTER_TABS.map((tabOption) => (
-            <Button
-              key={tabOption.id}
-              size="sm"
-              variant={tab === tabOption.id ? "default" : "ghost"}
-              aria-pressed={tab === tabOption.id}
-              onClick={() => {
-                setTab(tabOption.id);
-                setPage(0);
-              }}
-            >
-              {t(`report.filter.${tabOption.id}`)}{" "}
-              <span className="tabular-nums">
-                ({tabCounts[tabOption.id].toLocaleString(locale)})
-              </span>
-            </Button>
-          ))}
-        </div>
-        <div className="relative">
-          <FiSearch className="pointer-events-none absolute left-2 top-1/2 h-3 w-3 -translate-y-1/2 text-muted-foreground" />
-          <Input
-            type="search"
-            placeholder={t("report.searchPlaceholder")}
-            aria-label={t("report.searchLabel")}
-            value={search}
-            onChange={(e) => {
-              setSearch(e.target.value);
-              setPage(0);
-            }}
-            className="h-8 w-48 pl-6"
-          />
-        </div>
+    <section
+      aria-label={t("report.files")}
+      className="rounded-window border border-border bg-card text-xs"
+    >
+      <div className="flex flex-wrap items-center gap-2 border-b border-border px-4 py-3">
+        <h3 className="mr-1 text-sm font-semibold text-foreground">{t("report.files")}</h3>
+        {toolbar}
+        <p role="status" className="ml-auto tabular-nums text-muted-foreground">
+          {t("report.shown", { shown: formatNumber(files.length), total: formatNumber(total) })}
+        </p>
       </div>
 
       {/* EXIF sanity warning banner */}
@@ -487,199 +372,208 @@ function FileTableSection({
         </div>
       )}
 
-      {/* Table */}
-      <div className="overflow-x-auto">
-        <table className="w-full text-xs">
-          <thead className="sticky top-0 z-10 bg-muted/80 backdrop-blur-sm">
+      {/* The last, shorter page keeps the height of a full one, so the page
+          buttons stay under the pointer. */}
+      <div style={totalPages > 1 ? { minHeight: `${pageSize * 3.0625 + 2.5}rem` } : undefined}>
+        <table className="w-full table-fixed">
+          <thead className="bg-muted/60">
             <tr>
-              {SORT_COLUMNS.map(({ col, key }) => (
-                <th
-                  key={col}
-                  className="px-3 py-2 text-left font-medium"
-                  aria-sort={
-                    sortCol === col ? (sortDir === "asc" ? "ascending" : "descending") : "none"
-                  }
-                >
-                  <button
-                    type="button"
-                    onClick={() => handleSortClick(col)}
-                    className="inline-flex min-h-6 select-none items-center rounded-control text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+              {COLUMNS.map(({ col, key, className }) => {
+                const groups = filters[col] ?? [];
+                return (
+                  <th
+                    key={col}
+                    className={cn("h-10 px-3 text-left font-medium first:pl-4", className)}
+                    aria-sort={
+                      sortCol === col ? (sortDir === "asc" ? "ascending" : "descending") : "none"
+                    }
                   >
-                    {t(key)}
-                    <SortIcon col={col} />
-                  </button>
-                </th>
-              ))}
-              <th className="px-3 py-2 text-left font-medium text-muted-foreground">
-                {t("report.column.mediaUnit")}
-              </th>
-              <th className="px-3 py-2 text-left font-medium text-muted-foreground">
-                {t("report.column.tags")}
-              </th>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => handleSortClick(col)}
+                        className={cn(
+                          "inline-flex min-h-6 min-w-0 select-none items-center gap-1 rounded-control hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                          sortCol === col ? "text-foreground" : "text-muted-foreground",
+                        )}
+                      >
+                        <span className="truncate">{t(key)}</span>
+                        <span aria-hidden className="w-3 shrink-0 text-center">
+                          {sortCol === col ? (sortDir === "asc" ? "↑" : "↓") : "↕"}
+                        </span>
+                      </button>
+                      {groups.length > 0 && (
+                        <Menu
+                          compact
+                          icon={FiFilter}
+                          label={t("report.filterColumn", { column: t(key) })}
+                          groups={groups}
+                          active={groups.some((group) => !group.actions[0]?.checked)}
+                        />
+                      )}
+                    </div>
+                  </th>
+                );
+              })}
             </tr>
           </thead>
           <tbody className="divide-y divide-border">
             {pageFiles.length === 0 ? (
               <tr>
-                <td colSpan={7} className="px-4 py-8 text-center text-muted-foreground">
+                <td
+                  colSpan={COLUMNS.length}
+                  className="px-4 py-10 text-center text-muted-foreground"
+                >
                   {t("report.noFilterMatch")}
                 </td>
               </tr>
             ) : (
-              pageFiles.map((f) => (
-                // `scroll-mt` clears the sticky `<thead>` above these rows.
-                <tr key={f.id} className="scroll-mt-8 transition-colors hover:bg-muted/40">
-                  <td
-                    className="max-w-[180px] truncate px-3 py-2 text-foreground"
-                    title={f.source_path}
-                  >
-                    {leaf(f.source_path)}
-                  </td>
-                  <td
-                    className="max-w-[180px] truncate px-3 py-2 text-muted-foreground"
-                    title={f.dest_path ?? "—"}
-                  >
-                    {f.dest_path ?? "—"}
-                  </td>
-                  <td className="whitespace-nowrap px-3 py-2 font-mono text-muted-foreground">
-                    {f.extracted_date ?? "—"}
-                  </td>
-                  <td className="whitespace-nowrap px-3 py-2 capitalize text-muted-foreground">
-                    {formatMetadataSource(f.metadata_source, t)}
-                  </td>
-                  <td className="px-3 py-2">
-                    <div className="flex items-center gap-2">
-                      <StatusBadge status={f.status} />
-                      {["duplicate", "already_in_destination"].includes(f.status) &&
-                        f.duplicate_type &&
-                        (() => {
-                          const badge = (
-                            <span className="rounded-full bg-info/10 px-2 py-0.5 text-3xs font-medium text-info">
-                              {f.duplicate_type === "exact"
-                                ? "exact"
-                                : `~${f.duplicate_similarity ?? 0}%`}
-                            </span>
-                          );
-                          // Which file this one duplicates is a fact, not a
-                          // truncation, so it goes in the app's tooltip rather
-                          // than a native `title` no keyboard user ever sees.
-                          return f.duplicate_of ? (
-                            <Tooltip label={t("report.duplicateOf", { path: f.duplicate_of })}>
-                              {badge}
-                            </Tooltip>
-                          ) : (
-                            badge
-                          );
-                        })()}
-                    </div>
-                    {f.error_message && (
-                      <p className="mt-1 max-w-[220px] whitespace-normal text-3xs text-warning">
-                        {f.error_message}
+              pageFiles.map((f) => {
+                const target = f.dest_path ?? (f.duplicate_of || null);
+                const where = target === null ? "" : relativeDestination(target, destinationRoot);
+                return (
+                  <tr key={f.id} className="h-[3.0625rem] transition-colors hover:bg-muted/40">
+                    <td className="px-3 py-1 pl-4">
+                      <p className="truncate font-medium text-foreground" title={f.source_path}>
+                        {leaf(f.source_path)}
                       </p>
-                    )}
-                  </td>
-                  <td className="max-w-[180px] px-3 py-2 text-muted-foreground">
-                    {f.unit_id ? (
-                      <div className="space-y-0.5">
-                        <p className="text-foreground">
-                          {f.unit_primary_path === f.source_path
-                            ? t("report.unit.primary")
-                            : f.companion_role
-                              ? t("report.unit.companion", {
-                                  role: companionRoleLabel(f.companion_role, t),
-                                })
-                              : t("report.unit.unknownRole")}
-                        </p>
-                        <p className="truncate" title={f.unit_primary_path ?? undefined}>
-                          {f.unit_primary_path
-                            ? t("report.unit.primaryFile", { file: leaf(f.unit_primary_path) })
-                            : t("report.unit.primaryUnknown")}
-                        </p>
-                        <p className="truncate font-mono text-3xs" title={f.unit_id}>
-                          {t("report.unit.id", { id: f.unit_id })}
-                        </p>
+                      <p className="truncate text-muted-foreground" title={about(f)}>
+                        {about(f)}
+                      </p>
+                    </td>
+                    <td className="px-3 py-1 text-muted-foreground">
+                      {target === null ? (
+                        t("review.destination.stays")
+                      ) : (
+                        <>
+                          <p className="truncate text-foreground">
+                            {f.dest_path === null ? t("report.sameFileAt") : leaf(target)}
+                          </p>
+                          <p className="truncate" title={target}>
+                            {f.dest_path === null ? where : where.slice(0, -leaf(target).length)}
+                          </p>
+                        </>
+                      )}
+                    </td>
+                    <td className="px-3 py-1">
+                      <p className="truncate tabular-nums text-foreground">
+                        {f.extracted_date ?? "—"}
+                      </p>
+                      <p className="truncate capitalize text-muted-foreground">
+                        {f.extracted_date && formatMetadataSource(f.metadata_source, t)}
+                      </p>
+                    </td>
+                    <td className="px-3 py-1">
+                      <div className="flex min-w-0 flex-wrap items-center gap-1">
+                        <FileStatusBadge status={f.status} />
+                        {f.duplicate_type && f.duplicate_type !== "exact" && (
+                          <span className="tabular-nums text-muted-foreground">
+                            {t("report.similarity", { percent: f.duplicate_similarity ?? 0 })}
+                          </span>
+                        )}
                       </div>
-                    ) : (
-                      "—"
-                    )}
-                  </td>
-                  <td
-                    className="max-w-[120px] truncate px-3 py-2 text-muted-foreground"
-                    title={f.tags.join(", ") || undefined}
-                  >
-                    {f.tags.join(", ") || "—"}
-                  </td>
-                </tr>
-              ))
+                      {f.error_message && (
+                        <p
+                          className={cn(
+                            "mt-1 break-words",
+                            reportTabForStatus(f.status) === "failed"
+                              ? "text-error"
+                              : "text-warning",
+                          )}
+                        >
+                          {f.error_message}
+                        </p>
+                      )}
+                    </td>
+                    <td className="hidden truncate px-3 py-1 tabular-nums text-muted-foreground md:table-cell">
+                      {f.file_size == null ? "—" : formatBytes(f.file_size, { locale })}
+                    </td>
+                  </tr>
+                );
+              })
             )}
           </tbody>
         </table>
       </div>
 
-      {/* Pagination */}
-      {totalPages > 1 && (
-        <div className="flex items-center justify-between border-t border-border px-4 py-3">
-          <p className="text-xs text-muted-foreground">
-            {tCount("report.pagination", sorted.length, {
-              count: sorted.length.toLocaleString(locale),
-              from: (safePage * FILE_PAGE_SIZE + 1).toLocaleString(locale),
-              to: Math.min((safePage + 1) * FILE_PAGE_SIZE, sorted.length).toLocaleString(locale),
-            })}
-          </p>
+      {sorted.length > Number(PAGE_SIZES[0]) && (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border px-4 py-2">
+          <label className="flex items-center gap-2 text-muted-foreground">
+            {t("report.perPage")}
+            <Select
+              size="sm"
+              value={size}
+              onValueChange={(next) => {
+                setSize(next as typeof size);
+                setPage(0);
+              }}
+            >
+              {PAGE_SIZES.map((value) => (
+                <SelectItem key={value} value={value}>
+                  {value}
+                </SelectItem>
+              ))}
+            </Select>
+          </label>
           <div className="flex items-center gap-2">
             <Button
               variant="ghost"
               size="sm"
               disabled={safePage === 0}
-              onClick={() => setPage((p) => p - 1)}
+              onClick={() => setPage(safePage - 1)}
             >
               {t("report.previous")}
             </Button>
-            <span className="tabular-nums text-xs text-muted-foreground">
-              {t("report.page", { page: safePage + 1, pages: totalPages })}
+            <span className="min-w-24 text-center tabular-nums text-muted-foreground">
+              {t("report.page", {
+                page: formatNumber(safePage + 1),
+                pages: formatNumber(totalPages),
+              })}
             </span>
             <Button
               variant="ghost"
               size="sm"
               disabled={safePage >= totalPages - 1}
-              onClick={() => setPage((p) => p + 1)}
+              onClick={() => setPage(safePage + 1)}
             >
               {t("report.next")}
             </Button>
           </div>
         </div>
       )}
-    </div>
+    </section>
   );
 }
 
 // ── Main Export ───────────────────────────────────────────────────────────────
 
-/**
- * The outcome banner's colours, keyed by tone rather than by outcome.
- *
- * This was a third table restating which outcome deserves which colour, after
- * `presentOutcome` and the history chip. Same words, three opinions — and the
- * banner is the one the user reads first.
- */
-const OUTCOME_BANNER: Record<StatusTone | "neutral", string> = {
-  success: "border-success/40 bg-tint-success",
-  warning: "border-warning/40 bg-tint-warning",
-  info: "border-info/40 bg-info/10",
-  error: "border-error/40 bg-tint-error",
-  neutral: "border-border bg-muted/30",
+const FACETS = ["year", "format", "camera", "dateSource"] as const;
+
+const TAB_LABELS: Record<Exclude<ReportFilterTab, "all">, string> = {
+  sorted: "report.summary.sorted",
+  duplicates: "report.summary.duplicates",
+  quarantined: "report.summary.quarantined",
+  kept: "report.summary.skipped",
+  failed: "report.summary.attention",
 };
 
-function outcomeBannerClass(outcome: OperationOutcome): string {
-  if (outcome === "unknown") return OUTCOME_BANNER.neutral;
-  return OUTCOME_BANNER[presentOutcome(outcome).tone];
+function choices(files: readonly FileOperationRecord[]): Record<keyof ReportFacets, string[]> {
+  const stats = reportStats(files);
+  return {
+    year: stats.years.flatMap(([year, members]) => (members.length > 0 ? [year] : [])).reverse(),
+    format: stats.formats.map(([format]) => format),
+    camera: stats.cameras.map(([camera]) => camera),
+    dateSource: [...new Set(files.map(dateSourceOf))].filter(Boolean).sort(),
+  };
 }
 
 export function ReportPanel({ report }: ReportPanelProps) {
   const { toast } = useToast();
   const { t, locale } = useI18n();
   const [exporting, setExporting] = useState<"csv" | "json" | null>(null);
-  const [statsOpen, setStatsOpen] = useState(true);
+  const [tab, setTab] = useState<ReportFilterTab>("all");
+  const [facets, setFacets] = useState<ReportFacets>(NO_FACETS);
+  const [search, setSearch] = useState("");
 
   const handleExport = async (format: "csv" | "json") => {
     if (exporting) return;
@@ -698,20 +592,75 @@ export function ReportPanel({ report }: ReportPanelProps) {
     }
   };
 
-  const { summary } = report;
-  const total = Math.max(summary.total + summary.skipped, 1);
-  // Fold the P0-engine outcomes into the existing cards so every file is
-  // accounted for and the cards agree with the filter tabs below (junk →
-  // Quarantined, already-in-destination → Duplicates).
-  const junkCount = summary.junk ?? 0;
-  const alreadyInDestCount = summary.already_in_destination ?? 0;
-  const quarantineCount =
-    summary.future_dates + summary.unknown_dates + summary.corrupted + junkCount;
-  const duplicateCount = summary.duplicates;
-  const skippedCount = summary.skipped + alreadyInDestCount;
-  const attentionCount =
-    summary.failed + (summary.incomplete_units ?? 0) + (summary.unmatched_companions ?? 0);
-  const remainingCount = summary.remaining;
+  const { summary, files } = report;
+  const parts = useMemo(() => reportParts(summary, files), [summary, files]);
+  const amount = (id: RunPart["id"]) => parts.find((part) => part.id === id)?.value ?? 0;
+  // A file that was already there is a duplicate, but nothing happened to it.
+  const untouched =
+    files.length > 0
+      ? files.filter((file) => file.status === "already_in_destination").length
+      : (summary.already_in_destination ?? 0);
+  const labelled = parts.map((part) => ({ ...part, label: t(`report.summary.${part.id}`) }));
+
+  const inTab = useMemo(() => {
+    const statuses = REPORT_FILTER_TABS.find((option) => option.id === tab)?.statuses ?? null;
+    return statuses === null ? files : files.filter((file) => statuses.includes(file.status));
+  }, [files, tab]);
+  const matching = useMemo(
+    () => inTab.filter((file) => matchesReport(file, facets, search)),
+    [inTab, facets, search],
+  );
+  const options = useMemo(() => choices(files), [files]);
+  const filtered = tab !== "all" || search !== "" || FACETS.some((facet) => facets[facet] !== "");
+  const reset = () => {
+    setTab("all");
+    setFacets(NO_FACETS);
+    setSearch("");
+  };
+  const toggleFacet = (facet: keyof ReportFacets, value: string) =>
+    setFacets((current) => ({ ...current, [facet]: current[facet] === value ? "" : value }));
+
+  const facetGroup = (facet: keyof ReportFacets, name: (value: string) => string): MenuGroup[] =>
+    options[facet].length > 1 || facets[facet] !== ""
+      ? [
+          {
+            label: t(`report.facet.${facet}`),
+            actions: ["", ...options[facet]].map((value) => ({
+              label: value === "" ? t(`report.facet.${facet}.all`) : name(value),
+              checked: facets[facet] === value,
+              onSelect: () => setFacets((current) => ({ ...current, [facet]: value })),
+            })),
+          },
+        ]
+      : [];
+  const results = REPORT_FILTER_TABS.filter(
+    ({ id, statuses }) =>
+      statuses === null || id === tab || files.some((file) => statuses.includes(file.status)),
+  );
+  const columnFilters: Partial<Record<SortCol, MenuGroup[]>> = {
+    source_path: [
+      ...facetGroup("format", (value) => value.toUpperCase()),
+      ...facetGroup("camera", (value) => value),
+    ],
+    extracted_date: [
+      ...facetGroup("year", (value) => value),
+      ...facetGroup("dateSource", (value) => formatMetadataSource(value, t)),
+    ],
+    status:
+      results.length > 2 || tab !== "all"
+        ? [
+            {
+              label: t("report.column.status"),
+              actions: results.map(({ id }) => ({
+                label: id === "all" ? t("report.facet.result.all") : t(TAB_LABELS[id]),
+                checked: tab === id,
+                onSelect: () => setTab(id),
+              })),
+            },
+          ]
+        : [],
+  };
+
   const sourceRoots =
     report.source_roots?.length > 0
       ? report.source_roots
@@ -724,165 +673,165 @@ export function ReportPanel({ report }: ReportPanelProps) {
           },
         ];
   const outcome = report.outcome ?? "unknown";
-  const suspiciousCount = report.files.filter((f) => f.suspicious === true).length;
+  const tone = outcomeTone(outcome);
+  const OutcomeIcon = tone.icon;
 
   return (
     <div className="space-y-4">
-      {/* ── Section A: Summary Cards ── */}
-      <div className="rounded-window border border-border bg-card p-4">
-        <div
-          className={cn("mb-4 rounded-window border px-4 py-3", outcomeBannerClass(outcome))}
-          role="status"
-          aria-live="polite"
-        >
-          <p className="text-sm font-semibold text-foreground">{t(`report.outcome.${outcome}`)}</p>
-          <p className="mt-0.5 text-xs text-muted-foreground">
-            {t(`report.outcome.${outcome}.detail`, {
-              changed: summary.sorted + quarantineCount + duplicateCount,
-              attention: attentionCount,
-              remaining: remainingCount,
-            })}
-          </p>
-          <p className="mt-1 text-xs text-muted-foreground">
-            {t("report.finishedAt", {
-              date: formatDate(report.finished_at ?? report.execution_date, { locale }),
-            })}
-          </p>
-        </div>
-
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
-          <SummaryCard
-            label={t("report.summary.sorted")}
-            value={summary.sorted}
-            subtext={pct(summary.sorted, total, locale)}
-            color="text-success"
-          />
-          <SummaryCard
-            label={t("report.summary.quarantined")}
-            value={quarantineCount}
-            subtext={pct(quarantineCount, total, locale)}
-            color="text-warning"
-          />
-          <SummaryCard
-            label={t("report.summary.duplicates")}
-            value={duplicateCount}
-            subtext={pct(duplicateCount, total, locale)}
-            color="text-info"
-          />
-          <SummaryCard
-            label={t("report.summary.skipped")}
-            value={skippedCount}
-            subtext={pct(skippedCount, total, locale)}
-            color="text-muted-foreground"
-          />
-          <SummaryCard
-            label={t("report.summary.attention")}
-            value={attentionCount}
-            subtext={pct(attentionCount, total, locale)}
-            color="text-error"
-          />
-          <SummaryCard
-            label={t("report.summary.remaining")}
-            value={remainingCount}
-            subtext={pct(remainingCount, total, locale)}
-            color="text-warning"
-          />
-        </div>
-
-        {/* Meta row */}
-        <div className="mt-4 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
-          <span>{t(`report.runMode.${report.run_mode ?? "unknown"}`)}</span>
-          <span>·</span>
-          <span>{t(`report.transferMode.${report.transfer_mode ?? "unknown"}`)}</span>
-          <span>·</span>
-          <span>
-            {t("report.duration", {
-              duration: formatDuration(report.duration_seconds, { style: "long", locale }),
-            })}
+      <section className="space-y-4 rounded-window border border-border bg-card p-4">
+        <div className="flex flex-wrap items-start gap-3">
+          <span
+            aria-hidden
+            className={cn("grid h-9 w-9 shrink-0 place-items-center rounded-full", tone.className)}
+          >
+            <OutcomeIcon className="h-5 w-5" />
           </span>
-          <span>·</span>
-          <span className="max-w-[220px] truncate" title={report.dest_path}>
-            {t("report.destination", { path: report.dest_path })}
-          </span>
-        </div>
-
-        <div className="mt-3 rounded-panel border border-border bg-muted/40 px-3 py-2">
-          <p className="text-xs font-medium text-foreground">
-            {t("report.sourcesUsed", { count: sourceRoots.length })}
-          </p>
-          <ul className="mt-1 space-y-1 text-xs text-muted-foreground">
-            {sourceRoots.map((root) => (
-              <li key={root.root_id} className="flex flex-wrap gap-x-2">
-                <span className="font-medium text-foreground">
-                  {root.display_name ?? t(`report.sourceRole.${root.role}`)}
-                </span>
-                <span className="break-all font-mono">{root.path}</span>
-              </li>
+          <div className="min-w-0 flex-1 basis-64" role="status" aria-live="polite">
+            <p className="text-sm font-semibold text-foreground">
+              {t(`report.outcome.${outcome}`)}
+            </p>
+            <p className="text-xs text-muted-foreground">
+              {t(`report.outcome.${outcome}.detail`, {
+                changed: (
+                  amount("sorted") +
+                  amount("quarantined") +
+                  amount("duplicates") -
+                  untouched
+                ).toLocaleString(locale),
+                attention: amount("attention").toLocaleString(locale),
+                remaining: amount("remaining").toLocaleString(locale),
+              })}
+            </p>
+            <p className="mt-0.5 text-xs text-muted-foreground">
+              {t("report.finishedAt", {
+                date: formatDate(report.finished_at ?? report.execution_date, { locale }),
+              })}
+              {" · "}
+              {t("report.duration", {
+                duration: formatDuration(report.duration_seconds, { style: "long", locale }),
+              })}
+            </p>
+          </div>
+          <div className="flex gap-2">
+            {(["csv", "json"] as const).map((format) => (
+              <Button
+                key={format}
+                variant="outline"
+                size="sm"
+                disabled={exporting !== null}
+                onClick={() => void handleExport(format)}
+              >
+                {exporting === format
+                  ? t("report.exporting")
+                  : t(format === "csv" ? "report.exportCsv" : "report.exportJson")}
+              </Button>
             ))}
-          </ul>
+          </div>
         </div>
+
+        <ProportionBar segments={labelled} className="h-3" />
+        <div className="flex flex-wrap gap-2">
+          <PartTile
+            part={{ label: t("report.filter.all"), value: files.length }}
+            active={tab === "all"}
+            onSelect={() => setTab("all")}
+          />
+          {labelled.map((part) => {
+            const { tab: target } = part;
+            if (part.value === 0 && !["sorted", "duplicates"].includes(part.id)) return null;
+            return (
+              <PartTile
+                key={part.id}
+                part={part}
+                active={tab === target}
+                onSelect={
+                  target === null || part.value === 0
+                    ? null
+                    : () => setTab(tab === target ? "all" : target)
+                }
+              />
+            );
+          })}
+        </div>
+
+        <details className="group">
+          <summary className="inline-flex cursor-pointer list-none items-center gap-1 rounded-control text-xs text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+            <FiChevronRight
+              className="h-3 w-3 transition-transform group-open:rotate-90"
+              aria-hidden
+            />
+            {t("report.details")}
+          </summary>
+          <dl className="mt-2 grid gap-x-4 gap-y-2 text-xs sm:grid-cols-[auto_1fr]">
+            <dt className="text-muted-foreground">{t("report.runKind")}</dt>
+            <dd className="flex flex-wrap gap-x-2 text-foreground">
+              <span>{t(`report.runMode.${report.run_mode ?? "unknown"}`)}</span>
+              <span>{t(`report.transferMode.${report.transfer_mode ?? "unknown"}`)}</span>
+            </dd>
+            <dt className="text-muted-foreground">
+              {t("report.sourcesUsed", { count: sourceRoots.length })}
+            </dt>
+            <dd>
+              <ul className="space-y-0.5">
+                {sourceRoots.map((root) => (
+                  <li key={root.root_id} className="flex flex-wrap gap-x-2">
+                    <span className="font-medium text-foreground">
+                      {root.display_name ?? t(`report.sourceRole.${root.role}`)}
+                    </span>
+                    <span className="break-all text-muted-foreground">{root.path}</span>
+                  </li>
+                ))}
+              </ul>
+            </dd>
+            <dt className="text-muted-foreground">{t("report.column.destination")}</dt>
+            <dd className="break-all text-foreground">{report.dest_path}</dd>
+          </dl>
+        </details>
 
         {(report.excluded_roots?.length ?? 0) > 0 && (
-          <div className="mt-3 rounded-panel border border-border bg-muted/40 px-3 py-2">
-            <p className="text-xs font-medium text-foreground">
+          <div className="text-xs">
+            <p className="font-medium text-foreground">
               {t("report.excludedRoots", { count: report.excluded_roots?.length ?? 0 })}
             </p>
-            <ul className="mt-1 space-y-0.5 text-xs text-muted-foreground">
+            <ul className="mt-0.5 space-y-0.5 text-muted-foreground">
               {report.excluded_roots?.map((path) => (
-                <li key={path} className="break-all font-mono">
+                <li key={path} className="break-all">
                   {path}
                 </li>
               ))}
             </ul>
           </div>
         )}
+      </section>
 
-        {/* Export buttons */}
-        <div className="mt-3 flex gap-2">
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={!!exporting}
-            onClick={() => void handleExport("csv")}
-          >
-            {exporting === "csv" ? (
-              <span className="flex items-center gap-2">
-                <FiLoader className="h-3.5 w-3.5 animate-spin" />
-                {t("report.exporting")}
-              </span>
-            ) : (
-              t("report.exportCsv")
-            )}
-          </Button>
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={!!exporting}
-            onClick={() => void handleExport("json")}
-          >
-            {exporting === "json" ? (
-              <span className="flex items-center gap-2">
-                <FiLoader className="h-3.5 w-3.5 animate-spin" />
-                {t("report.exporting")}
-              </span>
-            ) : (
-              t("report.exportJson")
-            )}
-          </Button>
-        </div>
-      </div>
-
-      {/* ── Section B: Statistics Dashboard (only when statistics block exists) ── */}
-      {report.statistics && (
-        <StatsDashboard
-          statistics={report.statistics}
-          open={statsOpen}
-          onToggle={() => setStatsOpen((v) => !v)}
-        />
+      {files.length > 0 && (
+        <StatsDashboard files={inTab} facets={facets} search={search} onFacet={toggleFacet} />
       )}
 
-      {/* ── Section C: File Table ── */}
-      <FileTableSection files={report.files} suspiciousCount={suspiciousCount} />
+      <FileTable
+        files={matching}
+        total={files.length}
+        allFiles={files}
+        destinationRoot={report.dest_path}
+        sourceRoots={sourceRoots}
+        filters={columnFilters}
+        toolbar={
+          <>
+            <SearchField
+              value={search}
+              onChange={setSearch}
+              label={t("report.searchLabel")}
+              placeholder={t("report.searchPlaceholder")}
+              className="min-w-48 max-w-sm flex-1"
+            />
+            {filtered && (
+              <Button size="sm" variant="ghost" onClick={reset}>
+                {t("filter.reset")}
+              </Button>
+            )}
+          </>
+        }
+      />
     </div>
   );
 }

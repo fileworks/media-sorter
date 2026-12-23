@@ -39,7 +39,10 @@ export const ToastProvider: FC<{ children: ReactNode }> = ({ children }) => {
           narrow window, a column in the corner once there is room for one. */}
       <div className="pointer-events-none fixed inset-x-4 bottom-actionzone z-[300] flex flex-col items-end gap-2 sm:left-auto sm:right-4">
         {toasts.map((t) => (
-          <div key={t.id} className="pointer-events-auto w-full max-w-sm shadow-card">
+          <div
+            key={t.id}
+            className="pointer-events-auto w-full max-w-sm rounded-panel bg-card shadow-card"
+          >
             <StateView variant={STATE_VARIANT[t.variant]} title={t.message} compact />
           </div>
         ))}

@@ -32,6 +32,7 @@ const run = (id: string, source: string) => ({
   incomplete_units: 0,
   unmatched_companions: 0,
   remaining_files: 0,
+  counts: { sorted: 0, duplicates: 0, quarantined: 0, skipped: 0, attention: 0 },
 });
 
 function field(): HTMLInputElement {
@@ -59,20 +60,20 @@ beforeEach(() => {
 afterEach(cleanup);
 
 it("finds a run that is not on the loaded page and restarts paging", async () => {
-  await screen.findAllByText("/cam → /sorted");
+  await screen.findAllByText("cam → sorted");
   fireEvent.click(screen.getByText(translate("en", "history.next")));
-  await waitFor(() => expect(listReports).toHaveBeenCalledWith(10, 10, ""));
+  await waitFor(() => expect(listReports).toHaveBeenCalledWith(10, 10, "", {}));
 
   const input = field();
   fireEvent.change(input, { target: { value: " phone " } });
 
-  expect(await screen.findByText("/phone → /sorted")).toBeTruthy();
-  expect(listReports).toHaveBeenLastCalledWith(10, 0, "phone");
+  expect(await screen.findByText("phone → sorted")).toBeTruthy();
+  expect(listReports).toHaveBeenLastCalledWith(10, 0, "phone", {});
   expect(field()).toBe(input);
 });
 
 it("keeps the search field when nothing matches and when the search is cleared again", async () => {
-  await screen.findAllByText("/cam → /sorted");
+  await screen.findAllByText("cam → sorted");
   const input = field();
 
   fireEvent.change(input, { target: { value: "nowhere" } });
@@ -80,6 +81,24 @@ it("keeps the search field when nothing matches and when the search is cleared a
   expect(screen.queryByText(translate("en", "history.empty"))).toBeNull();
 
   fireEvent.change(input, { target: { value: "" } });
-  await screen.findAllByText("/cam → /sorted");
+  await screen.findAllByText("cam → sorted");
   expect(field()).toBe(input);
+});
+
+it("filters by result and period from the first page and resets both", async () => {
+  await screen.findAllByText("cam → sorted");
+  fireEvent.click(screen.getByText(translate("en", "history.next")));
+  fireEvent.change(screen.getByLabelText(translate("en", "history.result")), {
+    target: { value: "attention" },
+  });
+  fireEvent.change(screen.getByLabelText(translate("en", "history.period")), {
+    target: { value: "30" },
+  });
+  await waitFor(() =>
+    expect(listReports).toHaveBeenLastCalledWith(10, 0, "", { result: "attention", days: 30 }),
+  );
+  fireEvent.click(screen.getByRole("button", { name: translate("en", "filter.reset") }));
+  expect(
+    (screen.getByLabelText(translate("en", "history.result")) as HTMLSelectElement).value,
+  ).toBe("all");
 });

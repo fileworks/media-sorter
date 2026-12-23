@@ -51,7 +51,6 @@ export function PreviewProgressCard({
   return (
     <div>
       <ScreenHeader
-        eyebrow={t("stage.position", { current: 3, total: 4 })}
         title={t("stage.review.computing")}
         subtitle={t("stage.review.computingHelp")}
       />

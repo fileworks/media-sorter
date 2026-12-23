@@ -93,6 +93,7 @@ export interface ReviewRow {
   status: RowStatus;
   /** For `already_there`: where the identical file is, when the plan says so. */
   coveredBy?: "reference" | "destination" | null;
+  coveredPath?: string | null;
   flags: RowFlag[];
   sizeBytes: number | null;
   date: string | null;
@@ -761,6 +762,7 @@ export function toReviewRows(
               ? "duplicate"
               : base,
       coveredBy: item.covered_by ?? null,
+      coveredPath: item.status === "already_in_destination" ? (item.duplicate_of ?? null) : null,
       flags: flagsOf(item, nameCounts),
       sizeBytes: item.file_size ?? null,
       date: item.extracted_date,

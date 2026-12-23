@@ -70,21 +70,23 @@ describe("the footer keeps its message readable", () => {
     expect(node.className).toContain("group-focus-within/footer:line-clamp-none");
   });
 
-  it("guarantees the message half the row and puts the reason before the actions", () => {
+  it("lets both texts shrink and puts the reason before the actions", () => {
     renderBar(LONGEST_GERMAN_REASON);
 
-    const message = screen.getByText(/Nichts wird gelöscht/).closest("p") as HTMLElement;
-    expect(message.className).toContain("basis-1/2");
+    const message = screen
+      .getAllByText(/Nichts wird gelöscht/)
+      .map((node) => node.closest("p") as HTMLElement)
+      .find((node) => node.id !== "action-bar-reason") as HTMLElement;
     expect(message.className).toContain("flex-1");
+    expect(message.className).toContain("min-w-0");
 
-    // Its own element between the message and the actions cluster: at the
-    // column breakpoint that is a line of its own above the buttons, rather
-    // than an item competing with them inside their row.
     const reason = document.getElementById("action-bar-reason") as HTMLElement;
     const actions = screen.getByRole("button", { name: /Änderungen ansehen/ })
       .parentElement as HTMLElement;
     expect(reason.parentElement).toBe(actions.parentElement);
     expect(reason.compareDocumentPosition(actions) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // The buttons never give up width to a long reason.
+    expect(actions.className).toContain("md:shrink-0");
   });
 
   it("still describes the disabled action to assistive technology", () => {

@@ -449,10 +449,9 @@ class SortingSupportMixin:
         return records
 
     @staticmethod
-    def _count_unprocessed(unprocessed: Sequence[Mapping[str, Any]], stats: dict[str, Any]) -> int:
-        """Add unprocessed records to the totals; return how many main files failed."""
-        missing: int = sum(record["status"] == "failed" for record in unprocessed)
-        stats["failed"] += missing
+    def _count_unprocessed(unprocessed: Sequence[Mapping[str, Any]], stats: dict[str, Any]) -> None:
+        """Add unprocessed records to the totals."""
+        stats["failed"] += sum(record["status"] == "failed" for record in unprocessed)
         stats["incomplete_units"] += len(
             {
                 (record["source_root"], record["unit_id"])
@@ -463,7 +462,6 @@ class SortingSupportMixin:
         stats["not_processed"] = len(unprocessed)
         # They were part of the reviewed run although the scan never saw them.
         stats["total"] += len(unprocessed)
-        return missing
 
     def _unprocessed_plan_records(
         self,
@@ -612,6 +610,19 @@ class SortingSupportMixin:
             provenance=provenance,
         )
 
+    def _correct_date(self, dest: Path, recovered: date, source: str) -> str | None:
+        """Replace an implausible embedded date; return why it could not be done.
+
+        Only an implausible one: a plausible date also holds the time of day,
+        which the recovered date does not know and would replace by midnight.
+        """
+        if source in ("exif", "video_metadata"):
+            return None
+        midnight = datetime(recovered.year, recovered.month, recovered.day)
+        if self._metadata.set_creation_date(dest, midnight):
+            return None
+        return "The wrong date inside this file could not be corrected."
+
     def _write_derived_tags(
         self,
         dest: Path,
@@ -629,7 +640,7 @@ class SortingSupportMixin:
             # The original XMP is still queued for verified transfer. Generated
             # predictions must not occupy its reviewed destination first.
             return "report"
-        if config.embed_tags_in_files:
+        if config.ai_tagging_enabled and config.embed_tags_in_files:
             authorization.require("embedded_metadata")
             try:
                 return self._metadata.write_keywords(dest, tags)

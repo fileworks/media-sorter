@@ -52,18 +52,57 @@ import asyncio
 import csv
 import io
 import json
+import sqlite3
 import unicodedata
 from typing import Any, Literal
 
 from app.core.database import DatabaseManager
 from app.core.exceptions import OperationNotFoundError
+from app.core.review_status_contract import RECORD_STATUS_GROUPS
 from app.core.serializers import serialize_file_operation
 from app.services.filesystem_service import categorize_media_type
+
+# What a run without records per file is counted by.
+_SUMMARY_COUNTS = {
+    "sorted": "files_sorted",
+    "duplicates": "duplicates_found + already_in_destination",
+    "quarantined": "future_dates + unknown_dates + corrupted_files + junk_files",
+    "skipped": "files_skipped",
+    "attention": "files_failed + incomplete_units + unmatched_companions",
+}
+
+
+_RECORD_COUNTS = ", ".join(
+    "SUM(status IN ({})) AS {}".format(", ".join(f"'{s}'" for s in statuses), group)
+    for group, statuses in RECORD_STATUS_GROUPS.items()
+)
+#: SQLite takes a limited number of parameters per statement.
+_IDS_PER_QUERY = 500
+
+
+def _timeline(runs: list[dict[str, Any]]) -> dict[str, Any]:
+    """The newest periods with a run: months, or days while everything is in one month."""
+
+    def periods(length: int, limit: int) -> list[dict[str, Any]]:
+        points: dict[str, dict[str, Any]] = {}
+        for run in runs:
+            start = str(run["execution_date"])[:length]
+            point = points.setdefault(start, {"start": start, "sorted": 0, "duplicates": 0})
+            point["sorted"] += run["sorted"]
+            point["duplicates"] += run["duplicates"]
+        return [points[start] for start in sorted(points)[-limit:]]
+
+    months = periods(7, 12)
+    if len(months) > 1:
+        return {"unit": "month", "points": months}
+    return {"unit": "day", "points": periods(10, 31)}
 
 
 class ReportService:
     def __init__(self, db_manager: DatabaseManager) -> None:
         self._db = db_manager
+        # A finished run never changes, so its records are counted once.
+        self._counts: dict[str, dict[str, int]] = {}
 
     # ------------------------------------------------------------------ #
     # Single operation report                                               #
@@ -228,12 +267,52 @@ class ReportService:
     # List operations (History panel)                                       #
     # ------------------------------------------------------------------ #
 
+    def _count_records(self, conn: sqlite3.Connection, run_ids: list[str]) -> None:
+        """Count the file records of runs not counted yet, exactly as the report does.
+
+        A run shows the same numbers in the history and once it is opened. One
+        without records keeps the totals stored with it.
+        """
+        missing = [run_id for run_id in run_ids if run_id not in self._counts]
+        for start in range(0, len(missing), _IDS_PER_QUERY):
+            ids = missing[start : start + _IDS_PER_QUERY]
+            rows = conn.execute(
+                f"""
+                SELECT operation_id, {_RECORD_COUNTS} FROM file_operations
+                WHERE operation_id IN ({", ".join("?" * len(ids))})
+                GROUP BY operation_id
+                """,
+                ids,
+            )
+            counted = {row["operation_id"]: dict(row) for row in rows}
+            for run_id in ids:
+                counts = counted.get(run_id, {})
+                counts.pop("operation_id", None)
+                self._counts[run_id] = counts
+
     def _list_operations_sync(
-        self, limit: int, offset: int, search: str | None = None
+        self,
+        limit: int,
+        offset: int,
+        search: str | None = None,
+        result: str | None = None,
+        days: int | None = None,
     ) -> dict[str, Any]:
         """Synchronous core for list_operations — must be called via asyncio.to_thread."""
         needle = _search_key(search or "")
-        where = "WHERE history_matches(source_path, dest_path, source_roots)" if needle else ""
+        conditions: list[str] = []
+        values: list[Any] = []
+        if needle:
+            conditions.append("history_matches(source_path, dest_path, source_roots)")
+        if result == "attention":
+            conditions.append("outcome NOT IN ('completed', 'cancelled')")
+        elif result is not None:
+            conditions.append("outcome = ?")
+            values.append({"success": "completed", "cancelled": "cancelled"}[result])
+        if days is not None:
+            conditions.append("datetime(execution_date) >= datetime('now', ?)")
+            values.append(f"-{days} days")
+        where = f"WHERE {' AND '.join(conditions)}" if conditions else ""
         with self._db._connect() as conn:
             if needle:
                 # LIKE folds only ASCII and would see the JSON-escaped root paths.
@@ -242,6 +321,20 @@ class ReportService:
                     3,
                     lambda source, dest, roots: _history_matches(needle, source, dest, roots),
                 )
+            # Newest first. One small row per run is enough for every sum.
+            stored = ", ".join(f"{sql} AS {group}" for group, sql in _SUMMARY_COUNTS.items())
+            runs = [
+                dict(row)
+                for row in conn.execute(
+                    f"SELECT id, execution_date, {stored} FROM operations {where}"
+                    " ORDER BY execution_date DESC, id",
+                    values,
+                )
+            ]
+            self._count_records(conn, [run["id"] for run in runs])
+            for run in runs:
+                run.update(self._counts.get(run["id"], {}))
+            page = {run["id"]: run for run in runs[offset : offset + limit]}
             rows = conn.execute(
                 f"""
                 SELECT id, execution_date, started_at, finished_at, outcome,
@@ -253,38 +346,47 @@ class ReportService:
                        incomplete_units, unmatched_companions,
                        remaining_files, duration_seconds
                 FROM operations
-                {where}
-                ORDER BY execution_date DESC
-                LIMIT ? OFFSET ?
+                WHERE id IN ({", ".join("?" * len(page))})
                 """,
-                (limit, offset),
+                list(page),
             ).fetchall()
-            total = conn.execute(f"SELECT COUNT(*) FROM operations {where}").fetchone()[0]
 
-        operations = []
+        found = {}
         for row in rows:
             operation = dict(row)
             operation["source_roots"] = _json_objects(operation.get("source_roots"))
-            operations.append(operation)
+            operation["counts"] = {group: page[row["id"]][group] for group in RECORD_STATUS_GROUPS}
+            found[row["id"]] = operation
+        operations = [found[run_id] for run_id in page if run_id in found]
+        totals = {group: sum(run[group] for run in runs) for group in RECORD_STATUS_GROUPS}
 
         return {
             "operations": operations,
-            "total": total,
+            "total": len(runs),
+            "totals": {"runs": len(runs), **totals, "timeline": _timeline(runs)},
             "limit": limit,
             "offset": offset,
         }
 
     async def list_operations(
-        self, limit: int = 20, offset: int = 0, search: str | None = None
+        self,
+        limit: int = 20,
+        offset: int = 0,
+        search: str | None = None,
+        result: str | None = None,
+        days: int | None = None,
     ) -> dict[str, Any]:
         """Return paginated list of past sorting operations, newest first."""
-        return await asyncio.to_thread(self._list_operations_sync, limit, offset, search)
+        return await asyncio.to_thread(
+            self._list_operations_sync, limit, offset, search, result, days
+        )
 
     def _clear_all_history_sync(self) -> dict[str, Any]:
         """Synchronous core for clear_all_history — must be called via asyncio.to_thread."""
         with self._db._connect() as conn:
             conn.execute("DELETE FROM file_operations")
             conn.execute("DELETE FROM operations")
+        self._counts.clear()
         return {"cleared": True}
 
     async def clear_all_history(self) -> dict[str, Any]:

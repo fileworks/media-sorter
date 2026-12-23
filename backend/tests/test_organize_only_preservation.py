@@ -10,7 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -71,15 +71,87 @@ def _config(tmp_path: Path, **overrides: Any) -> Config:
     return Config(**values)
 
 
-def _jpeg(path: Path, colour: tuple[int, int, int] = (12, 34, 56)) -> bytes:
+def _jpeg(
+    path: Path,
+    colour: tuple[int, int, int] = (12, 34, 56),
+    taken: bytes = b"2021:06:05 10:11:12",
+) -> bytes:
     image = pytest.importorskip("PIL.Image")
     piexif = pytest.importorskip("piexif")
     path.parent.mkdir(parents=True, exist_ok=True)
-    exif = piexif.dump(
-        {"Exif": {piexif.ExifIFD.DateTimeOriginal: b"2021:06:05 10:11:12"}, "0th": {}, "1st": {}}
-    )
+    exif = piexif.dump({"Exif": {piexif.ExifIFD.DateTimeOriginal: taken}, "0th": {}, "1st": {}})
     image.new("RGB", (24, 24), color=colour).save(path, format="JPEG", exif=exif)
     return path.read_bytes()
+
+
+def _allow_metadata_edits() -> PreservationProfile:
+    return PreservationProfile(
+        profile_id="test",
+        name="test",
+        mode="explicit_mutation",
+        allow_embedded_metadata_edits=True,
+        acknowledged_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
+    )
+
+
+def test_fixing_dates_leaves_a_plausible_date_and_its_time_alone(tmp_path: Path) -> None:
+    config = _config(tmp_path, override_metadata=True, preservation_profile=_allow_metadata_edits())
+    source = tmp_path / "source" / "holiday.jpg"
+    original = _jpeg(source)
+
+    record = _process(_service(config), config, tmp_path, source, _execution(tmp_path, config))
+
+    assert record["status"] == "success"
+    assert Path(record["dest_path"]).read_bytes() == original
+
+
+def test_fixing_dates_replaces_only_an_implausible_date(tmp_path: Path) -> None:
+    piexif = pytest.importorskip("piexif")
+    config = _config(tmp_path, override_metadata=True, preservation_profile=_allow_metadata_edits())
+    source = tmp_path / "source" / "IMG_20210605_101112.jpg"
+    original = _jpeg(source, taken=b"1980:01:01 00:00:00")
+
+    record = _process(_service(config), config, tmp_path, source, _execution(tmp_path, config))
+
+    assert record["status"] == "success"
+    written = piexif.load(record["dest_path"])["Exif"][piexif.ExifIFD.DateTimeOriginal]
+    assert written.startswith(b"2021:06:05")
+    assert source.read_bytes() == original, "a copy run never changes the original"
+
+
+def test_a_date_that_could_not_be_fixed_is_reported(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = _config(tmp_path, override_metadata=True, preservation_profile=_allow_metadata_edits())
+    source = tmp_path / "source" / "IMG_20210605_101112.jpg"
+    _jpeg(source, taken=b"1980:01:01 00:00:00")
+    monkeypatch.setattr(MetadataService, "set_creation_date", lambda *_args: False)
+
+    record = _process(_service(config), config, tmp_path, source, _execution(tmp_path, config))
+
+    assert record["status"] == "success"
+    assert "could not be corrected" in record["error_message"]
+
+
+def test_tags_are_not_embedded_once_ai_tagging_is_off(tmp_path: Path) -> None:
+    config = _config(
+        tmp_path,
+        override_metadata=True,
+        embed_tags_in_files=True,
+        preservation_profile=_allow_metadata_edits(),
+    )
+    placed = tmp_path / "placed.jpg"
+    original = _jpeg(placed)
+
+    _service(config)._write_derived_tags(
+        placed,
+        ["holiday"],
+        config=config,
+        preservation=config.preservation_profile,
+        authorization=authorize_config_mutations(config),
+    )
+
+    assert placed.read_bytes() == original
 
 
 def _execution(tmp_path: Path, config: Config) -> OperationExecution:
@@ -287,6 +359,9 @@ def test_embedding_tags_without_a_reviewed_profile_is_refused(tmp_path: Path) ->
     source = tmp_path / "source" / "tagged.jpg"
     original = _jpeg(source)
     service = _service(config)
+    # Authorized while the switch was still off: the writer has to refuse too.
+    authorization = authorize_config_mutations(config)
+    config.ai_tagging_enabled = True
     config.embed_tags_in_files = True
 
     with pytest.raises(MutationPolicyError) as error:
@@ -295,7 +370,7 @@ def test_embedding_tags_without_a_reviewed_profile_is_refused(tmp_path: Path) ->
             ["beach"],
             config=config,
             preservation=config.preservation_profile,
-            authorization=authorize_config_mutations(config),
+            authorization=authorization,
         )
 
     assert error.value.details["capability"] == "embedded_metadata"

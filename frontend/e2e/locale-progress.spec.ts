@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { stubBackend } from "./support";
+import { stubBackend, chooseLanguage } from "./support";
 
 test("interface language preserves a running scan identity and progress", async ({ page }) => {
   await stubBackend(page);
@@ -36,20 +36,18 @@ test("interface language preserves a running scan identity and progress", async 
     });
   });
   await page.goto("/");
-  const language = page.getByRole("combobox", { name: /language|sprache/i });
-  await expect(language).toBeVisible();
   for (const locale of ["de", "en"]) {
-    await language.selectOption(locale);
+    await chooseLanguage(page, locale);
     await expect(page.locator("html")).toHaveAttribute("lang", locale);
-    await page.getByRole("button", { name: /operations|vorgänge/i, exact: true }).click();
-    const dialog = page.getByRole("dialog");
-    await expect(dialog.getByRole("progressbar")).toHaveAttribute(
+    await page.getByRole("button", { name: /^(history|verlauf)$/i }).click();
+    const history = page.locator("main");
+    await expect(history.getByRole("progressbar")).toHaveAttribute(
       "aria-valuenow",
       String(percentage),
     );
     percentage = 62;
-    await expect(dialog.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "62");
-    await page.keyboard.press("Escape");
+    await expect(history.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "62");
+    await page.getByRole("button", { name: /^(back|zurück)$/i }).click();
   }
   expect(polls.length).toBeGreaterThan(1);
   expect(writes.filter((url) => /\/api\/(config$|analysis\/)/.test(url))).toEqual([]);

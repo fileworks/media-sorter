@@ -1,4 +1,5 @@
 import type { ComponentPropsWithRef } from "react";
+import { FiStar } from "react-icons/fi";
 import { cn } from "@/lib/utils";
 
 type Variant = "default" | "destructive" | "ghost" | "outline" | "suggest";
@@ -62,7 +63,7 @@ export function Button({
       disabled={disabled}
       data-size={size}
       className={cn(
-        "ui-button inline-flex shrink-0 items-center justify-center rounded-control border font-semibold tracking-[0.02em] [&>svg]:shrink-0",
+        "ui-button inline-flex shrink-0 items-center justify-center rounded-control border font-medium [&>svg]:shrink-0",
         "transition-[background-color,border-color,color,transform] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-offset-background",
         // The press is a nudge downward, not a shrink: at these sizes a scale
         // reflows the label and the icon beside it reads as a stutter.
@@ -75,6 +76,8 @@ export function Button({
       )}
       {...props}
     >
+      {/* The mark of a suggestion, the same one `Suggested` carries. */}
+      {variant === "suggest" && <FiStar className="h-3.5 w-3.5" aria-hidden />}
       {children}
     </button>
   );
