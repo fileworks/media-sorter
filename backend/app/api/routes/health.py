@@ -150,6 +150,21 @@ async def acknowledge_recovery(operation_id: str, container: ContainerDep) -> Re
     return await asyncio.to_thread(container.recovery.acknowledge, operation_id)
 
 
+@router.post("/recovery/retry", response_model=RecoveryStatus)
+async def retry_recovery(container: ContainerDep) -> RecoveryStatus:
+    """Repeat the startup check after it failed. Does nothing otherwise."""
+    return await asyncio.to_thread(container.recovery.retry)
+
+
+@router.post("/recovery/continue-unchecked", response_model=RecoveryStatus)
+async def continue_without_recovery(container: ContainerDep) -> RecoveryStatus:
+    """Allow media changes although the startup check failed.
+
+    No file changes. The next start checks again.
+    """
+    return await asyncio.to_thread(container.recovery.continue_unchecked)
+
+
 class SupportBundleRequest(BaseModel):
     """An export is always an explicit, previewed choice."""
 

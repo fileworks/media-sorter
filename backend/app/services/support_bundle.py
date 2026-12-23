@@ -247,7 +247,11 @@ def _timelines(
     operation_id: str | None,
     tokenizer: PathTokenizer,
 ) -> Iterable[tuple[str, dict[str, Any]]]:
-    for path in list_journals(state_root):
+    try:
+        journals = list_journals(state_root)
+    except OSError:
+        return  # The bundle matters most when something like this is broken.
+    for path in journals:
         try:
             journal = read_journal(path)
         except (OSError, ValueError):

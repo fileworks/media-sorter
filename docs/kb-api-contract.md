@@ -76,11 +76,18 @@ as runs are opened), `acknowledged_operations` and `auto_resolved_operations`. W
 `blocks_mutations` is true, routes that change media return 409 with
 `details.reason: "recovery_in_progress"` and the same counters; dry runs are allowed.
 
+With `state: "failed"` and `blocks_mutations: true` the check itself failed and the reason is
+`recovery_check_failed`, without counters. `POST /recovery/retry` repeats it, and
+`POST /recovery/continue-unchecked` lifts the block for this process without changing a file;
+`state` then stays `failed`. Both take no body, return the `recovery` object and do nothing in
+any other state.
+
 `POST /recovery/operations/{operation_id}/acknowledge` takes no body and returns the
 decision with `status: "acknowledged"`. It is idempotent, changes no file, does not claim a
 resolution, and moves the run to `recovery.acknowledged_operations`. Unknown or resolved ids
 return 404. A decision's `reason` is `needs_decision`, `recovery_failed` or
-`authorization_missing`; the latter two carry no artifacts. See
+`authorization_missing`. The last carries no artifacts, and `recovery_failed` only when the
+files were examined but the journal could not be written. See
 [state and recovery](state-and-recovery.md#decisions-that-stay-open).
 
 ## Reviewed content tags

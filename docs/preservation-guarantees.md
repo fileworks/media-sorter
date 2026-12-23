@@ -205,13 +205,15 @@ On the next start, MediaSorter reads what it had authorized (the manifest) and h
 it got (the journal), then hashes what is actually on disk. It finishes records it can
 prove, and it refuses to clean up anything it cannot. In particular it will not delete
 an original unless the destination hashes correctly
-*and* the commit was recorded before the crash.
+*and* the commit was completely recorded before the crash, and never inside a folder that is
+now a reference.
 
 If the original is verified intact and nothing was published, there is nothing to decide and
 the interrupted run resolves itself. Anything ambiguous is left exactly as it is and
 reported for you to decide about, via `GET /api/diagnostics` →
 `operations_needing_review`, after every restart until you acknowledge it or the files
-settle it. The check runs in the background; changes to files wait for it. Full behavior:
+settle it. The check runs in the background; changes to files wait for it, and if it cannot
+run at all they wait until you repeat it or choose to continue without it. Full behavior:
 [`state-and-recovery.md`](state-and-recovery.md#interrupted-media-operations).
 
 ## Where the evidence lives
@@ -237,6 +239,7 @@ These are executable, not aspirational:
 | Corruption and interruption never reach the destination | `backend/tests/test_integrity_baseline.py` |
 | A verified copy survives interruption at every boundary | `backend/tests/test_fault_injection.py` |
 | Restart classification and safe cleanup | `backend/tests/test_reconciliation.py` |
+| Recovery removes nothing without durable evidence or inside a reference | `backend/tests/test_recovery_evidence.py` |
 | Copy/move on either volume layout, full disk, locked files, mixed batches, migration, rollback | `backend/tests/test_transfer_end_to_end.py` |
 | No credential, path, or media byte reaches an event | `backend/tests/test_events.py` |
 | No optimizer runs before its contract is validated | `backend/tests/test_optimization_contracts.py` |

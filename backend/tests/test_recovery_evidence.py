@@ -18,7 +18,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 from test_recovery_coordinator import Interrupted, _ambiguous
-from test_recovery_scoping import _COMMITTED, _action
+from test_recovery_scoping import _COMMITTED, _action, _interrupt, _manifest
 
 from app.core import action_journal
 from app.core.action_journal import (
@@ -26,14 +26,16 @@ from app.core.action_journal import (
     JournalDurabilityError,
     journal_is_closed,
     journal_path,
+    list_journals,
     read_journal,
     read_manifest_actions,
     store_manifest_action,
 )
 from app.core.bootstrap import AppFactory
 from app.core.config import Config
+from app.core.exceptions import ConflictError
 from app.core.library_profiles import LibraryProfile, LibraryRoot
-from app.services import reconciliation, verified_transfer
+from app.services import reconciliation, recovery_coordinator, verified_transfer
 from app.services.reconciliation import apply_safe_recovery, reconcile_pending_operations
 from app.services.recovery_coordinator import RecoveryCoordinator
 from app.services.verified_transfer import stage_token
@@ -333,3 +335,121 @@ def test_an_unwritable_state_folder_keeps_the_question_in_memory(
     assert [item.reason for item in recovery.unresolved()] == ["recovery_failed"]
     assert recovery.acknowledge(case.name).status == "acknowledged"
     assert recovery.unresolved() == []
+
+
+# ------------------------------------------------------------------ #
+# The scan itself fails                                                #
+# ------------------------------------------------------------------ #
+
+
+def _break_scan(patch: pytest.MonkeyPatch) -> None:
+    def denied(_root: Path) -> tuple[Path, ...]:
+        raise PermissionError("journals cannot be listed")
+
+    patch.setattr(recovery_coordinator, "list_journals", denied)
+
+
+def test_a_journal_folder_that_cannot_be_listed_is_an_error(tmp_path: Path) -> None:
+    assert list_journals(tmp_path) == ()
+    (tmp_path / "journals").write_text("not a folder", encoding="utf-8")
+
+    with pytest.raises(OSError):
+        list_journals(tmp_path)
+
+
+def test_a_failed_scan_blocks_until_a_retry_succeeds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = _ambiguous(tmp_path)
+    with monkeypatch.context() as broken:
+        _break_scan(broken)
+        recovery = _start(case.root)
+        assert recovery.status().state == "failed"
+        assert recovery.retry().blocks_mutations is True
+        with pytest.raises(ConflictError) as refused:
+            recovery.require_finished()
+        assert refused.value.details["reason"] == "recovery_check_failed"
+
+    recovery.retry()
+    assert recovery.wait(10)
+
+    assert recovery.status().state == "completed"
+    assert [item.operation_id for item in recovery.unresolved()] == [case.name]
+    recovery.require_finished()
+
+
+def test_a_permanently_failing_scan_can_be_passed_without_changing_a_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = _ambiguous(tmp_path)
+    _break_scan(monkeypatch)
+    recovery = _start(case.root)
+
+    status = recovery.continue_unchecked()
+
+    assert (status.state, status.blocks_mutations) == ("failed", False)
+    recovery.require_finished()
+    assert case.source.read_bytes() == BYTES
+    assert _start(case.root).status().blocks_mutations is True, "the next start asks again"
+
+
+def test_a_retry_never_examines_the_journal_of_a_running_operation(tmp_path: Path) -> None:
+    """Only a failed check is repeated; by then nothing new can have started."""
+    root = tmp_path / "state"
+    recovery = _start(root)
+    source = tmp_path / "a.bin"
+    source.write_bytes(BYTES)
+    _interrupt(
+        root, _manifest(_action("action-1", source, tmp_path / "b.bin")), {"action-1": ("staging",)}
+    )
+
+    recovery.retry()
+
+    assert recovery.wait(10)
+    assert read_journal(journal_path(root, "manifest-1")).state == "active"
+
+
+def test_a_recovery_that_breaks_off_does_not_unblock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = _ambiguous(tmp_path)
+
+    def broken(*_args: object) -> None:
+        raise RuntimeError("cannot even report the failure")
+
+    monkeypatch.setattr(RecoveryCoordinator, "_settle", broken)
+    monkeypatch.setattr(RecoveryCoordinator, "_keep_failure", broken)
+
+    status = _start(case.root).status()
+
+    assert (status.state, status.blocks_mutations) == ("failed", True)
+
+
+def test_a_failed_check_is_visible_and_can_be_left_over_http(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = _ambiguous(tmp_path)
+    monkeypatch.setenv("MEDIASORT_CONFIG_DIR", str(case.root))
+    monkeypatch.setenv("MEDIASORT_DATA_DIR", str(case.root))
+    for name in ("library", "target"):
+        (tmp_path / name).mkdir()
+    config = Config(
+        source_directory=str(tmp_path / "library"), target_directory=str(tmp_path / "target")
+    )
+    _break_scan(monkeypatch)
+
+    with TestClient(AppFactory.create(config)) as client:
+        shown = client.get("/api/diagnostics").json()["recovery"]
+        assert (shown["state"], shown["blocks_mutations"]) == ("failed", True)
+        refused = client.post("/api/quarantine/cleanup", json={"record_ids": ["any"]})
+        assert refused.status_code == 409
+        assert refused.json()["details"]["reason"] == "recovery_check_failed"
+
+        retried = client.post("/api/recovery/retry")
+        assert retried.status_code == 200, retried.text
+        assert retried.json()["blocks_mutations"] is True
+
+        passed = client.post("/api/recovery/continue-unchecked")
+        assert passed.status_code == 200, passed.text
+        assert passed.json()["blocks_mutations"] is False
+        assert client.get("/api/diagnostics").json()["recovery"]["state"] == "failed"

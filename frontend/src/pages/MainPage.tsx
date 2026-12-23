@@ -20,7 +20,7 @@ import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { FolderBrowserDialog } from "@/components/FolderBrowserDialog";
 import { ExecutePreflight, OperationCenter } from "@/components/OperationCenter";
 import { PlanRecoveryNotice } from "@/components/PlanRecoveryNotice";
-import { RecoveryBanner } from "@/components/RecoveryBanner";
+import { RecoveryNotices } from "@/components/RecoveryBanner";
 import { StageShell, type StageNav } from "@/components/StageShell";
 import { StateView } from "@/components/StateView";
 import { UpdateBanner } from "@/components/UpdateBanner";
@@ -170,15 +170,9 @@ export default function MainPage({ onReady }: { onReady?: () => void }) {
     enabled: health?.status === "ok",
     staleTime: 30_000,
   });
-  const {
-    diagnostics,
-    diagnosticsError,
-    recoveryOperations,
-    workBlocked,
-    recoveryReason,
-    acknowledgeRecovery,
-    acknowledging,
-  } = useStartupRecovery(health?.status === "ok");
+  const startupRecovery = useStartupRecovery(health?.status === "ok");
+  const { diagnostics, diagnosticsError, recoveryOperations, workBlocked, recoveryReason } =
+    startupRecovery;
 
   /**
    * A new plan invalidates the acknowledgement it was going to be run under,
@@ -679,15 +673,7 @@ export default function MainPage({ onReady }: { onReady?: () => void }) {
 
   const banners = (
     <>
-      {recoveryOperations.map((operation) => (
-        <RecoveryBanner
-          key={operation.operation_id}
-          operation={operation}
-          acknowledging={acknowledging}
-          onAcknowledge={() => acknowledgeRecovery(operation.operation_id)}
-          onOpenReport={() => setHistoryOpen(true)}
-        />
-      ))}
+      <RecoveryNotices recovery={startupRecovery} onOpenReport={() => setHistoryOpen(true)} />
       {preview.recoveryFailure && (
         <PlanRecoveryNotice failure={preview.recoveryFailure} onRetry={preview.retryRecovery} />
       )}

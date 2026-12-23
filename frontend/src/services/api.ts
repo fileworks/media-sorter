@@ -6,7 +6,7 @@
 
 import axios, { AxiosInstance, AxiosError } from "axios";
 import { invoke } from "@tauri-apps/api/core";
-import type { RecoveryOperation } from "@/lib/startupRecovery";
+import type { RecoveryCheck, RecoveryOperation } from "@/lib/startupRecovery";
 import type { PreviewItemStatus } from "@/lib/reviewStatuses";
 
 // ── Types ──────────────────────────────────────────────────────────────────────
@@ -1047,10 +1047,7 @@ export interface DiagnosticsResponse {
   operations_needing_review: string[];
   recovery_operations: RecoveryOperation[];
   /** Absent on an older backend. */
-  recovery?: {
-    state: "idle" | "running" | "completed" | "interrupted" | "failed";
-    blocks_mutations: boolean;
-  };
+  recovery?: RecoveryCheck;
   rollout_gates: Record<string, boolean>;
   rollout_summary: string;
   thumbnail_cache: Record<string, unknown>;
@@ -1716,6 +1713,18 @@ export class MediaSorterApiClient {
   async acknowledgeRecovery(operationId: string): Promise<void> {
     await this.ensureReady();
     await this.http.post(`/api/recovery/operations/${encodeURIComponent(operationId)}/acknowledge`);
+  }
+
+  /** Repeats a startup check that failed. It does nothing in any other state. */
+  async retryRecovery(): Promise<void> {
+    await this.ensureReady();
+    await this.http.post("/api/recovery/retry");
+  }
+
+  /** Allows new work although the startup check failed. Changes no media. */
+  async continueWithoutRecovery(): Promise<void> {
+    await this.ensureReady();
+    await this.http.post("/api/recovery/continue-unchecked");
   }
 
   async savePlanReviewState(planId: string, state: PlanReviewState): Promise<PlanReviewState> {

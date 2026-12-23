@@ -118,6 +118,20 @@ export function buildRecoveryPlan(operation: RecoveryOperation): RecoveryPlan {
   };
 }
 
+export interface RecoveryCheck {
+  state: "idle" | "running" | "completed" | "interrupted" | "failed";
+  blocks_mutations: boolean;
+}
+
+/**
+ * Whether the backend could not even look for interrupted runs. It names no
+ * operation then, so an empty list must not be read as "nothing happened". Once
+ * the person chose to go on without the check, it no longer blocks.
+ */
+export function checkFailed(check: RecoveryCheck | undefined): boolean {
+  return check?.state === "failed" && check.blocks_mutations;
+}
+
 export interface StartBlock {
   blocked: boolean;
   /** Items waiting for a person; words `headlineKey`. */

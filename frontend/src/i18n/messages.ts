@@ -1,5 +1,11 @@
 export const en = {
   "recovery.running": "Files from an interrupted run are being checked. This can take a moment.",
+  "recovery.check.failed": "MediaSorter could not check for interrupted runs",
+  "recovery.check.guidance":
+    "No files were changed. An earlier run may have stopped partway, so new work waits. Try the check again. If it keeps failing, look at your source folders and the destination, then continue without it. The next start checks again.",
+  "recovery.check.retry": "Check again",
+  "recovery.check.continue": "Continue without the check",
+  "recovery.check.actionFailed": "That did not work. Please try again.",
   "recovery.acknowledgeFailed": "The confirmation could not be saved.",
   "recovery.acknowledge": "I have checked this",
   "recovery.guidance.unchecked":
@@ -1713,6 +1719,12 @@ export type MessageKey = keyof typeof en;
 export const de: Record<MessageKey, string> = {
   "recovery.running":
     "Dateien aus einem unterbrochenen Durchlauf werden geprüft. Das kann einen Moment dauern.",
+  "recovery.check.failed": "MediaSorter konnte nicht nach unterbrochenen Durchläufen suchen",
+  "recovery.check.guidance":
+    "Es wurden keine Dateien verändert. Ein früherer Durchlauf könnte mittendrin abgebrochen sein, deshalb wartet neue Arbeit. Prüfe erneut. Schlägt das immer wieder fehl, sieh in deinen Quellordnern und im Ziel nach und fahre dann ohne Prüfung fort. Beim nächsten Start wird wieder geprüft.",
+  "recovery.check.retry": "Erneut prüfen",
+  "recovery.check.continue": "Ohne Prüfung fortfahren",
+  "recovery.check.actionFailed": "Das hat nicht geklappt. Bitte versuche es noch einmal.",
   "recovery.acknowledgeFailed": "Die Bestätigung konnte nicht gespeichert werden.",
   "recovery.acknowledge": "Ich habe das geprüft",
   "recovery.guidance.unchecked":

@@ -99,7 +99,8 @@ class AutoResolvedOperation(BaseModel):
 
 class RecoveryStatus(BaseModel):
     state: RecoveryState = "idle"
-    #: While true, every start that would change media answers 409.
+    #: While true, every start that would change media answers 409. ``failed``
+    #: keeps it true until a retry succeeds or a person continues unchecked.
     blocks_mutations: bool = False
     started_at: datetime | None = None
     finished_at: datetime | None = None
@@ -137,18 +138,30 @@ class RecoveryCoordinator:
         large the interrupted run was. It returns with mutations already blocked
         when there is something to check: no request can slip in between.
         """
-        if self._thread is not None and self._thread.is_alive():
-            return
         with self._lock:
+            if self._thread is not None and self._thread.is_alive():
+                return
+            if self._status.state == "running":
+                return
             self._stop.clear()
             self._decisions = {}
-            try:
-                self._pending = self._find_pending()
-            except Exception:
-                # Startup must never fail because of this step.
-                logger.warning("Could not scan for interrupted operations", exc_info=True)
-                self._status = RecoveryStatus(state="failed", finished_at=utc_now())
-                return
+            self._status = RecoveryStatus(
+                state="running", blocks_mutations=True, started_at=utc_now()
+            )
+        # Listed without the lock: a slow volume must not stall status requests.
+        try:
+            pending = self._find_pending()
+        except Exception:
+            # Startup must never fail because of this step, but what it would
+            # have found is unknown, so nothing may change media either.
+            logger.warning("Could not scan for interrupted operations", exc_info=True)
+            with self._lock:
+                self._status = RecoveryStatus(
+                    state="failed", blocks_mutations=True, finished_at=utc_now()
+                )
+            return
+        with self._lock:
+            self._pending = pending
             if not self._pending:
                 self._status = RecoveryStatus(state="completed", finished_at=utc_now())
                 return
@@ -164,7 +177,31 @@ class RecoveryCoordinator:
             self._thread = threading.Thread(
                 target=self._run, name="mediasorter-recovery", daemon=True
             )
-        self._thread.start()
+            self._thread.start()
+
+    def retry(self) -> RecoveryStatus:
+        """Repeat a check that failed; anything else is left as it is.
+
+        Media changes stay blocked from the failure until here, so no journal
+        found now can belong to an operation that is still running.
+        """
+        with self._lock:
+            failed = self._status.state == "failed" and self._status.blocks_mutations
+        if failed:
+            self.start()
+        return self.status()
+
+    def continue_unchecked(self) -> RecoveryStatus:
+        """Let a person go on although the check failed. No file changes.
+
+        Only for this process: every journal stays as it is, so the next start
+        checks, and if necessary asks, again.
+        """
+        with self._lock:
+            if self._status.state == "failed" and self._status.blocks_mutations:
+                logger.warning("Continuing without the check for interrupted operations")
+                self._status.blocks_mutations = False
+        return self.status()
 
     def stop(self, timeout: float = 3.0) -> None:
         """Ask a running recovery to stop; its open journals continue next start."""
@@ -203,6 +240,12 @@ class RecoveryCoordinator:
             status = self._status
             if not status.blocks_mutations:
                 return
+            if status.state == "failed":
+                raise ConflictError(
+                    "MediaSorter could not check whether an earlier run was interrupted. "
+                    "Repeat the check, or continue without it, before changing files.",
+                    details={"reason": "recovery_check_failed"},
+                )
             raise ConflictError(
                 "MediaSorter is still checking an interrupted run. "
                 "Changes to files can start when that has finished.",
@@ -254,7 +297,8 @@ class RecoveryCoordinator:
                 pending.append(path)
                 continue
             if decision is not None and decision.status != "resolved":
-                self._decisions[decision.manifest_id] = decision
+                with self._lock:
+                    self._decisions[decision.manifest_id] = decision
             if not closed or (decision is not None and decision.status == "unresolved"):
                 pending.append(path)
         return tuple(pending)
@@ -287,8 +331,9 @@ class RecoveryCoordinator:
                 self._status.state = state
                 self._status.finished_at = utc_now()
                 # An interrupted recovery only happens while the process stops;
-                # nothing may start in what is left of it.
-                self._status.blocks_mutations = state == "interrupted"
+                # nothing may start in what is left of it. A failed one has left
+                # operations unexamined, which a person has to know first.
+                self._status.blocks_mutations = state != "completed"
 
     def _settle(self, path: Path) -> None:
         journal = read_journal(path)

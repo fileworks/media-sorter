@@ -384,11 +384,18 @@ def journal_is_closed(path: Path) -> bool:
 
 
 def list_journals(root: Path) -> tuple[Path, ...]:
-    """Return every journal file below ``root`` in stable order."""
+    """Return every journal file below ``root`` in stable order.
+
+    Raises ``OSError`` when the folder exists but cannot be listed. ``glob``
+    would report that as "no journals", which reads as "nothing interrupted".
+    """
     directory = root / JOURNAL_DIRECTORY_NAME
-    if not directory.is_dir():
+    try:
+        with os.scandir(directory) as found:
+            names = [entry.name for entry in found if entry.name.endswith(JOURNAL_SUFFIX)]
+    except FileNotFoundError:
         return ()
-    return tuple(sorted(directory.glob(f"*{JOURNAL_SUFFIX}")))
+    return tuple(directory / name for name in sorted(names))
 
 
 def unresolved_journals(root: Path) -> tuple[ActionJournal, ...]:

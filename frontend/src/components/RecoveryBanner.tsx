@@ -8,9 +8,57 @@
  */
 
 import { buildRecoveryPlan, type RecoveryOperation } from "@/lib/startupRecovery";
+import { StateView } from "@/components/StateView";
 import { Button } from "@/components/ui/button";
+import type { useStartupRecovery } from "@/hooks/useStartupRecovery";
 import { useI18n } from "@/i18n/I18nContext";
 import { severityClass } from "@/lib/statusPresentation";
+
+interface RecoveryNoticesProps {
+  recovery: ReturnType<typeof useStartupRecovery>;
+  onOpenReport: (operationId: string) => void;
+}
+
+/** Everything the startup check has to say, above whichever stage is open. */
+export function RecoveryNotices({ recovery, onOpenReport }: RecoveryNoticesProps) {
+  const { t } = useI18n();
+  return (
+    <>
+      {recovery.recoveryCheckFailed && (
+        <StateView
+          variant="warning"
+          compact
+          title={t("recovery.check.failed")}
+          detail={t("recovery.check.guidance")}
+          action={
+            <>
+              <Button size="sm" disabled={recovery.settlingCheck} onClick={recovery.retryCheck}>
+                {t("recovery.check.retry")}
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={recovery.settlingCheck}
+                onClick={recovery.continueUnchecked}
+              >
+                {t("recovery.check.continue")}
+              </Button>
+            </>
+          }
+        />
+      )}
+      {recovery.recoveryOperations.map((operation) => (
+        <RecoveryBanner
+          key={operation.operation_id}
+          operation={operation}
+          acknowledging={recovery.acknowledging}
+          onAcknowledge={() => recovery.acknowledgeRecovery(operation.operation_id)}
+          onOpenReport={onOpenReport}
+        />
+      ))}
+    </>
+  );
+}
 
 interface RecoveryBannerProps {
   operation: RecoveryOperation;
@@ -66,7 +114,7 @@ export function RecoveryBanner({
       )}
 
       <div className="mt-3 flex flex-wrap gap-2">
-        {onAcknowledge && plan.blocksNewOperations && (
+        {onAcknowledge && (
           <Button size="sm" disabled={acknowledging} onClick={onAcknowledge}>
             {t("recovery.acknowledge")}
           </Button>
