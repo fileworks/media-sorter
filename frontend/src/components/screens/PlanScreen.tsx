@@ -42,7 +42,7 @@ function UnscannedPaths({ result }: { result: PreviewResult }) {
       <p className="mt-2 text-xs text-muted-foreground">{t("plan.unscanned.detail")}</p>
       <ul className="mt-2 max-h-60 divide-y divide-border overflow-y-auto">
         {rows.slice(0, MAX_LISTED_PATHS).map((row, index) => (
-          <li key={`${index}:${row.path}`} className="py-1.5 text-xs">
+          <li key={`${index}:${row.path}`} className="py-2 text-xs">
             <span className="break-all font-mono text-foreground">{row.path}</span>
             <span className="ml-2 text-faint">{row.reason}</span>
           </li>
