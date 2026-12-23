@@ -3,13 +3,11 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import os
 import tempfile
 import time
 import uuid
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -28,13 +26,11 @@ from app.core.library_validation import validate_configured_library
 from app.core.logging_config import get_logger
 from app.core.media_units import MediaUnit
 from app.core.paths import path_identity_key, resolve_app_paths
-from app.core.rules import normalized_key
 from app.core.run_scope import apply_run_scope
 from app.core.sort_plan import FrozenSortPlan, destination_fingerprint
 from app.services.ai.ai_tagging_service import AITaggingService
 from app.services.ai.category_classifier_service import CategoryClassifierService, CategoryResult
 from app.services.ai.video_sampling import InferenceCancelled, stop_check
-from app.services.companion_coverage import CompanionCoverage, companion_coverage
 from app.services.config_service import ConfigService
 from app.services.conversion_guard import MediaClass
 from app.services.conversion_publication import (
@@ -57,7 +53,6 @@ from app.services.dedup_index import (
 )
 from app.services.destination import (
     build_dest_dir,
-    companion_destination,
     copy_destination,
     predicted_filename,
     quarantine_dir,
@@ -85,8 +80,12 @@ from app.services.repair_service import RepairService
 from app.services.rule_engine_service import RuleEngineService
 from app.services.sorting_support import (
     SortingSupportMixin,
+    as_reviewed,
+    merge_tags,
     operation_outcome,
+    path_digest,
     planned_category,
+    result_sha256,
     reviewed_ai_tags,
     root_identifier,
 )
@@ -94,7 +93,6 @@ from app.services.transfer_failures import (
     record_integrity_transfer_failure,
     record_plan_authorization_failure,
 )
-from app.services.verified_transfer import TransferResult
 from app.utils.media_utils import is_image, is_video
 from app.utils.path_utils import (
     canonicalize_target,
@@ -152,49 +150,6 @@ _DUPLICATE_STATUS_BY_SCOPE = {
     "destination": "already_in_destination",
     "run": "duplicate",
 }
-
-
-def _digest(path: Path) -> str:
-    """Short stable identifier for a path, for action ids that have no manifest."""
-    return hashlib.sha256(str(path).encode("utf-8")).hexdigest()[:16]
-
-
-def _result_sha256(result: TransferResult) -> str | None:
-    return result.integrity.observed_result_sha256 if result.integrity is not None else None
-
-
-def _as_reviewed(match: DuplicateMatch, keeper: str | None) -> DuplicateMatch:
-    """Let the reviewed plan decide whether a file is set aside, and behind what.
-
-    Review can demote a file that merely looks like the kept one, and keep one
-    that this run would call a copy. Both are the user's decision; the run only
-    supplies evidence. Identical content already in the library still wins,
-    because it means that nothing has to be written at all.
-    """
-    if match.is_duplicate and match.scope == "destination":
-        return match
-    if match.is_duplicate == (keeper is not None) and match.original_path == keeper:
-        return match
-    if keeper is None and not match.is_duplicate:
-        return match
-    return replace(
-        match,
-        is_duplicate=keeper is not None,
-        original_path=keeper if keeper is not None else match.original_path,
-        scope="run" if keeper is not None else None,
-    )
-
-
-def _merge_tags(tags: list[str]) -> list[str]:
-    """De-duplicate normalized tags while preserving first spelling and order."""
-    merged: list[str] = []
-    seen: set[str] = set()
-    for tag in tags:
-        key = normalized_key(tag)
-        if key and key not in seen:
-            seen.add(key)
-            merged.append(tag)
-    return merged
 
 
 class SortingService(SortingSupportMixin):
@@ -373,16 +328,13 @@ class SortingService(SortingSupportMixin):
             "corrupted": 0,
             "junk": 0,
             "already_in_destination": 0,
-            # The part of the line above that a reference covers.
             "already_in_reference": 0,
             "media_units": len(units),
             "companion_files": sum(len(unit.companions) for unit in units),
             "unmatched_companions": len(traversal.unmatched_companions),
             "remaining": 0,
-            #: Reviewed transfers that never ran because their source was gone.
             "not_processed": 0,
             "incomplete_units": 0,
-            #: Companions of already sorted files whose content the library lacks.
             "uncovered_companions": 0,
             "operation_id": None,
             "review_only": len(units) if not config.sort else 0,
@@ -482,8 +434,7 @@ class SortingService(SortingSupportMixin):
                 else:
                     index_path = resolve_index_path(config)
                 index = DedupIndex(index_path)
-                # References are comparison-only: read to decide what is already
-                # covered, and never themselves organized.
+                # References are only read here, never themselves organized.
                 dest_registry = await asyncio.to_thread(
                     comparison_registry,
                     index,
@@ -722,15 +673,8 @@ class SortingService(SortingSupportMixin):
                 operation_id,
                 execution,
             )
+            missing = self._count_unprocessed(unprocessed, stats)
             file_records.extend(unprocessed)
-            missing = sum(record["status"] == "failed" for record in unprocessed)
-            stats["failed"] += missing
-            stats["incomplete_units"] += len(
-                {record["unit_id"] for record in unprocessed if record["companion_role"]}
-            )
-            stats["not_processed"] = len(unprocessed)
-            # They were part of the reviewed run although the scan never saw them.
-            stats["total"] += len(unprocessed)
             if rich_task is not None and missing:
                 rich_task.record_outcome("failed", count=missing)
         # Every reported record is either changed, deliberately left alone, or
@@ -839,123 +783,22 @@ class SortingService(SortingSupportMixin):
             companion_role=None,
             unit_primary_path=str(unit.primary),
         )
-        records = [primary]
-        if not unit.companions:
-            return records
-
-        primary_destination = primary.get("dest_path")
-        can_place = primary["status"] not in {"failed", "cancelled", "corrupted"} and bool(
-            primary_destination
-        )
-        coverage: dict[Path, CompanionCoverage] = {}
-        if (
-            primary["status"] == "already_in_destination"
-            and config.companion_handling == "keep_with_primary"
-        ):
-            would_be = primary["would_be_destination"]
-            coverage = companion_coverage(
-                unit.primary,
-                [member.path for member in unit.companions],
-                Path(str(primary["duplicate_of"])),
-                would_be=Path(str(would_be)) if would_be else None,
-                source_root=source_root,
-                destination_root=dest_root,
-            )
-        for member in unit.companions:
-            companion = self._new_companion_record(
-                member.path,
-                member.companion_role,
+        return [
+            primary,
+            *self._place_companions(
+                primary,
                 unit,
-                operation_id,
-                config,
-                source_root,
-            )
-            records.append(companion)
-            repair = (
-                planned_destinations.get(str(member.path))
-                if coverage and not primary_was_planned
-                else None
-            )
-            if repair is None and primary["status"] in {"already_in_destination", "kept_in_place"}:
-                covered = coverage.get(member.path)
-                companion["status"] = "kept_in_place"
-                if covered is not None and covered.state != "covered":
-                    companion.update(
-                        status="companion_left_in_place",
-                        error_message=(
-                            "The main file is already in the library but this companion is "
-                            "not; preview again to add it."
-                            if covered.state == "missing"
-                            else covered.explanation
-                        ),
-                    )
-                continue
-            if config.companion_handling == "leave_in_place":
-                companion.update(
-                    status="companion_left_in_place",
-                    error_message="Companion intentionally left in source; unit split.",
-                )
-                continue
-            if (not can_place and repair is None) or cancel_signal.is_set():
-                companion.update(
-                    status="incomplete_unit",
-                    error_message=(
-                        "The primary or an earlier unit member did not commit."
-                        if not can_place
-                        else "Operation interrupted after the unit primary committed."
-                    ),
-                )
-                can_place = False
-                continue
-
-            destination = repair or companion_destination(
-                Path(str(primary_destination)), member.path, unit.primary
-            )
-            if repair is not None:
-                companion["action"] = "copy"
-            companion["dest_path"] = str(destination)
-            companion["would_be_destination"] = str(destination)
-            if dry_run:
-                companion["status"] = "success"
-                continue
-            try:
-                placement = self._place(
-                    member.path,
-                    destination,
-                    kind="copy" if repair is not None or config.copy_instead_of_move else "move",
-                    config=config,
-                    execution=execution,
-                    source_root=source_root,
-                    move=False if repair is not None else None,
-                    unit_id=unit.unit_id,
-                    companion_role=member.companion_role,
-                    unit_primary_path=str(unit.primary),
-                )
-                companion.update(
-                    status="success",
-                    content_sha256=_result_sha256(placement),
-                    commit_method=placement.commit_method,
-                    source_safety=placement.source_safety,
-                    preservation_warnings=list(placement.warnings),
-                )
-            except Exception as exc:
-                logger.error(
-                    "Companion placement failed",
-                    unit_id=unit.unit_id,
-                    path=str(member.path),
-                    error=str(exc),
-                )
-                companion.update(status="incomplete_unit", error_message=str(exc))
-                if execution is not None:
-                    execution.record_failure(
-                        action_id=f"unit_{unit.unit_id}",
-                        source_path=member.path,
-                        code="incomplete_unit",
-                        diagnostic_code=type(exc).__name__,
-                    )
-                can_place = False
-                continue
-        return records
+                source_root=source_root,
+                dest_root=dest_root,
+                config=config,
+                dry_run=dry_run,
+                operation_id=operation_id,
+                planned_destinations=planned_destinations,
+                primary_was_planned=primary_was_planned,
+                cancel_signal=cancel_signal,
+                execution=execution,
+            ),
+        ]
 
     def _process_file(
         self,
@@ -1157,7 +1000,7 @@ class SortingService(SortingSupportMixin):
                 )
 
             if planned_keepers and str(file_path) in planned_keepers:
-                match = _as_reviewed(match, planned_keepers[str(file_path)])
+                match = as_reviewed(match, planned_keepers[str(file_path)])
                 if match.is_duplicate:
                     record["duplicate_of"] = match.original_path
 
@@ -1548,7 +1391,7 @@ class SortingService(SortingSupportMixin):
                     provenance=provenance,
                 )
                 dest = placement.destination_path
-                record["content_sha256"] = _result_sha256(placement)
+                record["content_sha256"] = result_sha256(placement)
                 record["commit_method"] = placement.commit_method
                 record["source_safety"] = placement.source_safety
                 record["preservation_warnings"] = list(placement.warnings)
@@ -1623,12 +1466,12 @@ class SortingService(SortingSupportMixin):
                 # and before validation (so a bad write is still caught).
                 reviewed_tags = reviewed_ai_tags(execution, file_path)
                 if reviewed_tags is not None:
-                    record["tags"] = _merge_tags([*record["tags"], *reviewed_tags])
+                    record["tags"] = merge_tags([*record["tags"], *reviewed_tags])
                 elif config.ai_tagging_enabled and ai is not None:
                     try:
                         ai_tags = ai.tag_file(dest, stop_check(cancel_signal))
                         if ai_tags:
-                            record["tags"] = _merge_tags([*record["tags"], *ai_tags])
+                            record["tags"] = merge_tags([*record["tags"], *ai_tags])
                     except InferenceCancelled:
                         logger.info("AI tagging skipped after cancellation", path=str(dest))
                     except Exception as exc:
@@ -1693,7 +1536,7 @@ class SortingService(SortingSupportMixin):
                 file_path=file_path,
                 record=record,
                 execution=execution,
-                action_id=f"unplanned_{_digest(file_path)}",
+                action_id=f"unplanned_{path_digest(file_path)}",
             )
             return record
         except IntegrityTransferError as exc:
@@ -1702,7 +1545,7 @@ class SortingService(SortingSupportMixin):
                 file_path=file_path,
                 record=record,
                 execution=execution,
-                fallback_action_id=f"integrity_{_digest(file_path)}",
+                fallback_action_id=f"integrity_{path_digest(file_path)}",
             )
             return record
         except Exception as exc:

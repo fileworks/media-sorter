@@ -8,6 +8,7 @@ import json
 import os
 import uuid
 from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import replace
 from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -25,20 +26,27 @@ from app.core.logging_config import get_logger
 from app.core.media_units import CompanionRole, MediaUnit
 from app.core.paths import path_identity_key
 from app.core.provenance import OutcomeProvenance
+from app.core.rules import normalized_key
 from app.core.sort_plan import FrozenSortAction
 from app.services.ai.category_classifier_service import (
     CategoryClassifierService,
     CategoryResult,
 )
-from app.services.companion_coverage import existing_placement
+from app.services.companion_coverage import (
+    CompanionCoverage,
+    companion_coverage,
+    existing_placement,
+)
 from app.services.destination import (
     build_dest_dir,
+    companion_destination,
     normalized_suffix,
     predicted_filename,
     quarantine_dir,
     rename_stem,
     reserve_destination,
 )
+from app.services.duplicate_service import DuplicateMatch
 from app.services.extraction_service import DateExtractionService
 from app.services.junk_filter import classify_junk
 from app.services.operation_execution import OperationExecution
@@ -132,6 +140,49 @@ def reviewed_ai_tags(execution: OperationExecution | None, source: Path) -> list
     return list(action.ai_tags or ())
 
 
+def result_sha256(result: TransferResult) -> str | None:
+    return result.integrity.observed_result_sha256 if result.integrity is not None else None
+
+
+def as_reviewed(match: DuplicateMatch, keeper: str | None) -> DuplicateMatch:
+    """Let the reviewed plan decide whether a file is set aside, and behind what.
+
+    Review can demote a file that merely looks like the kept one, and keep one
+    that this run would call a copy. Both are the user's decision; the run only
+    supplies evidence. Identical content already in the library still wins,
+    because it means that nothing has to be written at all.
+    """
+    if match.is_duplicate and match.scope == "destination":
+        return match
+    if match.is_duplicate == (keeper is not None) and match.original_path == keeper:
+        return match
+    if keeper is None and not match.is_duplicate:
+        return match
+    return replace(
+        match,
+        is_duplicate=keeper is not None,
+        original_path=keeper if keeper is not None else match.original_path,
+        scope="run" if keeper is not None else None,
+    )
+
+
+def merge_tags(tags: list[str]) -> list[str]:
+    """De-duplicate normalized tags while preserving first spelling and order."""
+    merged: list[str] = []
+    seen: set[str] = set()
+    for tag in tags:
+        key = normalized_key(tag)
+        if key and key not in seen:
+            seen.add(key)
+            merged.append(tag)
+    return merged
+
+
+def path_digest(path: Path) -> str:
+    """Short stable identifier for a path, for action ids that have no manifest."""
+    return hashlib.sha256(str(path).encode("utf-8")).hexdigest()[:16]
+
+
 class SortingSupportMixin:
     """Placement, quarantine, destination-planning, and persistence support."""
 
@@ -210,6 +261,153 @@ class SortingSupportMixin:
                 kept_reason="duplicate_check_unresolved",
             )
         return records
+
+    def _place_companions(
+        self,
+        primary: Mapping[str, Any],
+        unit: MediaUnit,
+        *,
+        source_root: Path,
+        dest_root: Path,
+        config: Config,
+        dry_run: bool,
+        operation_id: str,
+        planned_destinations: Mapping[str, Path],
+        primary_was_planned: bool,
+        cancel_signal: Any,
+        execution: OperationExecution | None,
+    ) -> list[dict[str, Any]]:
+        """Place companions beside their processed primary, or say why not."""
+        records: list[dict[str, Any]] = []
+        if not unit.companions:
+            return records
+
+        primary_destination = primary.get("dest_path")
+        can_place = primary["status"] not in {"failed", "cancelled", "corrupted"} and bool(
+            primary_destination
+        )
+        coverage: dict[Path, CompanionCoverage] = {}
+        if (
+            primary["status"] == "already_in_destination"
+            and config.companion_handling == "keep_with_primary"
+        ):
+            would_be = primary["would_be_destination"]
+            coverage = companion_coverage(
+                unit.primary,
+                [member.path for member in unit.companions],
+                Path(str(primary["duplicate_of"])),
+                would_be=Path(str(would_be)) if would_be else None,
+                source_root=source_root,
+                destination_root=dest_root,
+            )
+        for member in unit.companions:
+            companion = self._new_companion_record(
+                member.path,
+                member.companion_role,
+                unit,
+                operation_id,
+                config,
+                source_root,
+            )
+            records.append(companion)
+            repair = (
+                planned_destinations.get(str(member.path))
+                if coverage and not primary_was_planned
+                else None
+            )
+            if repair is None and primary["status"] in {"already_in_destination", "kept_in_place"}:
+                covered = coverage.get(member.path)
+                companion["status"] = "kept_in_place"
+                if covered is not None and covered.state != "covered":
+                    companion.update(
+                        status="companion_left_in_place",
+                        error_message=(
+                            "The main file is already in the library but this companion is "
+                            "not; preview again to add it."
+                            if covered.state == "missing"
+                            else covered.explanation
+                        ),
+                    )
+                continue
+            if config.companion_handling == "leave_in_place":
+                companion.update(
+                    status="companion_left_in_place",
+                    error_message="Companion intentionally left in source; unit split.",
+                )
+                continue
+            if (not can_place and repair is None) or cancel_signal.is_set():
+                companion.update(
+                    status="incomplete_unit",
+                    error_message=(
+                        "The primary or an earlier unit member did not commit."
+                        if not can_place
+                        else "Operation interrupted after the unit primary committed."
+                    ),
+                )
+                can_place = False
+                continue
+
+            destination = repair or companion_destination(
+                Path(str(primary_destination)), member.path, unit.primary
+            )
+            if repair is not None:
+                companion["action"] = "copy"
+            companion["dest_path"] = str(destination)
+            companion["would_be_destination"] = str(destination)
+            if dry_run:
+                companion["status"] = "success"
+                continue
+            try:
+                placement = self._place(
+                    member.path,
+                    destination,
+                    kind="copy" if repair is not None or config.copy_instead_of_move else "move",
+                    config=config,
+                    execution=execution,
+                    source_root=source_root,
+                    move=False if repair is not None else None,
+                    unit_id=unit.unit_id,
+                    companion_role=member.companion_role,
+                    unit_primary_path=str(unit.primary),
+                )
+                companion.update(
+                    status="success",
+                    content_sha256=result_sha256(placement),
+                    commit_method=placement.commit_method,
+                    source_safety=placement.source_safety,
+                    preservation_warnings=list(placement.warnings),
+                )
+            except Exception as exc:
+                logger.error(
+                    "Companion placement failed",
+                    unit_id=unit.unit_id,
+                    path=str(member.path),
+                    error=str(exc),
+                )
+                companion.update(status="incomplete_unit", error_message=str(exc))
+                if execution is not None:
+                    execution.record_failure(
+                        action_id=f"unit_{unit.unit_id}",
+                        source_path=member.path,
+                        code="incomplete_unit",
+                        diagnostic_code=type(exc).__name__,
+                    )
+                can_place = False
+                continue
+        return records
+
+    @staticmethod
+    def _count_unprocessed(unprocessed: Sequence[Mapping[str, Any]], stats: dict[str, Any]) -> int:
+        """Add unprocessed records to the totals; return how many main files failed."""
+        missing: int = sum(record["status"] == "failed" for record in unprocessed)
+        stats["failed"] += missing
+        stats["incomplete_units"] += len(
+            {record["unit_id"] for record in unprocessed if record["companion_role"]}
+        )
+        stats["not_processed"] = len(unprocessed)
+        # They were part of the reviewed run although the scan never saw them.
+        stats["total"] += len(unprocessed)
+        return missing
 
     def _unprocessed_plan_records(
         self,

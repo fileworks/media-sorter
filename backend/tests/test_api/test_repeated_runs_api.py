@@ -32,7 +32,9 @@ def _fill(library: Library) -> None:
 def test_a_second_copy_run_adds_no_files(tmp_path: Path) -> None:
     library = Library(tmp_path)
     _fill(library)
-    with library.running(library.config(inputs=[tmp_path / "second"])):
+    with library.running(
+        library.config(inputs=[tmp_path / "second"], duplicate_perceptual_enabled=False)
+    ):
         library.run(library.preview())
         before = library.placed()
         assert {"_undated/scans/x_001.jpg", "_undated/future.jpg"} < before
