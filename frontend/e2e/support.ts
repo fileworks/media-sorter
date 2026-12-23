@@ -50,8 +50,7 @@ const DEFAULT_CONFIG = (
 /** axe-core's browser bundle, already a dependency of the vitest a11y suite. */
 const AXE_SOURCE = readFileSync(require.resolve("axe-core/axe.min.js"), "utf-8");
 
-/** A valid one-pixel PNG served by the authenticated thumbnail endpoint. */
-/** A drawn landscape, 160 by 120, so pictures of the interface show a picture. */
+/** A drawn landscape, 160 by 120, served as every thumbnail. */
 const SYNTHETIC_PNG = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAKAAAAB4CAMAAABCfAldAAAAkFBMVEX/8MjKy9XAx9e6xdi2w9izwtixwdmvwNmtv9mrv9qpvtqovdqmvdqlvNqkvNuju9uhutugutufutueuducudybuNyZt9yYt9yXttyVtt2Utd2StN2QtN2Ps92Os96Mst6Ksd6Jsd6IsN6GsN+Er9+Drt+Crt+Brd+AreB+rOB8q+B7q+B5quB4quE6eFhKaHpFnyphAAACYUlEQVR42u3T6XLbMAyF0es4dvaldZruS9K9aYX3f7t6mmQi26QIAhCI6ej7rSseyTL+BA/hgb+Dh7vgxQf+Ch5+Bi8+8Efw4gO/Bw/fgoevwYsP/BK8+MDPwcNt8OIDb4KHTw3Cfbxrm/GYRHz0Dv0Yl7fkcYj44NsOsDho7CsK8d4zpCpM3nmWBBYmbx1DuuFNeOAbxzLA4U144GvHMsDhzSvHMsDhTXjgS8+SvsLk2rMksDC5bi0sLV74tuMrDsIDr7zb4DEuX7nX83GuXq2aEXnXPg8engUPlzXRpXu4qIiILrxDnc9fiHN2dN+5b6j1eQtxxoyeOvMMp7yo36ljEPhchTjhRNuduIVjRrTbsVeQ+RyBR8Uo2ZFTOCxFmQ59gtQnE9aPcDAcDXRQnWAEua/+MMkKCl/lWbIVlgNRsSU/2WoJla/iLOmDYZGNWC14CWeLBZQ+3lHyB8sDieyEmneP/XRU0X4h6e5f0PtKJykeLQskMhPqXv4aOE9E1c1ziYePwcSXPUjzbFkgkZlQ9/YzQDIDqr+PJJDISmjxCe8CiayENn+yOfY2Ik2aO+3lgp2vf4r28TJAIiOh/gdIAomMhBafSAJIZCQ0+oq3gWST4f9sE0gxygIpTGmg7F6dgxBiX/fQyELM1sl1IyFnT0Hg65KNJEStrxvMnoiZnc4W+Qg01hki64BdfTZEjKSzQbKAnTadECPr1Ep46DRIeOmkSHjqJEh462qRaKGrQaKVjqtEUx0Diea6AhIhdANIdMEKD9xGhgT2lXGBD8jYwHUTcAJOwAk4ASfgfw78C38zdpSYxX/jAAAAAElFTkSuQmCC",
   "base64",
@@ -683,13 +682,7 @@ export async function stubBackend(
       }
       return body(await getConfig());
     }
-    if (url.includes("/api/health")) {
-      const version =
-        process.env.UPDATE_MEDIA_SORTER_SCREENSHOT === "1"
-          ? (require("../package.json") as { version: string }).version
-          : "e2e";
-      return body({ status: "ok", version });
-    }
+    if (url.includes("/api/health")) return body({ status: "ok", version: "e2e" });
     if (url.includes("/api/hardware"))
       return body({
         logical_cpus: 8,

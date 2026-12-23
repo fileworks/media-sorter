@@ -11,9 +11,11 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 ![Platforms](https://img.shields.io/badge/platforms-macOS%20%7C%20Windows-blue)
 
-![MediaSorter desktop application](docs/assets/screenshot.png)
+![Reviewing duplicate photos: MediaSorter suggests the sharper copy of an owl portrait](docs/assets/review.webp)
 
-*Current source UI with disposable demonstration media. See [capture details](docs/assets/README.md).*
+![Comparing two copies side by side, with the higher resolution and larger file marked](docs/assets/compare.webp)
+
+*The current interface with a small demonstration library. [Photo credits](docs/assets/README.md).*
 
 </div>
 
