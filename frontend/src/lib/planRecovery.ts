@@ -18,6 +18,7 @@ const GONE_REASONS: ReadonlySet<string> = new Set([
   "missing_review_snapshot",
   "stale_review_snapshot",
   "stale_recovery",
+  "stale_plan_scope",
   "invalid_review_state",
   "stale_review_state",
 ]);
