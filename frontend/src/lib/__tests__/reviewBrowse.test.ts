@@ -502,6 +502,19 @@ describe("the file-level impact of a bulk decision", () => {
     expect(impact).toEqual({ decided: 1, setAside: 1, bytes: 200 });
   });
 
+  it("respects an answer given outside the selection", () => {
+    const answered = set("b", [200, 100]);
+    answered.rows[0].source = "/in/a-1.jpg";
+    answered.rows[1].source = "/in/a-0.jpg";
+    answered.keeper = answered.rows[0];
+    answered.decisionKind = "keeper";
+    const open = set("a", [100, 200]);
+
+    const impact = decisionImpact([open], (entry) => entry.rows[0].source, [open, answered]);
+
+    expect(impact).toEqual({ decided: 0, setAside: 0, bytes: 0 });
+  });
+
   it("refuses to state a total when one copy has no measured size", () => {
     // A figure that silently treats an unmeasured file as zero is worse than
     // no figure: it is the same shape as a true one.

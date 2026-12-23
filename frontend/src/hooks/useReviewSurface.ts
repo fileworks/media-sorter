@@ -514,7 +514,9 @@ export function useReviewSurface(
           JSON.stringify([
             item.file_size ?? null,
             item.file_modified ?? null,
-            (item.companions ?? []).map((companion) => companion.source).sort(),
+            (item.companions ?? [])
+              .map((companion) => [companion.source, companion.file_version ?? null].join("|"))
+              .sort(),
           ]),
         ]),
       ),

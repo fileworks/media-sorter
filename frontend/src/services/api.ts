@@ -744,6 +744,8 @@ export interface PreviewItem {
     role: "edit_sidecar" | "motion_part" | "raw_sibling" | "thumbnail_part" | "audio_note";
     status: "attached" | "left_in_place";
     warning?: string | null;
+    /** Opaque; changes with the companion's content. */
+    file_version?: string | null;
     extracted_date?: string | null;
     placement_date_source?: string;
   }>;
@@ -1136,6 +1138,8 @@ export interface OperationReport {
     incomplete_units?: number;
     unmatched_companions?: number;
   };
+  /** The listed files per group, companions included, as the history counts them. */
+  file_counts?: Record<string, number>;
   files: FileOperationRecord[];
   /** Aggregate breakdowns for the report dashboard (always present). */
   statistics?: {

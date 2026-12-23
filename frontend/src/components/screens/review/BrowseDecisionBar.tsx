@@ -26,6 +26,7 @@ import type { SetEntry } from "@/lib/reviewBrowse";
 import type { KeeperPolicyId } from "@/types/api";
 
 export function BrowseDecisionBar({
+  allSets,
   openSets,
   proposalCount,
   undecidedCount,
@@ -42,6 +43,8 @@ export function BrowseDecisionBar({
   onClearSelection,
   onClearDecisions,
 }: {
+  /** Every set of the plan. */
+  allSets: readonly SetEntry[];
   /** Sets with no binding decision, whether or not the rule can rank them. */
   openSets: readonly SetEntry[];
   /** Of those, the ones the rule ranks — what accepting would decide. */
@@ -117,6 +120,7 @@ export function BrowseDecisionBar({
 
       <AcceptRecommendationsDialog
         open={bulkScope === "recommendations"}
+        allSets={allSets}
         openSets={openSets}
         rule={rule}
         ruleLabel={ruleLabel}
@@ -126,6 +130,7 @@ export function BrowseDecisionBar({
       />
       <SelectionDecisionsDialog
         open={bulkScope === "selection"}
+        allSets={allSets}
         sets={selectedSets}
         rule={rule}
         ruleLabel={ruleLabel}

@@ -183,6 +183,11 @@ class ReportService:
             "camera_models": stats_camera_models,
         }
 
+        file_counts = {
+            group: sum(f.get("status") in statuses for f in files)
+            for group, statuses in RECORD_STATUS_GROUPS.items()
+        }
+
         return {
             "operation_id": op["id"],
             "execution_date": op["execution_date"],
@@ -212,6 +217,9 @@ class ReportService:
                 "incomplete_units": op.get("incomplete_units", 0) or 0,
                 "unmatched_companions": op.get("unmatched_companions", 0) or 0,
             },
+            # `summary` counts photos and videos with their companions apart; this
+            # counts every listed file, as the history and the report show it.
+            "file_counts": file_counts,
             "statistics": statistics,
             "files": files,
         }

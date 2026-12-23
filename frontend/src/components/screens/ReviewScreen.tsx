@@ -1126,6 +1126,7 @@ export function ReviewScreen({
 
                 <div className="flex min-h-0 flex-1 flex-col">
                   <BrowseDecisionBar
+                    allSets={allSets}
                     openSets={openSets}
                     proposalCount={surface.proposals.size}
                     undecidedCount={stats.undecided}

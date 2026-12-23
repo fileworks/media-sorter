@@ -242,6 +242,7 @@ export function BulkDecideDialog({
  */
 export function AcceptRecommendationsDialog({
   open,
+  allSets,
   openSets,
   rule,
   ruleLabel,
@@ -250,6 +251,8 @@ export function AcceptRecommendationsDialog({
   onClose,
 }: {
   open: boolean;
+  /** Every set of the plan, whose answers can rule out some of these. */
+  allSets: readonly SetEntry[];
   /** The sets with no binding decision yet, in full. */
   openSets: readonly SetEntry[];
   rule: KeeperPolicyId;
@@ -262,8 +265,8 @@ export function AcceptRecommendationsDialog({
   const { t, tCount, locale } = useI18n();
   const openCount = openSets.length;
   const impact = useMemo(
-    () => decisionImpact(openSets, (entry) => entry.proposedKeeper?.source ?? null),
-    [openSets],
+    () => decisionImpact(openSets, (entry) => entry.proposedKeeper?.source ?? null, allSets),
+    [allSets, openSets],
   );
 
   return (
@@ -311,6 +314,7 @@ function folderOptionsFor(sets: readonly SetEntry[]): string[] {
  */
 export function SelectionDecisionsDialog({
   open,
+  allSets,
   sets,
   rule,
   ruleLabel,
@@ -321,6 +325,8 @@ export function SelectionDecisionsDialog({
   onClose,
 }: {
   open: boolean;
+  /** Every set of the plan, whose answers can rule out some of these. */
+  allSets: readonly SetEntry[];
   /** The selected sets, baselines already excluded. */
   sets: readonly SetEntry[];
   rule: KeeperPolicyId;
@@ -364,12 +370,17 @@ export function SelectionDecisionsDialog({
   // restates what that folder costs rather than leaving the last one's figures
   // beside a different choice.
   const ruleImpact = useMemo(
-    () => decisionImpact(sets, (entry) => keepSourceByRule(entry.id, rule)),
-    [keepSourceByRule, rule, sets],
+    () => decisionImpact(sets, (entry) => keepSourceByRule(entry.id, rule), allSets),
+    [allSets, keepSourceByRule, rule, sets],
   );
   const folderImpact = useMemo(
-    () => decisionImpact(sets, (entry) => (folder === "" ? null : folderKeeper(entry, folder))),
-    [folder, sets],
+    () =>
+      decisionImpact(
+        sets,
+        (entry) => (folder === "" ? null : folderKeeper(entry, folder)),
+        allSets,
+      ),
+    [allSets, folder, sets],
   );
 
   return (

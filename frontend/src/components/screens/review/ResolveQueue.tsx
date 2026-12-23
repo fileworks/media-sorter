@@ -507,6 +507,7 @@ export function ResolveQueue({
 
       <AcceptRecommendationsDialog
         open={bulkScope === "recommendations"}
+        allSets={allSets}
         openSets={openSets}
         rule={rule}
         ruleLabel={t(`config.keeper.${rule}`)}
@@ -533,6 +534,7 @@ export function ResolveQueue({
 
       <SelectionDecisionsDialog
         open={bulkScope === "selection"}
+        allSets={allSets}
         sets={selectedSets}
         rule={rule}
         ruleLabel={t(`config.keeper.${rule}`)}

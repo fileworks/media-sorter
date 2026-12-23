@@ -156,6 +156,15 @@ def _catalog_generation_for(config: Config) -> int:
         return 0
 
 
+def _file_version(path: Path) -> str | None:
+    """Tell two versions of a companion apart without reading it."""
+    try:
+        details = path.stat()
+    except OSError:
+        return None
+    return f"{details.st_size} {details.st_mtime_ns} {details.st_ctime_ns}"
+
+
 class PreviewService:
     def __init__(
         self,
@@ -564,6 +573,7 @@ class PreviewService:
                         "source": str(member.path),
                         "destination": destination,
                         "role": member.companion_role,
+                        "file_version": _file_version(member.path),
                         "status": status,
                         "warning": warning,
                         "repair": repair,
