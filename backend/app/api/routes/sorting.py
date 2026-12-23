@@ -14,6 +14,7 @@ from app.api.schemas import (
     TaskStartRequest,
     TaskStartResponse,
 )
+from app.background_tasks.task_manager import Task
 from app.core.config_fingerprint import config_fingerprint
 from app.core.exceptions import ConflictError, TaskNotFoundError
 from app.core.filesystem_capabilities import (
@@ -379,6 +380,11 @@ async def start_sorting(
     transport_event: str | None = Header(default=None, alias="X-MediaSorter-Transport-Event"),
 ) -> TaskStartResponse:
     request = body or StartSortRequest()
+    replay = container.task_manager.replay("sort", request.idempotency_key)
+    if replay is not None:
+        return _start_response(
+            replay, replayed=True, retry_attempt=retry_attempt, transport_event=transport_event
+        )
     scope = apply_run_scope(container.config, request.excluded_roots)
     current_fingerprint = config_fingerprint(scope.config)
     if (
@@ -516,6 +522,18 @@ async def start_sorting(
         frozen_plan=frozen_plan,
         excluded_roots=request.excluded_roots,
     )
+    return _start_response(
+        task, replayed=replayed, retry_attempt=retry_attempt, transport_event=transport_event
+    )
+
+
+def _start_response(
+    task: Task,
+    *,
+    replayed: bool,
+    retry_attempt: int | None,
+    transport_event: str | None,
+) -> TaskStartResponse:
     if retry_attempt is not None:
         task.record_transport_retry(
             retry_attempt,

@@ -36,7 +36,8 @@ uniform.
 ## Long-running Operations
 1. `POST /{analysis|scan|preview}/start` or `/sorting/start` accepts a caller
    `idempotency_key` and promptly returns the task identity. Replaying the same
-   kind/key returns that task; a different start while any operation is active
+   kind/key returns that task, before anything about the request is validated again:
+   the run it started has usually changed the destination by then. A different start while any operation is active
    returns 409 with the active task identity and kind.
 2. Poll the matching task URL with optional `after_sequence`. The response
    includes operation kind, status, phase-local progress, ordered bounded events,
