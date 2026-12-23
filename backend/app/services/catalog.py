@@ -406,6 +406,23 @@ def _copy_windows_without_source_atime(source: Path, destination: Path) -> None:
         shutil.copyfileobj(reader, writer)
 
 
+def _enable_wal(connection: sqlite3.Connection, busy_timeout_ms: int) -> None:
+    """Switch to WAL, waiting for other processes that are opening the same file.
+
+    SQLite may refuse this switch at once instead of honouring the busy timeout.
+    """
+    deadline = time.monotonic() + busy_timeout_ms / 1000
+    while True:
+        try:
+            connection.execute("PRAGMA journal_mode=WAL")
+            return
+        except sqlite3.OperationalError as error:
+            busy = error.sqlite_errorcode & 0xFF == sqlite3.SQLITE_BUSY
+            if not busy or time.monotonic() >= deadline:
+                raise
+        time.sleep(0.02)
+
+
 class MediaCatalog:
     """The catalog's only writer and reader.
 
@@ -435,7 +452,7 @@ class MediaCatalog:
             # Another process may have upgraded this file since it was inspected.
             # Ask before the first statement that can write to it.
             refuse_newer_schema(connection)
-            connection.execute("PRAGMA journal_mode=WAL")
+            _enable_wal(connection, busy_timeout_ms)
             connection.execute("PRAGMA foreign_keys=ON")
             connection.execute("PRAGMA synchronous=NORMAL")
             return connection

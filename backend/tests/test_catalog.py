@@ -11,6 +11,7 @@ import os
 import sqlite3
 import subprocess
 import sys
+import threading
 from collections.abc import Iterator
 from contextlib import closing
 from pathlib import Path
@@ -361,6 +362,18 @@ class TestSchema:
         with closing(sqlite3.connect(tmp_path / "catalog.db.v1.backup")) as backup:
             assert backup.execute("PRAGMA user_version").fetchone()[0] == 1
             assert backup.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+
+    def test_opening_waits_while_another_process_holds_the_file(self, tmp_path: Path) -> None:
+        path = tmp_path / "catalog.db"
+        with closing(sqlite3.connect(path, isolation_level=None, check_same_thread=False)) as other:
+            apply_schema(other)
+            other.execute("BEGIN IMMEDIATE")
+            release = threading.Timer(0.3, other.execute, ["COMMIT"])
+            release.start()
+            try:
+                MediaCatalog(path).close()
+            finally:
+                release.join()
 
     def test_a_torn_copy_is_retried_and_not_called_corrupt(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
