@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import codecs
 import sys
 import time
 from pathlib import Path
@@ -18,6 +19,49 @@ from cli.utils.formatters import (
     format_progress,
     format_report,
 )
+
+# ------------------------------------------------------------------ #
+# Console encoding                                                       #
+# ------------------------------------------------------------------ #
+
+_GLYPH_FALLBACKS = {
+    "✓": "OK",
+    "✗": "X",
+    "→": "->",
+    "—": "-",
+    "…": "...",
+    "█": "#",
+    "░": ".",
+}
+
+
+def _console_fallback(error: UnicodeError) -> tuple[str, int]:
+    """Spell what the console cannot show instead of failing the command."""
+    if not isinstance(error, UnicodeEncodeError):
+        raise error
+    text = error.object[error.start : error.end]
+    return (
+        "".join(
+            _GLYPH_FALLBACKS.get(
+                char, char.encode("ascii", "backslashreplace").decode("ascii")
+            )
+            for char in text
+        ),
+        error.end,
+    )
+
+
+def _tolerate_console_encoding() -> None:
+    """Never let a message abort a command, for example after a sort started.
+
+    Redirected output on Windows uses the ANSI code page, which has no check mark.
+    """
+    codecs.register_error("mediasort_console", _console_fallback)
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            reconfigure(errors="mediasort_console")
+
 
 # ------------------------------------------------------------------ #
 # Root group                                                             #
@@ -46,6 +90,7 @@ def cli(
     verbose: bool,
 ) -> None:
     """MediaSorter CLI — organise your media files intelligently."""
+    _tolerate_console_encoding()
     ctx.ensure_object(dict)
     client = APIClient(api_url, capability=api_capability)
     ctx.obj["client"] = client
@@ -447,8 +492,11 @@ def report_export(
         if output:
             Path(output).write_bytes(content)
             click.echo(f"✓ Report saved to {output}")
-        else:
+        elif sys.stdout.isatty():
             click.echo(content.decode())
+        else:
+            # A redirected report is data: keep its bytes, whatever the code page.
+            click.echo(content)
     except Exception as exc:
         click.echo(f"Error: {exc}", err=True)
         sys.exit(1)

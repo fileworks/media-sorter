@@ -63,6 +63,24 @@ def test_audit_classifies_structure_extension_and_missing_companion(tmp_path: Pa
     assert any(item.category == "missing_companion" for item in second.findings)
 
 
+def test_a_multi_picture_jpeg_is_not_a_mismatch(tmp_path: Path) -> None:
+    """Phones store portrait and HDR photos as MPO data under a `.jpg` name."""
+    root = tmp_path / "library"
+    root.mkdir()
+    frames = [Image.new("RGB", (16, 16), color) for color in ("red", "blue")]
+    for name in ("phone.jpg", "phone.jpeg", "wrong.png"):
+        frames[0].save(root / name, format="MPO", save_all=True, append_images=frames[1:])
+    with Image.open(root / "phone.jpg") as image:
+        assert image.format == "MPO"
+
+    report = LibraryAuditService(tmp_path / "state" / "audit.sqlite3").run(root)
+
+    mismatches = [i for i in report.findings if i.category == "content_extension_mismatch"]
+    assert [(item.relative_path, item.suggested_path) for item in mismatches] == [
+        ("wrong.png", "wrong.jpg")
+    ]
+
+
 def test_sample_scope_is_deterministic_and_never_claims_full_coverage(tmp_path: Path) -> None:
     root = tmp_path / "library"
     for index in range(40):

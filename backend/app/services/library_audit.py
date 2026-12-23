@@ -620,6 +620,10 @@ def _media_findings(path: Path, relative: str) -> list[AuditFinding]:
                     ".tiff": "tiff",
                     ".bmp": "bmp",
                 }.get(path.suffix.casefold())
+                # Phones write multi-picture JPEGs (portrait depth, HDR gain map)
+                # with a `.jpg` name. Pillow calls them MPO; they are JPEG files.
+                if detected == "mpo":
+                    detected = "jpeg"
                 if expected and detected and detected != expected:
                     extension = {
                         "jpeg": ".jpg",

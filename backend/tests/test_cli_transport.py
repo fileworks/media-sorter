@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -339,3 +340,45 @@ def test_the_reviewed_plan_id_helper_returns_none_without_a_plan() -> None:
 
     with patch("cli.utils.api_client.time.sleep"):
         assert _client_with(handler).reviewed_plan_id("preview-task") is None
+
+
+def _run_with_code_page(script: str) -> subprocess.CompletedProcess[bytes]:
+    """Run the CLI as Windows does when its output is redirected."""
+    return subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=_REPO_ROOT,
+        env={**os.environ, "PYTHONIOENCODING": "cp1252", "PYTHONUTF8": "0"},
+        capture_output=True,
+        timeout=60,
+        check=False,
+    )
+
+
+_STUB = """
+from unittest.mock import MagicMock, patch
+from cli.main import cli
+client = MagicMock()
+client.start_sorting.return_value = "task-1"
+client.export_report.return_value = "Ordner/\\u732b \\u2713.jpg".encode()
+client.get_health.side_effect = RuntimeError("caf\\u00e9 \\u732b")
+with patch("cli.main.APIClient", return_value=client):
+    cli({args!r})
+"""
+
+
+def test_a_started_sort_is_not_reported_as_an_error_on_a_legacy_console() -> None:
+    result = _run_with_code_page(_STUB.format(args=["sort", "start", "--dry-run"]))
+    assert result.returncode == 0, result.stderr
+    assert b"OK Sort started (dry-run): task-1" in result.stdout
+
+
+def test_a_failure_stays_readable_on_a_legacy_console() -> None:
+    result = _run_with_code_page(_STUB.format(args=["health"]))
+    assert result.returncode == 1
+    assert "X Backend unreachable: café \\u732b".encode("cp1252") in result.stderr
+
+
+def test_a_redirected_report_keeps_its_bytes() -> None:
+    result = _run_with_code_page(_STUB.format(args=["report", "export", "op-1"]))
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "Ordner/猫 ✓.jpg".encode()
