@@ -7,6 +7,15 @@ import { installShellErrorLogging, logRenderCrash } from "@/lib/shellLog";
 
 // ── Error boundary ────────────────────────────────────────────────────────────
 
+function storedTheme(): "light" | "dark" | null {
+  try {
+    const value = localStorage.getItem("mediasort_theme");
+    return value === "light" || value === "dark" ? value : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Colours for the crash screen, chosen without touching the stylesheet.
  *
  * This boundary renders when the app has already failed, so it must not depend
@@ -15,18 +24,21 @@ import { installShellErrorLogging, logRenderCrash } from "@/lib/shellLog";
  *
  * It still has to respect the user's theme: the previous version hardcoded a
  * white background, so a dark-mode user got a full-screen white flash at the
- * worst possible moment. `matchMedia` is read directly for the same reason the
- * styles are inline.
+ * worst possible moment. The stored choice and `matchMedia` are read directly for the
+ * same reason the styles are inline.
  *
  * The values are the startup splash's, so a crash lands on the same palette the
  * application booted with. The button is the only way out of a crash screen, so
  * its text keeps well over 4.5:1 on the primary blue of either theme.
  */
 function crashPalette() {
+  const chosen = storedTheme();
   const dark =
-    typeof window !== "undefined" &&
-    typeof window.matchMedia === "function" &&
-    window.matchMedia("(prefers-color-scheme: dark)").matches;
+    chosen === "dark" ||
+    (chosen === null &&
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-color-scheme: dark)").matches);
   return dark
     ? {
         background: "#121417",

@@ -53,7 +53,9 @@ import csv
 import io
 import json
 import sqlite3
+import threading
 import unicodedata
+from datetime import datetime
 from typing import Any, Literal
 
 from app.core.database import DatabaseManager
@@ -80,13 +82,22 @@ _RECORD_COUNTS = ", ".join(
 _IDS_PER_QUERY = 500
 
 
+def _local_time(stored: Any) -> str:
+    """The moment in this computer's own time, the day a person saw the run finish."""
+    try:
+        moment = datetime.fromisoformat(str(stored))
+    except ValueError:
+        return str(stored)
+    return moment.astimezone().isoformat() if moment.tzinfo else moment.isoformat()
+
+
 def _timeline(runs: list[dict[str, Any]]) -> dict[str, Any]:
     """The newest periods with a run: months, or days while everything is in one month."""
 
     def periods(length: int, limit: int) -> list[dict[str, Any]]:
         points: dict[str, dict[str, Any]] = {}
         for run in runs:
-            start = str(run["execution_date"])[:length]
+            start = _local_time(run["execution_date"])[:length]
             point = points.setdefault(start, {"start": start, "sorted": 0, "duplicates": 0})
             point["sorted"] += run["sorted"]
             point["duplicates"] += run["duplicates"]
@@ -103,6 +114,8 @@ class ReportService:
         self._db = db_manager
         # A finished run never changes, so its records are counted once.
         self._counts: dict[str, dict[str, int]] = {}
+        # Listing and clearing take turns, so no list mixes before and after.
+        self._history_lock = threading.Lock()
 
     # ------------------------------------------------------------------ #
     # Single operation report                                               #
@@ -313,7 +326,7 @@ class ReportService:
             conditions.append("datetime(execution_date) >= datetime('now', ?)")
             values.append(f"-{days} days")
         where = f"WHERE {' AND '.join(conditions)}" if conditions else ""
-        with self._db._connect() as conn:
+        with self._history_lock, self._db._connect() as conn:
             if needle:
                 # LIKE folds only ASCII and would see the JSON-escaped root paths.
                 conn.create_function(
@@ -383,10 +396,11 @@ class ReportService:
 
     def _clear_all_history_sync(self) -> dict[str, Any]:
         """Synchronous core for clear_all_history — must be called via asyncio.to_thread."""
-        with self._db._connect() as conn:
-            conn.execute("DELETE FROM file_operations")
-            conn.execute("DELETE FROM operations")
-        self._counts.clear()
+        with self._history_lock:
+            with self._db._connect() as conn:
+                conn.execute("DELETE FROM file_operations")
+                conn.execute("DELETE FROM operations")
+            self._counts.clear()
         return {"cleared": True}
 
     async def clear_all_history(self) -> dict[str, Any]:

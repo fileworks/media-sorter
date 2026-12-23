@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from app.core.log_queue import subscribe, unsubscribe
 from app.services.run_log import publish_file_lines, publish_phase
 
@@ -32,7 +34,9 @@ def test_each_file_and_phase_becomes_one_line() -> None:
     assert failed["context"]["error"] == "disk full"
 
 
-def test_the_lines_with_file_names_stay_out_of_the_log_file(caplog) -> None:
+def test_the_lines_with_file_names_stay_out_of_the_log_file(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     publish_file_lines([_record("success")])
     assert "a.jpg" not in caplog.text
 
