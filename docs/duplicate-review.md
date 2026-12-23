@@ -20,6 +20,12 @@ retention decision. Choosing a new representative quarantines nothing.
 `executable_members` only ever returns mutating outcome kinds. A handcrafted API request
 meets the same guard the UI does — the API test suite asserts exactly that.
 
+**Only configured folders take part.** The catalog and the destination index remember
+every folder they ever saw. Groups, preview and run use only the roots of the current
+configuration, without skipped roots and excluded folders. A preview item whose content a
+reference already holds has the status `already_in_destination` with
+`covered_by: "reference"`; for the destination it is `covered_by: "destination"`.
+
 ## Facts, and the absence of facts
 
 `FactValue` is either known or explicitly not, with the reason attached. An unknown

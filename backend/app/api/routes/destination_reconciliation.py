@@ -52,7 +52,7 @@ async def compare_destination(
         raise ValueError("destination is required")
     return await asyncio.to_thread(
         container.destination_reconciliation_service.compare_paged,
-        library.inputs[0].canonical_path,
+        [root.canonical_path for root in library.inputs],
         library.destination.canonical_path,
         config,
         input_available=body.input_available,

@@ -66,7 +66,7 @@ def companion_coverage(
     if would_be is not None and found != would_be and same_content(primary, would_be):
         # Several identical files exist; this unit's own name is the better witness.
         found = would_be
-    if is_within(destination_root / CONTEXTUAL_COPY_FOLDER, found) or _is_own_placement(
+    if is_within(destination_root / CONTEXTUAL_COPY_FOLDER, found) or is_own_placement(
         # The index never offers a set-aside copy. A match among them was looked
         # up under this unit's own name.
         primary,
@@ -128,7 +128,7 @@ def _compare(
     return compared
 
 
-def _is_own_placement(
+def is_own_placement(
     primary: Path, companions: Sequence[Path], found: Path, would_be: Path | None
 ) -> bool:
     """Whether an earlier run of this unit put ``found`` there.

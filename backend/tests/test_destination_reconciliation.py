@@ -46,7 +46,8 @@ def test_reconciliation_classifies_matched_missing_misplaced_and_inert_extra(
     missing = source / "missing.jpg"
     misplaced = source / "misplaced.jpg"
     _photo(matched)
-    _photo(missing)
+    # Content of its own: an identical file would already be covered by the first.
+    _photo(missing, "2024:01:03 10:00:00")
     _photo(misplaced)
     correct = destination / "2024" / "01"
     correct.mkdir(parents=True)
