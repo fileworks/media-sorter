@@ -35,6 +35,7 @@ from app.core.exceptions import ConflictError, PlanAuthorizationError
 from app.core.integrity import MutationActionKind, SourceEffect
 from app.core.paths import path_identity_key
 from app.core.provenance import OutcomeProvenance
+from app.utils.path_utils import is_windows_system_directory
 
 PlannedDisposition = Literal[
     "sort",
@@ -241,6 +242,10 @@ def _destination_entries(
             if entry.is_symlink():
                 yield entry, relative, f"link:{relative}:{os.readlink(path)}"
             elif entry.is_dir(follow_symlinks=False):
+                if is_windows_system_directory(path):
+                    # Windows keeps these for itself: they are often unreadable
+                    # and change without the library changing.
+                    continue
                 # Empty directories are real destination occupants. A newly
                 # created one can block a planned file path, and a rename or
                 # deletion is still freshness drift even when it has no files.
@@ -568,11 +573,12 @@ class FrozenSortPlan(BaseModel):
                         "missing_path": planned_keeper,
                     },
                 )
-            for index in group_indices:
-                if draft.actions[index].keeper_path in idle:
-                    raise _unsupported_no_action(
-                        anchors[str(draft.actions[index].keeper_path)], reviewed.keep
-                    )
+            if idle:
+                # A file that needs no transfer, for example because the library
+                # already has it, cannot be set aside: nobody planned that.
+                raise _unsupported_no_action(
+                    anchors[next(source for source in members if source in idle)], reviewed.keep
+                )
 
             planned_index = _planned_keeper_index(draft, reviewed)
             if planned_index is None or (
@@ -660,6 +666,19 @@ def _unsupported_no_action(anchor: PlannedNoAction, keep: str) -> ConflictError:
     )
 
 
+def _unit_key(action: FrozenSortAction) -> tuple[str, str] | None:
+    """Which media unit an action belongs to, unique across all inputs.
+
+    The stored unit id names a unit within its own input. Two cameras that
+    number alike therefore share ids, and their sidecars must not be mixed.
+    A unit never spans folders, so its folder tells them apart, for plans
+    written before ``source_root`` was recorded as well.
+    """
+    if action.unit_id is None:
+        return None
+    return os.path.dirname(action.source_path), action.unit_id
+
+
 class _PlanDraft:
     """The actions while Review's decisions are applied, indexed once.
 
@@ -671,12 +690,13 @@ class _PlanDraft:
     def __init__(self, actions: Sequence[FrozenSortAction]) -> None:
         self.actions = list(actions)
         self._primaries: dict[str, int] = {}
-        self._units: dict[str, list[int]] = {}
+        self._units: dict[tuple[str, str], list[int]] = {}
         for index, action in enumerate(self.actions):
             if action.companion_role is None:
                 self._primaries.setdefault(action.source_path, index)
-            if action.unit_id is not None:
-                self._units.setdefault(action.unit_id, []).append(index)
+            key = _unit_key(action)
+            if key is not None:
+                self._units.setdefault(key, []).append(index)
         #: Actions a decision withdrew. Indices stay valid until `result`.
         self.dropped: set[int] = set()
         self._reserved: CountedReservations | None = None
@@ -705,13 +725,14 @@ class _PlanDraft:
             )
         return index
 
-    def companions(self, unit_id: str | None) -> list[int]:
-        """Every companion action travelling with one unit."""
-        if unit_id is None:
+    def companions(self, primary: FrozenSortAction) -> list[int]:
+        """Every companion action travelling with this file."""
+        key = _unit_key(primary)
+        if key is None:
             return []
         return [
             index
-            for index in self._units.get(unit_id, ())
+            for index in self._units.get(key, ())
             if self.actions[index].companion_role is not None
         ]
 
@@ -733,7 +754,7 @@ class _PlanDraft:
             reserved,
             source=Path(primary.source_path),
             companions=[
-                Path(self.actions[index].source_path) for index in self.companions(primary.unit_id)
+                Path(self.actions[index].source_path) for index in self.companions(primary)
             ],
         )
 
@@ -743,9 +764,9 @@ class _PlanDraft:
     def _members(self, primary_indices: Sequence[int]) -> set[int]:
         members = set(primary_indices)
         for index in primary_indices:
-            unit_id = self.actions[index].unit_id
-            if unit_id is not None:
-                members.update(self._units[unit_id])
+            key = _unit_key(self.actions[index])
+            if key is not None:
+                members.update(self._units[key])
         return members
 
 
@@ -773,9 +794,9 @@ def _planned_keeper_index(draft: _PlanDraft, reviewed: ReviewedSet) -> int | Non
     return None
 
 
-def _companion_roles(draft: _PlanDraft, unit_id: str | None) -> list[str]:
-    """Every companion travelling with one unit, by role."""
-    return sorted(str(draft.actions[index].companion_role) for index in draft.companions(unit_id))
+def _companion_roles(draft: _PlanDraft, primary: FrozenSortAction) -> list[str]:
+    """Every companion travelling with one file, by role."""
+    return sorted(str(draft.actions[index].companion_role) for index in draft.companions(primary))
 
 
 def _refuse_incompatible_units(
@@ -793,8 +814,8 @@ def _refuse_incompatible_units(
     Duplicate primaries retain their unit ids, so both sides can be compared and
     their companions can be rewritten atomically with the selected primary.
     """
-    promoted_roles = _companion_roles(draft, promoted.unit_id)
-    demoted_roles = _companion_roles(draft, demoted.unit_id)
+    promoted_roles = _companion_roles(draft, promoted)
+    demoted_roles = _companion_roles(draft, demoted)
     if promoted_roles != demoted_roles:
         raise ConflictError(
             "These copies do not carry the same companion files, so one cannot take "
@@ -994,7 +1015,7 @@ def _companions_follow(draft: _PlanDraft, primary_indices: Sequence[int]) -> Non
     """Send every companion beside the place its primary was just given."""
     for primary_index in primary_indices:
         primary = draft.actions[primary_index]
-        for index in draft.companions(primary.unit_id):
+        for index in draft.companions(primary):
             companion = draft.actions[index]
             destination = companion_destination(
                 Path(primary.reviewed_destination_path),
@@ -1081,7 +1102,10 @@ def build_impact(
     from duplicate decisions cannot count differently.
     """
     quarantines = [action for action in actions if action.kind == "quarantine"]
-    primary_units = [action.unit_id for action in actions if action.companion_role is None]
+    primaries = [action for action in actions if action.companion_role is None]
+    companion_only = {_unit_key(action) for action in actions} - {
+        _unit_key(action) for action in primaries
+    }
     sortable_primaries = sum(
         action.disposition == "sort" and action.companion_role is None for action in actions
     )
@@ -1090,8 +1114,7 @@ def build_impact(
         # Companions are separate actions but remain part of their primary's
         # group, so preflight must not count them twice. A companion added to an
         # already sorted unit has no primary action and counts for itself.
-        actionable_groups=len(primary_units)
-        + len({action.unit_id for action in actions} - set(primary_units)),
+        actionable_groups=len(primaries) + len(companion_only),
         copy_count=sum(action.kind == "copy" for action in actions),
         move_count=sum(action.kind == "move" for action in actions),
         quarantine_count=len(quarantines),

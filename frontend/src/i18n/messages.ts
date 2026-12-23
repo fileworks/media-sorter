@@ -144,6 +144,8 @@ export const en = {
   "review.stack.baselineHelp":
     "A baseline copy is compared against and never changed, so it always wins.",
   "review.resolve.alreadyKeeper": "This copy is already the keeper.",
+  "review.resolve.cannotKeep":
+    "Another copy already stays where it is and cannot be set aside. Keep that copy, or mark the set as not duplicates.",
   "review.detail.noPrevious": "This is the first file in the current scope.",
   "review.detail.noNext": "This is the last file in the current scope.",
   "review.viewer.alreadyFit": "The image already fits the window.",
@@ -153,6 +155,7 @@ export const en = {
   "review.reason.junk": "Matched the junk filter.",
   "review.reason.junkBecause": "Matched the junk filter: {rule}.",
   "review.reason.alreadyThere": "An identical file is already at the destination.",
+  "review.reason.inReference": "An identical file is already in a reference folder.",
   "review.reason.duplicatePending": "Still being compared — the run will not move it until it is.",
   "review.reason.duplicatePlain": "A duplicate of a file already in this run.",
   "review.reason.duplicateKeeper":
@@ -808,6 +811,7 @@ export const en = {
     "Files in these places are not part of this plan and stay where they are.",
   "plan.unscanned.hidden": "Hidden folder",
   "plan.unscanned.windowsSystem": "Windows system folder",
+  "plan.unscanned.configuredFolder": "Link into another folder of this library",
   "plan.unscanned.unreadable": "Could not be read",
   "plan.unscanned.more": "{count} more paths are not listed here.",
   "plan.checks": "Safety checks",
@@ -1399,6 +1403,8 @@ export const en = {
     "Members without a usable modification date are excluded from this date proposal.",
   "review.resolve.rationale.limitation.undatedLast":
     "Unknown modification dates remain unknown and rank after known dates.",
+  "review.resolve.rationale.limitation.staysInPlace":
+    "At least one copy already stays where it is, so the rule only considered copies that can be kept.",
   "review.compare.unit.standalone": "Standalone file",
   "review.compare.unit.primary": "Main photo/video: associated files follow its destination.",
   "review.compare.unit.member": "Associated file: follows its main photo/video.",
@@ -1437,6 +1443,7 @@ export const en = {
   "review.plannedStatus.suspiciousDate": "Will be set aside because the date is suspicious",
   "review.plannedStatus.futureDate": "Will be set aside because the date is in the future",
   "review.plannedStatus.alreadyThere": "Already exists at the destination",
+  "review.plannedStatus.inReference": "Already exists in a reference folder",
   "review.plannedStatus.unreadable": "Could not be read",
   "review.plannedStatus.baseline": "Protected reference copy",
   "review.plannedStatus.unknown": "Planned result unknown",
@@ -1862,6 +1869,8 @@ export const de: Record<MessageKey, string> = {
   "review.stack.baselineHelp":
     "Eine Referenzkopie wird nur verglichen und nie verändert, sie gewinnt daher immer.",
   "review.resolve.alreadyKeeper": "Diese Kopie wird bereits behalten.",
+  "review.resolve.cannotKeep":
+    "Eine andere Kopie bleibt bereits an ihrem Ort und kann nicht beiseitegelegt werden. Behalte jene Kopie oder markiere die Gruppe als „keine Duplikate“.",
   "review.detail.noPrevious": "Dies ist die erste Datei im aktuellen Bereich.",
   "review.detail.noNext": "Dies ist die letzte Datei im aktuellen Bereich.",
   "review.viewer.alreadyFit": "Das Bild passt bereits ins Fenster.",
@@ -1871,6 +1880,7 @@ export const de: Record<MessageKey, string> = {
   "review.reason.junk": "Vom Ausschussfilter erfasst.",
   "review.reason.junkBecause": "Vom Ausschussfilter erfasst: {rule}.",
   "review.reason.alreadyThere": "Eine identische Datei liegt bereits im Zielordner.",
+  "review.reason.inReference": "Eine identische Datei liegt bereits in einem Referenzordner.",
   "review.reason.duplicatePending":
     "Wird noch verglichen — bis dahin verschiebt der Durchlauf sie nicht.",
   "review.reason.duplicatePlain": "Ein Duplikat einer Datei aus diesem Durchlauf.",
@@ -2549,6 +2559,7 @@ export const de: Record<MessageKey, string> = {
     "Dateien an diesen Orten gehören nicht zu diesem Plan und bleiben, wo sie sind.",
   "plan.unscanned.hidden": "Versteckter Ordner",
   "plan.unscanned.windowsSystem": "Windows-Systemordner",
+  "plan.unscanned.configuredFolder": "Verknüpfung in einen anderen Ordner dieser Bibliothek",
   "plan.unscanned.unreadable": "Nicht lesbar",
   "plan.unscanned.more": "{count} weitere Pfade sind hier nicht aufgeführt.",
   "plan.checks": "Sicherheitsprüfungen",
@@ -3165,6 +3176,8 @@ export const de: Record<MessageKey, string> = {
     "Dateien ohne verwendbares Änderungsdatum sind von diesem Datumsvorschlag ausgeschlossen.",
   "review.resolve.rationale.limitation.undatedLast":
     "Unbekannte Änderungsdaten bleiben unbekannt und folgen auf bekannte Daten.",
+  "review.resolve.rationale.limitation.staysInPlace":
+    "Mindestens eine Kopie bleibt bereits an ihrem Ort. Die Regel hat daher nur Kopien berücksichtigt, die behalten werden können.",
   "review.compare.unit.standalone": "Eigenständige Datei",
   "review.compare.unit.primary": "Hauptfoto/-video: Begleitdateien folgen seiner Zielentscheidung.",
   "review.compare.unit.member": "Begleitdatei: folgt ihrem Hauptfoto/-video.",
@@ -3202,6 +3215,7 @@ export const de: Record<MessageKey, string> = {
   "review.plannedStatus.suspiciousDate": "Wird wegen auffälligen Datums beiseitegelegt",
   "review.plannedStatus.futureDate": "Wird wegen zukünftigen Datums beiseitegelegt",
   "review.plannedStatus.alreadyThere": "Ist bereits im Ziel vorhanden",
+  "review.plannedStatus.inReference": "Ist bereits in einem Referenzordner vorhanden",
   "review.plannedStatus.unreadable": "Konnte nicht gelesen werden",
   "review.plannedStatus.baseline": "Geschützte Referenzkopie",
   "review.plannedStatus.unknown": "Geplantes Ergebnis unbekannt",

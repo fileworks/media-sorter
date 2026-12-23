@@ -39,7 +39,7 @@ from app.services.duplicate_service import (
 from app.services.filesystem_service import TraversalIssue
 from app.services.verified_transfer import stream_sha256
 from app.utils.media_utils import is_image, is_media, is_video
-from app.utils.path_utils import is_windows_system_directory
+from app.utils.path_utils import is_directory_link, is_windows_system_directory
 
 if TYPE_CHECKING:
     from app.background_tasks.task_manager import Task
@@ -466,12 +466,20 @@ class DedupIndex:
         results: list[Path] = []
         issues: list[TraversalIssue] = []
         stack: list[tuple[Path, bool]] = [(dest_root, True)]
+        # Linked folders wait until every real one was read, so a file is
+        # recorded under its real name and a link cycle ends where it began.
+        links: list[Path] = []
+        visited: set[tuple[int, int]] = set()
         excluded = {_scope_key(path) for path in exclusions}
-        while stack:
-            current, is_root = stack.pop()
+        while stack or links:
+            current, is_root = stack.pop() if stack else (links.pop(), False)
             if cancel_event is not None and cancel_event.is_set():
                 return results, issues, True
             try:
+                marker = current.stat()
+                if (marker.st_dev, marker.st_ino) in visited:
+                    continue
+                visited.add((marker.st_dev, marker.st_ino))
                 entries: list[Path] = []
                 for entry in current.iterdir():
                     if cancel_event is not None and cancel_event.is_set():
@@ -502,7 +510,10 @@ class DedupIndex:
                         if is_media(entry):
                             results.append(entry)
                     elif entry.is_dir() and not is_windows_system_directory(entry):
-                        stack.append((entry, False))
+                        if is_directory_link(entry):
+                            links.append(entry)
+                        else:
+                            stack.append((entry, False))
                 except OSError as exc:
                     issues.append(TraversalIssue(str(entry), type(exc).__name__, str(exc)))
         return sorted(results), issues, False

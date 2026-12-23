@@ -268,9 +268,9 @@ export function ReviewScreen({
     () =>
       new Map(
         surface.rows.flatMap((row) =>
-          rowMemberships(row).map(
-            (stack) => [`${stack.id}\0${row.source}`, stack.memberId] as const,
-          ),
+          rowMemberships(row)
+            .filter((stack) => !stack.cannotKeep)
+            .map((stack) => [`${stack.id}\0${row.source}`, stack.memberId] as const),
         ),
       ),
     [surface.rows],
@@ -356,8 +356,10 @@ export function ReviewScreen({
             unitWarnings: row.unitWarnings,
             destination: row.destination,
             plannedStatus: row.status,
+            coveredBy: row.coveredBy,
+            cannotKeep: row.stack?.cannotKeep,
           }
-        : comparableFromRow(row);
+        : { ...comparableFromRow(row), cannotKeep: row.stack?.cannotKeep };
     },
     [groupFor],
   );
@@ -1090,6 +1092,8 @@ export function ReviewScreen({
             detailSet !== null &&
             !detailSet.hasBaseline &&
             detailRow.stack !== null &&
+            detailSet.rows.find((row) => row.source === detailRow.source)?.stack?.cannotKeep !==
+              true &&
             detailRow.status !== "baseline"
               ? () => {
                   chooseKeeperBySource(detailSet.id, detailRow.source);

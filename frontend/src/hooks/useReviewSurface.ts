@@ -8,6 +8,7 @@ import {
   withKeepAll,
   withKeeper,
   withKeepers,
+  decisionFits,
   type DecisionSet,
   type DuplicateDecision,
 } from "@/lib/duplicateDecisions";
@@ -425,12 +426,14 @@ export function useReviewSurface(
             .filter((member) => member.role !== "reference")
             .map((member) => [member.member_id, member.observed_path]),
         ),
+        keepable: group.keepable_member_ids,
       });
     }
     for (const set of planDuplicateSets(result.items)) {
       sets.set(set.id, {
         id: set.id,
         members: new Map(set.memberPaths.map((path) => [path, path])),
+        keepable: set.keepable,
       });
     }
     return sets;
@@ -454,12 +457,12 @@ export function useReviewSurface(
       if (current.size === 0) return current;
       const valid = [...current].filter(([id, decision]) => {
         if (protectedSetIds.has(id)) return false;
-        const members = liveSets.get(id)?.members;
+        const set = liveSets.get(id);
         // Catalog sets arrive asynchronously. Preserve their durable choices
         // until that catalog has either loaded or failed visibly; plan-derived
         // ids can be checked immediately against the frozen preview.
-        if (members === undefined) return !catalogReady && !id.startsWith("plan:");
-        return decision.kind === "keep_all" || members.has(decision.memberId);
+        if (set === undefined) return !catalogReady && !id.startsWith("plan:");
+        return decisionFits(set, decision);
       });
       return valid.length === current.size ? current : new Map(valid);
     });

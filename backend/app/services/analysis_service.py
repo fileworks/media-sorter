@@ -12,6 +12,7 @@ from app.core.config import Config
 from app.core.library_validation import validate_configured_library
 from app.core.logging_config import get_logger
 from app.core.media_units import CompanionHandling
+from app.core.root_guard import configured_roots
 from app.core.run_scope import apply_run_scope
 from app.services.filesystem_service import (
     FileSystemService,
@@ -50,6 +51,7 @@ class AnalysisService:
         excluded_roots: Sequence[str] = (),
     ) -> dict[str, Any]:
         scope = apply_run_scope(config, excluded_roots)
+        saved_roots = configured_roots(config)
         config = scope.config
         if task is not None:
             task.transition("validating")
@@ -88,6 +90,7 @@ class AnalysisService:
                 task.cancel_token if task is not None else None,
                 config.companion_handling,
                 validated_input.exclusions,
+                saved_roots,
             )
             span_start = len(traversal.files)
             root_spans.append(

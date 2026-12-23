@@ -726,6 +726,8 @@ export interface PreviewItem {
   duplicate_type?: "exact" | "perceptual" | null;
   duplicate_similarity?: number | null;
   duplicate_of?: string | null;
+  /** Where the identical file is; absent on previews saved before this existed. */
+  covered_by?: "reference" | "destination" | null;
   duplicate_evaluation?: "known" | "unknown";
   duplicate_unknown_reason?: "video_perceptual_not_computed" | null;
   /** Input root this item came from, retained for contextual-copy audit. */
@@ -962,7 +964,7 @@ export interface PreviewResult {
   /** Folders the scan deliberately never entered. Not failures, but never silent. */
   skipped_directories?: Array<{
     path: string;
-    reason: "hidden" | "windows_system";
+    reason: "hidden" | "windows_system" | "configured_folder";
   }>;
   unmatched_companions?: Array<{
     source: string;

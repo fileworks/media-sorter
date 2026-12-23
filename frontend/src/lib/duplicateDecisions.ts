@@ -96,7 +96,9 @@ function valueFormat(rung: KeeperRankingRung): "bytes" | "number" | "text" {
 function limitation(
   policy: KeeperPolicyId,
   unknownFacts: readonly RationaleMessage[],
+  staysInPlace: boolean,
 ): RationaleMessage | null {
+  if (staysInPlace) return { key: "review.resolve.rationale.limitation.staysInPlace" };
   if (unknownFacts.length === 0) return null;
   if (policy === "best_quality") {
     return { key: "review.resolve.rationale.limitation.unmeasuredQuality" };
@@ -160,7 +162,7 @@ export function keeperRationale(
         : decisiveRung === "stable_identity"
           ? { key: "review.resolve.rationale.tie.stableIdentity" }
           : { key: RUNG_KEYS[decisiveRung] },
-    limitation: limitation(policy, unknownFacts),
+    limitation: limitation(policy, unknownFacts, group.keepable_member_ids !== undefined),
     comparisons: group.members.map((member) => ({
       member: memberName(member),
       selected: member.member_id === memberId,
@@ -261,6 +263,14 @@ export function decisionState(
 export interface DecisionSet {
   id: string;
   members: ReadonlyMap<string, string>;
+  /** The only member ids that can be kept, when that is not all of them. */
+  keepable?: readonly string[];
+}
+
+/** Whether a decision names an outcome this set can have. */
+export function decisionFits(set: DecisionSet, decision: DuplicateDecision): boolean {
+  if (decision.kind === "keep_all") return true;
+  return set.members.has(decision.memberId) && (set.keepable?.includes(decision.memberId) ?? true);
 }
 
 interface Demotion {
@@ -401,8 +411,7 @@ export function usableDecisions(
   const usable = new Map(
     [...decisions].filter(([setId, decision]) => {
       const set = sets.get(setId);
-      if (set === undefined) return false;
-      return decision.kind === "keep_all" || set.members.has(decision.memberId);
+      return set !== undefined && decisionFits(set, decision);
     }),
   );
   const demotions = demotionsOf(usable, sets);

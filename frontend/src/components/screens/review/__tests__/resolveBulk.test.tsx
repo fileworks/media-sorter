@@ -6,7 +6,7 @@ import { cleanup, fireEvent, render, screen, within } from "@testing-library/rea
 
 import { ResolveQueue } from "@/components/screens/review/ResolveQueue";
 import { I18nProvider } from "@/i18n/I18nContext";
-import type { SetEntry } from "@/lib/reviewBrowse";
+import { folderKeeper, type SetEntry } from "@/lib/reviewBrowse";
 import type { ReviewRow } from "@/lib/reviewRows";
 
 vi.mock("@/components/ui/thumbnail", () => ({
@@ -311,5 +311,28 @@ describe("selection-scoped duplicate decisions", () => {
 
     expect(onKeep).not.toHaveBeenCalled();
     expect(onOpenSet).not.toHaveBeenCalled();
+  });
+});
+
+describe("a copy that cannot be kept", () => {
+  it("is not offered by the button, the number key or a folder choice", () => {
+    const entry = setEntry("library");
+    entry.rows[1].stack!.cannotKeep = true;
+    const onKeep = vi.fn();
+    const { container } = render(
+      queue([entry], { onKeep, selectedSetIds: new Set(["library"]) }, entry),
+    );
+
+    const copy = container.querySelector<HTMLElement>('[data-copy-row="/source-b/library.jpg"]')!;
+    const button = within(copy).getByRole<HTMLButtonElement>("button", { name: /^Keep/ });
+    expect(button.disabled).toBe(true);
+    expect(within(copy).getByText(/already stays where it is/)).toBeTruthy();
+
+    fireEvent.keyDown(copy, { key: "2" });
+    expect(onKeep).not.toHaveBeenCalled();
+    fireEvent.keyDown(copy, { key: "1" });
+    expect(onKeep).toHaveBeenCalledWith("library", "/source-a/library.jpg");
+    expect(folderKeeper(entry, "/source-b")).toBeNull();
+    expect(folderKeeper(entry, "/source-a")).toBe("/source-a/library.jpg");
   });
 });

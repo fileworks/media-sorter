@@ -123,6 +123,26 @@ describe("duplicate comparison", () => {
     expect(onKeep).toHaveBeenCalledWith("b");
   });
 
+  it("does not offer a copy the run could not keep", () => {
+    render(
+      <I18nProvider initialLocale="en">
+        <CompareModal
+          a={file("a", facts({ width: 2000, height: 3000 }))}
+          b={{ ...file("b", facts({ width: 1000, height: 1500 })), cannotKeep: true }}
+          keeperId={null}
+          setId="set-1"
+          onKeep={() => undefined}
+          onKeepBoth={() => undefined}
+          onClose={() => undefined}
+        />
+      </I18nProvider>,
+    );
+
+    const choice = (name: RegExp) => screen.getByRole<HTMLInputElement>("radio", { name });
+    expect(choice(/A.*a\.jpg/).disabled).toBe(false);
+    expect(choice(/B.*b\.jpg.*cannot be set aside/).disabled).toBe(true);
+  });
+
   it("names set navigation buttons even when their visible labels are hidden", () => {
     render(
       <I18nProvider initialLocale="en">

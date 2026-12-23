@@ -187,11 +187,11 @@ describe("completed preview recovery", () => {
     expect(recover).not.toHaveBeenCalled();
   });
 
-  it("drops the Review snapshots of a plan it has just refused", async () => {
+  it.each(["stale_recovery", "stale_plan_scope"])("drops a plan refused as %s", async (reason) => {
     store(preview());
     localStorage.setItem("mediasort_review_state:plan-current", "{}");
     localStorage.setItem("mediasort_review_stop:plan-current", "review");
-    vi.spyOn(api, "recoverSortPlan").mockRejectedValue(refusedBecause("stale_recovery"));
+    vi.spyOn(api, "recoverSortPlan").mockRejectedValue(refusedBecause(reason));
 
     const { result } = renderHook(() => usePreview(), { wrapper: wrapper() });
 

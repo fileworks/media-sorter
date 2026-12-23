@@ -25,6 +25,7 @@ from app.core.library_validation import validate_configured_library
 from app.core.logging_config import get_logger
 from app.core.paths import resolve_app_paths
 from app.core.plan_store import InvalidPlanStoreError, PlanStore, StoredPlan, store_for_state_root
+from app.core.root_guard import configured_roots
 from app.core.run_scope import apply_run_scope
 from app.core.sort_plan import (
     PLANNED_QUARANTINE_STATUSES,
@@ -269,6 +270,7 @@ class PreviewService:
         0%.
         """
         scope = apply_run_scope(config, excluded_roots)
+        saved_roots = await asyncio.to_thread(configured_roots, config)
         config = scope.config
         # Phase 1 — directory scan (no incremental count available, so the UI
         # shows an indeterminate "Scanning folder…" bar).
@@ -293,6 +295,7 @@ class PreviewService:
             cancel_token=task.cancel_token if task is not None else None,
             task=task,
             companion_handling=config.companion_handling,
+            configured_roots=saved_roots,
         )
         traversal = enumerated.result
         root_of = enumerated.root_of

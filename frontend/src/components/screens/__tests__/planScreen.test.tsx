@@ -90,14 +90,16 @@ describe("PlanScreen unscanned paths", () => {
       skipped_directories: [
         { path: "D:/in/.phone", reason: "hidden" },
         { path: "D:/$RECYCLE.BIN", reason: "windows_system" },
+        { path: "D:/in/link", reason: "configured_folder" },
       ],
     });
 
-    expect(screen.getByText("3 paths were not scanned")).toBeTruthy();
+    expect(screen.getByText("4 paths were not scanned")).toBeTruthy();
     expect(screen.getByText("D:/in/too-long.jpg")).toBeTruthy();
     expect(screen.getByText("D:/in/.phone")).toBeTruthy();
     expect(screen.getByText("Hidden folder")).toBeTruthy();
     expect(screen.getByText("Windows system folder")).toBeTruthy();
+    expect(screen.getByText("Link into another folder of this library")).toBeTruthy();
   });
 
   it("says nothing when the scan reached everything", () => {

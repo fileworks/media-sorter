@@ -249,7 +249,7 @@ export function DetailView({
                   unknown: row.destination === null,
                   path: row.destination !== null,
                 },
-                { id: "result", value: plannedStatusLabel(row.status, t) },
+                { id: "result", value: plannedStatusLabel(row.status, t, row.coveredBy) },
                 { id: "reason", value: t(row.reason.key, row.reason.params) },
                 { id: "category", value: row.category ?? unknown, unknown: row.category === null },
                 {

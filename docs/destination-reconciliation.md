@@ -9,6 +9,11 @@ Reconciliation compares all configured inputs directionally against the organize
 destination. It does not merge two libraries and never treats destination-only content
 as unwanted.
 
+Reconciliation sees what a run would see. Folder exclusions, exclude patterns, size limits,
+hidden folders, scan depth and Windows system folders apply to the inputs, so an excluded
+file is never reported as missing. In the destination, only its own exclusions and Windows
+system folders are left out. Linked folders are not entered.
+
 Each media unit receives one classification:
 
 - **matched** — byte identity is confirmed for the main file and every companion, and
@@ -45,7 +50,8 @@ relocation by the backend.
 
 Selected safe findings become the ordinary immutable copy manifest. The planner rechecks
 source and destination fingerprints and rejects drift. It also rejects a report whose
-settings, input folders or destination no longer match the configured library, and any
+settings, exclusions, input folders or destination no longer match the configured library,
+a file the input now leaves out, and any
 action that would write into a protected reference. Execution remains the same
 standard impact-summary, action-journal, and verified-transfer workflow; reconciliation
 does not introduce another mutation mechanism.

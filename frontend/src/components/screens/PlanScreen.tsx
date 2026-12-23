@@ -18,6 +18,12 @@ interface PlanScreenProps {
 
 const MAX_LISTED_PATHS = 200;
 
+const SKIPPED_REASON_KEYS = {
+  hidden: "plan.unscanned.hidden",
+  windows_system: "plan.unscanned.windowsSystem",
+  configured_folder: "plan.unscanned.configuredFolder",
+} as const;
+
 /** Every place whose files are missing from the plan, and why. */
 function UnscannedPaths({ result }: { result: PreviewResult }) {
   const { t, tCount } = useI18n();
@@ -28,8 +34,7 @@ function UnscannedPaths({ result }: { result: PreviewResult }) {
     })),
     ...(result.skipped_directories ?? []).map((folder) => ({
       path: folder.path,
-      reason:
-        folder.reason === "hidden" ? t("plan.unscanned.hidden") : t("plan.unscanned.windowsSystem"),
+      reason: t(SKIPPED_REASON_KEYS[folder.reason]),
     })),
   ];
   if (rows.length === 0) return null;

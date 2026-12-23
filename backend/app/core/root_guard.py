@@ -8,11 +8,14 @@ roots can change in between.
 
 from __future__ import annotations
 
+import os
 from collections.abc import Sequence
 from pathlib import Path
 
 from app.core.config import Config
+from app.core.exceptions import SourceUnavailableError
 from app.core.integrity import MutationManifest
+from app.core.library_profiles import LibraryProfile
 from app.utils.path_utils import canonicalize_target, path_relationship
 
 
@@ -25,7 +28,30 @@ def protected_roots(config: Config) -> tuple[Path, ...]:
     profile = config.library_profile
     if profile is None:
         return ()
-    return tuple(canonicalize_target(root.path) for root in profile.references)
+    return tuple(_canonical(root.path) for root in profile.references)
+
+
+def configured_roots(config: Config) -> tuple[Path, ...]:
+    """Every folder of the saved library, whatever its role.
+
+    Taken from the saved configuration, not from one run's scope: a folder that
+    is skipped for a run is out of the comparison, and nothing else changes.
+    """
+    profile = config.library_profile or LibraryProfile.from_legacy(
+        source_directory=config.source_directory,
+        target_directory=config.target_directory,
+        copy_instead_of_move=config.copy_instead_of_move,
+    )
+    return tuple(_canonical(root.path) for root in profile.roots if root.path.strip())
+
+
+def _canonical(path: str) -> Path:
+    try:
+        return canonicalize_target(path)
+    except SourceUnavailableError:
+        # A drive that cannot be inspected keeps its configured name; leaving
+        # it out would drop its protection instead.
+        return Path(os.path.abspath(Path(path).expanduser()))
 
 
 def is_within(root: Path, path: Path) -> bool:

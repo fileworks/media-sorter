@@ -39,6 +39,7 @@ from app.core.media_units import (
     UnmatchedCompanion,
     bind_media_units,
 )
+from app.core.root_guard import is_within
 from app.services.verified_transfer import TransferResult, transfer_path
 
 # The media extension registries live in app.utils.media_utils (the single source
@@ -60,6 +61,7 @@ from app.utils.media_utils import (
     is_size_included,
 )
 from app.utils.path_utils import (
+    is_directory_link,
     is_excluded_by_pattern,
     is_windows_system_directory,
     path_relationship,
@@ -382,7 +384,7 @@ class SkippedDirectory:
     """
 
     path: str
-    reason: Literal["hidden", "windows_system"]
+    reason: Literal["hidden", "windows_system", "configured_folder"]
 
     def to_dict(self) -> dict[str, str]:
         return {"path": self.path, "reason": self.reason}
@@ -400,6 +402,12 @@ def _uninspectable_entry(entry: Path, exc: OSError) -> TraversalIssue:
             f"limit; move it to a shorter path or enable long paths ({exc})"
         )
     return TraversalIssue(str(entry), type(exc).__name__, message)
+
+
+def _leads_into(entry: Path, roots: Sequence[Path]) -> bool:
+    """Whether following the link ``entry`` would reach one of ``roots``."""
+    target = entry.resolve(strict=False)
+    return any(is_within(root, target) or is_within(target, root) for root in roots)
 
 
 def is_within_any(path: Path, roots: Sequence[Path]) -> bool:
@@ -503,6 +511,7 @@ class FileSystemService:
         cancel_token: CancellationToken | None = None,
         task: Task | None = None,
         companion_handling: CompanionHandling = "keep_with_primary",
+        configured_roots: Sequence[Path] = (),
     ) -> MultiRootTraversal:
         """Enumerate every configured input root as one merged result.
 
@@ -510,6 +519,10 @@ class FileSystemService:
         layout, quarantine structure, and per-root exclusions stay correct no
         matter how many libraries are being merged. One unreadable root
         contributes its issues without stopping the others.
+
+        ``configured_roots`` are all folders of the saved library. A link inside
+        an input is followed, except into one of those: a reference must not be
+        reachable as if it were an input, not even when it is skipped.
         """
         merged = TraversalResult()
         root_of: dict[Path, Path] = {}
@@ -529,6 +542,7 @@ class FileSystemService:
                     task=task,
                     companion_handling=companion_handling,
                     exclusions=exclusions,
+                    configured_roots=configured_roots,
                 )
             except (MediaSortException, OSError) as exc:
                 # A disconnected or unreadable root is reported as a partial
@@ -578,6 +592,7 @@ class FileSystemService:
         task: Task | None = None,
         companion_handling: CompanionHandling = "keep_with_primary",
         exclusions: tuple[Path, ...] = (),
+        configured_roots: Sequence[Path] = (),
     ) -> TraversalResult:
         """Enumerate eligible media with cancellation and partial-error details."""
         result = await asyncio.to_thread(
@@ -591,6 +606,7 @@ class FileSystemService:
             cancel_token,
             companion_handling,
             exclusions,
+            configured_roots,
         )
         if task is not None and result.issues:
             task.mark_partial([issue.to_dict() for issue in result.issues])
@@ -617,6 +633,7 @@ class FileSystemService:
         cancel_token: CancellationToken | None,
         companion_handling: CompanionHandling = "keep_with_primary",
         exclusions: tuple[Path, ...] = (),
+        configured_roots: Sequence[Path] = (),
     ) -> TraversalResult:
         result = TraversalResult()
         self._walk_result(
@@ -632,6 +649,11 @@ class FileSystemService:
             cancel_token,
             exclusions,
             is_root=True,
+            # A link must not lead around an exclusion either.
+            off_limits=(
+                *exclusions,
+                *(item for item in configured_roots if path_relationship(item, root) != "equal"),
+            ),
         )
         result.units, result.unmatched_companions = bind_media_units(
             result.files + result.companion_candidates,
@@ -656,6 +678,7 @@ class FileSystemService:
         *,
         is_root: bool,
         visited: set[tuple[int, int]] | None = None,
+        off_limits: tuple[Path, ...] = (),
     ) -> None:
         if cancel_token is not None and cancel_token.is_set():
             result.cancelled = True
@@ -719,7 +742,9 @@ class FileSystemService:
                 # Not `is_file()`/`is_dir()`: both answer False for an entry that
                 # cannot be inspected (an over-long Windows path, a dangling
                 # link), which dropped the file without a trace.
-                mode = entry.stat().st_mode
+                observed = entry.stat()
+                mode = observed.st_mode
+                linked = bool(off_limits) and is_directory_link(entry)
             except OSError as exc:
                 if exclusions and is_within_any(entry, exclusions):
                     result.excluded_directories += 1
@@ -731,6 +756,10 @@ class FileSystemService:
                 continue
             is_file_entry = stat.S_ISREG(mode)
             is_dir_entry = stat.S_ISDIR(mode)
+
+            if linked and _leads_into(entry, off_limits):
+                result.skipped_directories.append(SkippedDirectory(str(entry), "configured_folder"))
+                continue
 
             if is_file_entry:
                 if exclusions and is_within_any(entry, exclusions):
@@ -754,20 +783,16 @@ class FileSystemService:
                     result.excluded_by_pattern += 1
                     continue
                 # Check size filters
-                try:
-                    size = entry.stat().st_size
-                    if not is_size_included(size, min_file_size_kb, max_file_size_mb):
-                        too_small = min_file_size_kb is not None and size < min_file_size_kb * 1024
-                        logger.debug(
-                            "Skipping file",
-                            reason="small" if too_small else "large",
-                            path=str(entry),
-                            size=size,
-                        )
-                        result.excluded_by_size += 1
-                        continue
-                except OSError as exc:
-                    result.issues.append(TraversalIssue(str(entry), type(exc).__name__, str(exc)))
+                size = observed.st_size
+                if not is_size_included(size, min_file_size_kb, max_file_size_mb):
+                    too_small = min_file_size_kb is not None and size < min_file_size_kb * 1024
+                    logger.debug(
+                        "Skipping file",
+                        reason="small" if too_small else "large",
+                        path=str(entry),
+                        size=size,
+                    )
+                    result.excluded_by_size += 1
                     continue
                 if is_media(entry):
                     result.files.append(entry)
@@ -815,6 +840,7 @@ class FileSystemService:
                     exclusions,
                     is_root=False,
                     visited=visited,
+                    off_limits=off_limits,
                 )
 
     def _walk(

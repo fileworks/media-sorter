@@ -76,6 +76,8 @@ export interface RowStack {
   proposalPolicy: import("@/services/api").KeeperPolicyId | null;
   proposalRationale?: import("@/lib/duplicateDecisions").KeeperRationale | null;
   protected?: boolean;
+  /** Another member needs no transfer and cannot be set aside for this one. */
+  cannotKeep?: boolean;
   /** Group similarity as a percentage; exact matches are always 100. */
   similarity?: number | null;
 }
@@ -89,6 +91,8 @@ export interface ReviewRow {
   /** This member's own path before a duplicate decision makes it follow a keeper. */
   wouldBeDestination: string | null;
   status: RowStatus;
+  /** For `already_there`: where the identical file is, when the plan says so. */
+  coveredBy?: "reference" | "destination" | null;
   flags: RowFlag[];
   sizeBytes: number | null;
   date: string | null;
@@ -162,6 +166,21 @@ export function hasPlannedAction(item: PreviewItem): boolean {
     item.status !== "keep_in_place" &&
     item.status !== "review_only"
   );
+}
+
+/**
+ * The members a run can keep, or undefined when it can keep any of them.
+ *
+ * A file without a planned action stays where it is, so it cannot be set aside
+ * for another one; the backend refuses such a decision. While a set holds one,
+ * only a file that stays can be kept, or the whole set as "not duplicates".
+ */
+function keepableOnly(
+  paths: readonly string[],
+  planned: ReadonlyMap<string, boolean>,
+): string[] | undefined {
+  const staying = paths.filter((path) => planned.get(path) === false);
+  return staying.length === 0 || staying.length === paths.length ? undefined : staying;
 }
 
 // ── Building ─────────────────────────────────────────────────────────────────
@@ -247,7 +266,12 @@ function reasonOf(item: PreviewItem, stack: RowStack | null): RowReason {
         ? { key: "review.reason.junkBecause", params: { rule: item.quarantine_reason } }
         : { key: "review.reason.junk" };
     case "already_in_destination":
-      return { key: "review.reason.alreadyThere" };
+      return {
+        key:
+          item.covered_by === "reference"
+            ? "review.reason.inReference"
+            : "review.reason.alreadyThere",
+      };
     case "duplicate_unknown":
       return { key: "review.reason.duplicatePending" };
     default:
@@ -324,6 +348,8 @@ export interface PlanDuplicateSet {
   kind: "exact" | "similar";
   /** The kept copy first, when the run holds it, then the copies of it. */
   memberPaths: string[];
+  /** The only members that can be kept, when that is not all of them. */
+  keepable?: readonly string[];
 }
 
 /**
@@ -364,15 +390,23 @@ export function catalogGroupsForRun(
     });
     if (members.length < 2) continue;
     if (!members.some((member) => present.get(member.observed_path))) continue;
-    const anchor = members.some((member) => member.member_id === group.anchor_member_id)
+    const staying = keepableOnly(
+      members.map((member) => member.observed_path),
+      present,
+    );
+    const choices = staying
+      ? members.filter((member) => staying.includes(member.observed_path))
+      : members;
+    const anchor = choices.some((member) => member.member_id === group.anchor_member_id)
       ? group.anchor_member_id
-      : (members[0]?.member_id ?? null);
+      : (choices[0]?.member_id ?? null);
     scoped.push({
       ...group,
       members,
       member_count: members.length,
       total_bytes: members.reduce((total, member) => total + member.facts.size_bytes, 0),
       anchor_member_id: anchor,
+      keepable_member_ids: staying && choices.map((member) => member.member_id),
     });
   }
   return scoped;
@@ -437,6 +471,7 @@ export function planDuplicateSets(items: readonly PreviewItem[]): PlanDuplicateS
       id: `plan:${keeper}`,
       kind: planKind(perceptual, memberPaths),
       memberPaths,
+      keepable: keepableOnly(memberPaths, present),
     });
   }
   return sets;
@@ -471,7 +506,10 @@ function uncoveredPlanSets(
   for (const set of planDuplicateSets(items)) {
     if (set.memberPaths.some((path) => protectedSources.has(path))) {
       const memberPaths = set.memberPaths.filter((path) => !groupsBySource.has(path));
-      if (memberPaths.length >= 2) sets.push({ ...set, memberPaths });
+      const keepable = set.keepable?.filter((path) => memberPaths.includes(path));
+      if (memberPaths.length >= 2) {
+        sets.push({ ...set, memberPaths, keepable: keepable?.length ? keepable : undefined });
+      }
       continue;
     }
     const covering = [...(groupsBySource.get(set.memberPaths[0]) ?? [])];
@@ -541,6 +579,7 @@ function planStacks(
           proposalPolicy: proposal?.policy ?? null,
           proposalRationale: proposal?.rationale ?? null,
           protected: false,
+          cannotKeep: set.keepable !== undefined && !set.keepable.includes(source),
           origin: "plan",
           similarity,
         },
@@ -612,12 +651,14 @@ export function toReviewRows(
     decisionSets.set(group.group_id, {
       id: group.group_id,
       members: new Map(group.members.map((member) => [member.member_id, member.observed_path])),
+      keepable: group.keepable_member_ids,
     });
   }
   for (const set of planSets) {
     decisionSets.set(set.id, {
       id: set.id,
       members: new Map(set.memberPaths.map((path) => [path, path])),
+      keepable: set.keepable,
     });
   }
   const decisions = usableDecisions(normalizeDecisions(decisionInput), decisionSets);
@@ -668,6 +709,10 @@ export function toReviewRows(
         proposalPolicy: proposal?.policy ?? null,
         proposalRationale: proposal?.rationale ?? null,
         protected: member.role === "reference",
+        cannotKeep:
+          !hasBaseline &&
+          group.keepable_member_ids !== undefined &&
+          !group.keepable_member_ids.includes(member.member_id),
         origin: "catalog",
         similarity,
       });
@@ -715,6 +760,7 @@ export function toReviewRows(
             : reviewed && !distinct && !stack?.isKeeper
               ? "duplicate"
               : base,
+      coveredBy: item.covered_by ?? null,
       flags: flagsOf(item, nameCounts),
       sizeBytes: item.file_size ?? null,
       date: item.extracted_date,

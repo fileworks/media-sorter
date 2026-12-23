@@ -454,7 +454,11 @@ class SortingSupportMixin:
         missing: int = sum(record["status"] == "failed" for record in unprocessed)
         stats["failed"] += missing
         stats["incomplete_units"] += len(
-            {record["unit_id"] for record in unprocessed if record["companion_role"]}
+            {
+                (record["source_root"], record["unit_id"])
+                for record in unprocessed
+                if record["companion_role"]
+            }
         )
         stats["not_processed"] = len(unprocessed)
         # They were part of the reviewed run although the scan never saw them.
@@ -475,12 +479,17 @@ class SortingSupportMixin:
         is never enumerated, so without this the plan promised a placement that
         silently did not happen while the run called itself complete.
         """
-        reported = {path_identity_key(str(record["source_path"])) for record in records}
+        # Another spelling of the same name counts, unless the plan knows that
+        # spelling as a file of its own: on a case-sensitive disk it is one.
+        guard = execution.plan_guard
+        planned = {action.source_path for action in guard.plan.actions} if guard else set()
+        exact = {str(record["source_path"]) for record in records}
+        respelled = {path_identity_key(path) for path in exact - planned}
         unread = [Path(issue.path) for issue in issues]
         unprocessed: list[dict[str, Any]] = []
         for action in remaining:
             source = Path(action.source_path)
-            if path_identity_key(action.source_path) in reported:
+            if action.source_path in exact or path_identity_key(action.source_path) in respelled:
                 continue
             if any(source == path or path in source.parents for path in unread):
                 reason = "source_unreadable"

@@ -4,10 +4,12 @@ from __future__ import annotations
 
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 
 from app.core.config import Config
+from app.core.library_profiles import LibraryProfile
 from app.services.destination_reconciliation import DestinationReconciliationService
 from tests.library_scenario import Library, copy, photo, similar
 
@@ -135,3 +137,53 @@ def test_one_disconnected_input_does_not_hide_the_others(tmp_path: Path) -> None
     assert report.counts()["missing"] == 1
     assert report.input_coverage == "partial"
     assert "unknown, never missing" in report.issues[0]
+
+
+def _with_exclusion(config: Config, folder: str) -> Config:
+    assert config.library_profile is not None
+    config.library_profile = LibraryProfile(
+        roots=[
+            root.model_copy(update={"exclusions": [folder]}) if root.root_id == "input-2" else root
+            for root in config.library_profile.roots
+        ]
+    )
+    return config
+
+
+def test_media_an_ordinary_run_leaves_out_is_never_offered(tmp_path: Path) -> None:
+    library = Library(tmp_path)
+    second = tmp_path / "second"
+    photo(second / "b.jpg", 1)
+    for seed, folder in enumerate(("private/deep", ".hidden", "$RECYCLE.BIN", "skipme"), start=2):
+        photo(second / folder / "x.jpg", seed)
+    config = _with_exclusion(
+        library.config(inputs=[second], exclude_patterns=["skipme"]), "private"
+    )
+    with (
+        patch("app.utils.path_utils.is_volume_root", lambda path: path == second),
+        library.running(config),
+    ):
+        assert len(library.preview()["items"]) == 1
+        found = _compare(library)
+
+    assert _classes(found) == {"second/b.jpg": "missing"}
+
+
+def test_an_exclusion_added_after_the_comparison_blocks_the_plan(tmp_path: Path) -> None:
+    library = Library(tmp_path)
+    second = tmp_path / "second"
+    photo(second / "private" / "x.jpg", 1)
+    config = library.config(inputs=[second])
+    service = DestinationReconciliationService()
+    report = service.compare([library.source, second], library.destination, config)
+    chosen = report.findings[0]
+    changed = _with_exclusion(library.config(inputs=[second]), "private")
+
+    with pytest.raises(ValueError, match="configuration changed"):
+        service.plan(report, (chosen.finding_id,), config=changed)
+    # A posted report may claim any fingerprint; the path itself is checked too.
+    forged = report.model_copy(
+        update={"config_fingerprint": service.compare([], second, changed).config_fingerprint}
+    )
+    with pytest.raises(ValueError, match="left out"):
+        service.plan(forged, (chosen.finding_id,), config=changed)
