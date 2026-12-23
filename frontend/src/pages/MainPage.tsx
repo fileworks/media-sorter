@@ -72,6 +72,7 @@ import { startBlock } from "@/lib/startupRecovery";
 import { isTauri } from "@/lib/utils";
 import { invalidationForConfigPatch } from "@/lib/workflowInvalidation";
 import {
+  knownFreeBytes,
   operationSummaries,
   type OperationSummary,
   type PreflightInput,
@@ -593,7 +594,7 @@ export default function MainPage({ onReady }: { onReady?: () => void }) {
     sourceMutations: impact?.source_mutations ?? 0,
     acknowledgedSourceMutations: impactAcknowledged,
     unresolvedFiles: impact?.unresolved_count ?? 0,
-    freeBytes: analysis.result?.disk_space.destination_free_bytes ?? null,
+    freeBytes: knownFreeBytes(analysis.result?.disk_space),
     requiredBytes: impact?.required_bytes ?? null,
     conversionWithoutOriginals: impact?.conversion_without_originals ?? 0,
     companionsLeftInPlace: impact?.companions_left_in_place ?? 0,
