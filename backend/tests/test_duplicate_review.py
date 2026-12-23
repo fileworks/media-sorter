@@ -26,6 +26,7 @@ from app.core.duplicate_plans import (
     PlanSnapshot,
     ResolvedOutcome,
 )
+from app.core.exceptions import ConflictError
 from app.services.keeper_policies import (
     HighConfidenceRule,
     PolicySettings,
@@ -634,6 +635,60 @@ class TestPersistence:
         assert reloaded.plan_id == plan.plan_id
         assert reloaded.groups["g1"].keeper_member_id == "a"
         assert reloaded.known_groups["g1"].member_count == 2
+
+
+class TestPlanIdsNeverBecomePaths:
+    _HOSTILE = ["../escaped", "..\\escaped", "C:escaped", "a:stream", ".hidden", "CON", "", "a/b"]
+
+    @pytest.mark.parametrize("plan_id", _HOSTILE)
+    def test_saving_refuses_an_id_that_is_not_a_plain_name(
+        self, tmp_path: Path, plan_id: str
+    ) -> None:
+        directory = tmp_path / "plans"
+
+        with pytest.raises(PlanError):
+            ReviewPlan(plan_id=plan_id).save(directory)
+
+        assert list(tmp_path.rglob("*")) == []
+
+    def test_a_stored_plan_cannot_redirect_its_next_save(self, tmp_path: Path) -> None:
+        path = ReviewPlan(plan_id="default").save(tmp_path / "plans")
+        path.write_text(
+            path.read_text(encoding="utf-8").replace('"default"', '"another"'), encoding="utf-8"
+        )
+
+        with pytest.raises(PlanError):
+            ReviewPlan.load(path)
+
+    @pytest.mark.parametrize("plan_id", _HOSTILE)
+    def test_every_route_refuses_it_before_touching_the_disk(
+        self, client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, plan_id: str
+    ) -> None:
+        directory = tmp_path / "state" / "plans"
+        monkeypatch.setattr(review_routes, "_plans_directory", lambda: directory)
+        bodies: dict[str, dict[str, object]] = {
+            "decide": {"group_id": "g", "member_id": "m", "action": "keep"},
+            "quarantine-all-except": {"group_id": "g"},
+            "undo": {"group_id": "g"},
+            "policy/preview": {},
+            "policy/apply": {"impact": {}},
+            "snapshot": {},
+        }
+
+        for route, body in bodies.items():
+            response = client.post(f"/api/review/{route}", json={"plan_id": plan_id, **body})
+            assert response.status_code == 422, (route, response.text)
+
+        assert list(tmp_path.rglob("*")) == []
+
+    def test_the_route_boundary_does_not_rely_on_the_schema(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        (tmp_path / "outside.json").write_text('{"plan_id": "outside"}', encoding="utf-8")
+        monkeypatch.setattr(review_routes, "_plans_directory", lambda: tmp_path / "plans")
+
+        with pytest.raises(ConflictError):
+            review_routes._plan("../outside")
 
 
 class TestGenerationLifecycle:
