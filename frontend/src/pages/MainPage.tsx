@@ -137,7 +137,15 @@ export default function MainPage({ onReady }: { onReady?: () => void }) {
 
   const configDefaults = useConfigDefaults();
   const analysis = useAnalysis();
-  const preview = usePreview(analysis.result);
+  const adoptPlanScope = useCallback((excludedRoots: string[]) => {
+    setExcludedForRun((current) =>
+      current.length === excludedRoots.length &&
+      current.every((rootId, index) => rootId === excludedRoots[index])
+        ? current
+        : excludedRoots,
+    );
+  }, []);
+  const preview = usePreview(analysis.result, adoptPlanScope);
   // A restored plan brings its scan back with it. Everything that asks "has
   // this been scanned?" reads the same answer, so the stepper cannot say a
   // stage is complete while the screen behind it says nothing was scanned.
@@ -662,6 +670,26 @@ export default function MainPage({ onReady }: { onReady?: () => void }) {
           onOpenReport={() => setHistoryOpen(true)}
         />
       ))}
+      {preview.recoveryFailure && (
+        <StateView
+          variant="warning"
+          compact
+          title={t("review.persistence.recoveryTitle")}
+          detail={preview.recoveryFailure.message}
+          action={
+            preview.recoveryFailure.refusal === "unavailable" ? (
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={preview.recoveryFailure.retrying}
+                onClick={preview.retryRecovery}
+              >
+                {t("state.retry")}
+              </Button>
+            ) : undefined
+          }
+        />
+      )}
       {updateInfo?.update_available && <UpdateBanner info={updateInfo} />}
       {healthError && (
         <StateView

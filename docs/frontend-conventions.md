@@ -17,6 +17,13 @@ Readiness latches so later polling cannot restart the loading screen.
 `useInitialProgressRestoration` owns task reattachment and this one-time gate;
 MainPage composes it after recovered-plan navigation.
 
+A saved plan is forgotten only when the backend refuses it by name
+(`lib/planRecovery.ts` lists the reasons), when its evidence does not match, or when
+the user starts something that replaces it. A timeout, a server error or an unknown
+refusal keeps the pointer and offers a retry in the banner area. A recovered plan
+brings its run scope back (`preview_result.excluded_root_ids`) in the same update,
+because impact, placements and start must all repeat the scope it was built with.
+
 The interface locale belongs to `I18nProvider` and device storage. The title-bar
 selector must not save `Config.language`, discard workflow artifacts, restart task
 polling or change query identities. Backend `language` remains operational because

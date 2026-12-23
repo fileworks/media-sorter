@@ -1233,6 +1233,9 @@ export const en = {
     "The reviewed plan could not be verified and saved. Nothing can run until retry succeeds.",
   "review.persistence.recoveryFailed":
     "The saved reviewed plan is no longer recoverable. Generate a new preview.",
+  "review.persistence.recoveryTitle": "The saved plan could not be restored",
+  "review.persistence.recoveryUnavailable":
+    "The saved plan could not be checked right now. It is kept, with your choices. Starting a new scan or preview replaces it.",
   "review.persistence.stale":
     "The saved reviewed plan no longer matches its configuration or evidence. Generate a new preview.",
   "review.destination.pending": "Recalculating the reviewed destination…",
@@ -2971,6 +2974,9 @@ export const de: Record<MessageKey, string> = {
     "Der geprüfte Plan konnte nicht verifiziert und gespeichert werden. Bis ein erneuter Versuch erfolgreich ist, kann nichts ausgeführt werden.",
   "review.persistence.recoveryFailed":
     "Der gespeicherte geprüfte Plan kann nicht mehr wiederhergestellt werden. Erstelle eine neue Vorschau.",
+  "review.persistence.recoveryTitle": "Der gespeicherte Plan konnte nicht wiederhergestellt werden",
+  "review.persistence.recoveryUnavailable":
+    "Der gespeicherte Plan konnte gerade nicht geprüft werden. Er bleibt mit deinen Entscheidungen erhalten. Ein neuer Scan oder eine neue Vorschau ersetzt ihn.",
   "review.persistence.stale":
     "Der gespeicherte geprüfte Plan passt nicht mehr zu Konfiguration oder Nachweisen. Erstelle eine neue Vorschau.",
   "review.destination.pending": "Ziel für deine Entscheidung wird berechnet…",

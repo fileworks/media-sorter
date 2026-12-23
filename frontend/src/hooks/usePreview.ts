@@ -3,6 +3,11 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/services/api";
 import { useI18n } from "@/i18n/I18nContext";
 import { extractErrorMessage, userFacingError, type ExtractedError } from "@/lib/errorUtils";
+import {
+  planRecoveryRefusal,
+  recoveredExclusions,
+  type PlanRecoveryRefusal,
+} from "@/lib/planRecovery";
 import { dropScopedExcept, readStored, removeStored, writeStored } from "@/lib/storage";
 import type { PlanRecoveryResponse } from "@/services/api";
 import type { AnalysisResult, PreviewResult, TaskProgress } from "@/types/api";
@@ -49,13 +54,45 @@ function validStoredPlan(value: unknown): value is StoredCompletedPlan {
   return true;
 }
 
+/** How long an explicit retry may take; the backend re-reads the destination. */
+const RECOVERY_RETRY_TIMEOUT_MS = 10 * 60_000;
+
+/** The usable pointer, or null after discarding one that names no plan. */
+function readStoredPlan(): StoredCompletedPlan | null {
+  const raw = readStored(COMPLETED_PLAN_KEY);
+  if (raw === null) return null;
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (validStoredPlan(parsed)) return parsed;
+  } catch {
+    // Unreadable is the same as unusable.
+  }
+  forgetCompletedPlan();
+  return null;
+}
+
+/** Why the saved plan is not on screen, and whether asking again can help. */
+export interface PlanRecoveryFailure {
+  message: string;
+  refusal: PlanRecoveryRefusal;
+  retrying: boolean;
+}
+
 export type PlanPersistenceState = "idle" | "saving" | "saved" | "error";
 
 /**
  * Runs the preview as a background task and polls for real progress, so the UI
  * can show a determinate "N / M files" bar instead of an opaque spinner.
  */
-export function usePreview(scan: AnalysisResult | null = null) {
+export function usePreview(
+  scan: AnalysisResult | null = null,
+  /**
+   * Receives the roots a plan was built without, in the same update that shows
+   * the plan. A plan from an earlier session or a reattached task carries a scope
+   * this screen has not chosen, and every request about it must repeat it.
+   */
+  onPlanScope?: (excludedRoots: string[]) => void,
+) {
   const { t } = useI18n();
   const recoveryTranslateRef = useRef(t);
   const queryClient = useQueryClient();
@@ -76,6 +113,13 @@ export function usePreview(scan: AnalysisResult | null = null) {
   const [persistenceState, setPersistenceState] = useState<PlanPersistenceState>("idle");
   const [persistenceError, setPersistenceError] = useState<string | null>(null);
   const [persistenceAttempt, setPersistenceAttempt] = useState(0);
+  const [recoveryFailure, setRecoveryFailure] = useState<PlanRecoveryFailure | null>(null);
+  /** Bumped by anything that replaces the plan, so a late recovery is ignored. */
+  const recoveryAttemptRef = useRef(0);
+  const onPlanScopeRef = useRef(onPlanScope);
+  useEffect(() => {
+    onPlanScopeRef.current = onPlanScope;
+  }, [onPlanScope]);
   // Guard so we handle the terminal status exactly once.
   const handledRef = useRef(false);
   const releaseLoaderRef = useRef<(() => void) | null>(null);
@@ -89,78 +133,88 @@ export function usePreview(scan: AnalysisResult | null = null) {
   // the exact rendered snapshot, all fingerprints, and Review's durable state.
   // A large library therefore cannot silently overflow browser storage and
   // leave the UI pretending that restart recovery is available.
-  useEffect(() => {
+  const recoverPlan = useCallback(async (timeoutMs?: number): Promise<void> => {
+    const attempt = ++recoveryAttemptRef.current;
     const translate = recoveryTranslateRef.current;
-    let mounted = true;
-    const raw = readStored(COMPLETED_PLAN_KEY);
-    if (raw === null) {
+    const storedPlan = readStoredPlan();
+    if (storedPlan === null) {
+      setRecoveryFailure(null);
       setRehydrated(true);
-      return () => {
-        mounted = false;
-      };
+      return;
     }
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(raw) as unknown;
-    } catch {
-      forgetCompletedPlan();
-      setRehydrated(true);
-      return () => {
-        mounted = false;
-      };
-    }
-    if (!validStoredPlan(parsed)) {
-      forgetCompletedPlan();
-      setRehydrated(true);
-      return () => {
-        mounted = false;
-      };
-    }
-    const storedPlan = parsed;
     setPersistenceState("saving");
     setPersistenceError(null);
-    void api
-      .recoverSortPlan(storedPlan.planId)
-      .then((liveRecovery) => {
-        if (!mounted) return;
-        const liveResult = liveRecovery.preview_result;
-        if (
-          liveRecovery.plan_id !== storedPlan.planId ||
-          liveRecovery.config_fingerprint !== storedPlan.configFingerprint ||
-          liveResult.plan_id !== storedPlan.planId ||
-          liveResult.config_fingerprint !== storedPlan.configFingerprint
-        ) {
-          forgetCompletedPlan();
-          setPersistenceState("error");
-          setPersistenceError(translate("review.persistence.stale"));
-          return;
-        }
+    setRecoveryFailure((current) => (current === null ? null : { ...current, retrying: true }));
+    /** Only a refusal that names this plan as gone may cost the user the plan. */
+    const refuse = (refusal: PlanRecoveryRefusal, message: string) => {
+      if (refusal === "gone") forgetCompletedPlan();
+      setRecoveryFailure({ message, refusal, retrying: false });
+      setPersistenceState("error");
+      setPersistenceError(message);
+    };
+    try {
+      const liveRecovery = await api.recoverSortPlan(storedPlan.planId, timeoutMs);
+      if (attempt !== recoveryAttemptRef.current) return;
+      const liveResult = liveRecovery.preview_result;
+      if (
+        liveRecovery.plan_id !== storedPlan.planId ||
+        liveRecovery.config_fingerprint !== storedPlan.configFingerprint ||
+        liveResult.plan_id !== storedPlan.planId ||
+        liveResult.config_fingerprint !== storedPlan.configFingerprint
+      ) {
+        refuse("gone", translate("review.persistence.stale"));
+      } else {
+        onPlanScopeRef.current?.(recoveredExclusions(liveResult));
+        setRecoveryFailure(null);
         setRecoveryEvidence(liveRecovery);
         setRecovered(true);
         setRecoveredScan(storedPlan.analysis);
         setResult(liveResult);
         setPersistenceState("saved");
         setGeneration((current) => current + 1);
-      })
-      .catch((cause: unknown) => {
-        if (!mounted) return;
-        forgetCompletedPlan();
-        setPersistenceState("error");
-        setPersistenceError(
-          extractErrorMessage(cause, translate("review.persistence.recoveryFailed")).message,
-        );
-      })
-      .finally(() => {
-        if (mounted) setRehydrated(true);
-      });
+      }
+    } catch (cause) {
+      if (attempt !== recoveryAttemptRef.current) return;
+      const refusal = planRecoveryRefusal(cause);
+      refuse(
+        refusal,
+        extractErrorMessage(
+          cause,
+          translate(
+            refusal === "gone"
+              ? "review.persistence.recoveryFailed"
+              : "review.persistence.recoveryUnavailable",
+          ),
+        ).message,
+      );
+    }
+    setRehydrated(true);
+  }, []);
+
+  useEffect(() => {
+    void recoverPlan();
     return () => {
-      mounted = false;
+      recoveryAttemptRef.current += 1;
     };
+  }, [recoverPlan]);
+
+  const retryRecovery = useCallback(
+    () => void recoverPlan(RECOVERY_RETRY_TIMEOUT_MS),
+    [recoverPlan],
+  );
+
+  /** Something else is becoming the current plan; the saved one no longer is. */
+  const abandonRecovery = useCallback(() => {
+    recoveryAttemptRef.current += 1;
+    setRecoveryFailure(null);
+    setRehydrated(true);
   }, []);
 
   useEffect(() => {
     if (!rehydrated) return;
     if (result === null) {
+      // The saved plan could not be checked, which says nothing about the plan.
+      if (recoveryFailure !== null && recoveryFailure.refusal !== "gone") return;
       forgetCompletedPlan();
       // Rehydration also reaches this branch after a failed/stale recovery.
       // Keep that actionable error visible; explicit clear/new-run paths reset
@@ -205,7 +259,16 @@ export function usePreview(scan: AnalysisResult | null = null) {
       return;
     }
     persist();
-  }, [persistenceAttempt, recoveredScan, recoveryEvidence, rehydrated, result, scan, t]);
+  }, [
+    persistenceAttempt,
+    recoveredScan,
+    recoveryEvidence,
+    recoveryFailure,
+    rehydrated,
+    result,
+    scan,
+    t,
+  ]);
 
   const retryPersistence = useCallback(() => {
     setPersistenceAttempt((current) => current + 1);
@@ -256,6 +319,7 @@ export function usePreview(scan: AnalysisResult | null = null) {
       setError(null);
       releaseLoader();
       if (status.result) {
+        onPlanScopeRef.current?.(recoveredExclusions(status.result));
         setRecovered(false);
         setResult(status.result);
         setGeneration((current) => current + 1);
@@ -301,6 +365,7 @@ export function usePreview(scan: AnalysisResult | null = null) {
   const generatePreview = useCallback(
     async (excludedRoots: string[] = []): Promise<PreviewResult | null> => {
       settle(null);
+      abandonRecovery();
       // Clear the old task id *before* setting loading so the stale query key
       // (`["preview", oldId]`) is never polled during the async startPreview call.
       setTaskId(null);
@@ -335,10 +400,11 @@ export function usePreview(scan: AnalysisResult | null = null) {
       }
       return settled;
     },
-    [queryClient, releaseLoader, settle, t],
+    [abandonRecovery, queryClient, releaseLoader, settle, t],
   );
 
   const clear = useCallback(() => {
+    abandonRecovery();
     setResult(null);
     setRecovered(false);
     setRecoveredScan(null);
@@ -356,12 +422,13 @@ export function usePreview(scan: AnalysisResult | null = null) {
     settle(null);
     void queryClient.removeQueries({ queryKey: ["preview"] });
     forgetCompletedPlan();
-  }, [queryClient, releaseLoader, settle]);
+  }, [abandonRecovery, queryClient, releaseLoader, settle]);
 
   const resumePreview = useCallback(
     (activeTaskId: string) => {
       if (taskId === activeTaskId && loading) return;
       settle(null);
+      abandonRecovery();
       setResult(null);
       setRecovered(false);
       setRecoveredScan(null);
@@ -376,7 +443,7 @@ export function usePreview(scan: AnalysisResult | null = null) {
       setTaskId(activeTaskId);
       setLoading(true);
     },
-    [loading, releaseLoader, settle, taskId],
+    [abandonRecovery, loading, releaseLoader, settle, taskId],
   );
 
   const cancelPreview = useCallback(async () => {
@@ -410,6 +477,8 @@ export function usePreview(scan: AnalysisResult | null = null) {
     recovered,
     recoveredScan,
     recoveryEvidence,
+    recoveryFailure,
+    retryRecovery,
     persistenceState,
     persistenceError,
     retryPersistence,

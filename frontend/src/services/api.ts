@@ -980,6 +980,7 @@ export interface PlanRecoveryResponse {
   destination_fingerprint: string;
   source_fingerprints: Record<string, string>;
   reviewed_sets: ReviewedSet[];
+  /** Also the run's source scope: `excluded_root_ids` and `excluded_roots`. */
   preview_result: PreviewResult;
   review_state: PlanReviewState | null;
 }
@@ -1687,10 +1688,15 @@ export class MediaSorterApiClient {
     return this.taskStatus<SortingStatus>(`/api/sorting/${taskId}`, afterSequence);
   }
 
-  async recoverSortPlan(planId: string): Promise<PlanRecoveryResponse> {
+  /**
+   * Re-verify a stored plan. The backend checks the destination and every source,
+   * so a caller that knows the user is waiting may allow more than the default.
+   */
+  async recoverSortPlan(planId: string, timeoutMs?: number): Promise<PlanRecoveryResponse> {
     await this.ensureReady();
     const { data } = await this.http.get<PlanRecoveryResponse>(
       `/api/sorting/plans/${encodeURIComponent(planId)}/recovery`,
+      timeoutMs === undefined ? undefined : { timeout: timeoutMs },
     );
     return data;
   }
