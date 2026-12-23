@@ -104,6 +104,15 @@ destinations while resolving a new choice, blocks execution on pending/error
 resolution, and refreshes open comparisons without changing their pair order.
 No-action/reference rows retain their source and never invent a placement.
 
+## Recovering a reviewed plan
+
+`GET /sorting/plans/{plan_id}/recovery` restores the scope the plan was previewed with:
+it re-applies the skipped folders stored in the snapshot before comparing configuration,
+destination and sources, and returns them as `excluded_root_ids` and `excluded_roots`.
+Clients must send those ids as `excluded_roots` with every later impact, placements and
+start request. A skipped folder that was removed or points elsewhere returns 409
+`details.reason: "stale_plan_scope"`.
+
 ## Desktop shutdown
 
 `POST /health/shutdown` has the normal capability and exact-origin protections.
