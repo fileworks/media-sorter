@@ -19,8 +19,9 @@ import os
 import shutil
 import stat
 import sys
+import time
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -47,6 +48,13 @@ TransferProtocol = Literal[
     "staged_atomic_promote",
 ]
 IntegritySource = Literal["measured", "revalidated_identity", "same_inode"]
+_PUBLISHED_STAGES: tuple[ActionStage, ...] = ("committed", "journal_durable")
+
+#: Waits between attempts to remove a published stage. Virus scanners and
+#: indexers usually let go of a new file within a second.
+_STAGE_CLEANUP_DELAYS: tuple[float, ...] = (0.05, 0.2, 0.75)
+#: Prefix of the warning on a verified placement whose stage is still there.
+LEFTOVER_STAGE_WARNING = "leftover_stage"
 STAGED_TRANSFER_KINDS = frozenset({"copy", "move", "quarantine", "restore", "replace"})
 
 #: Errno values that mean "this filesystem cannot publish atomically without
@@ -119,6 +127,8 @@ class CommittedTransfer:
     staged: StagedTransfer
     destination_path: Path
     commit_method: CommitMethod = "staged_atomic_promote"
+    #: The stage, if its name could not be removed after publication.
+    leftover_stage: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -138,6 +148,8 @@ class TransferResult:
     observed_metadata: FilesystemMetadataSnapshot
     warnings: tuple[str, ...] = ()
     reduced_guarantee: str | None = None
+    #: A redundant second name of the published file that is still held open.
+    leftover_stage: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -349,12 +361,21 @@ def _stage_copy(
 # ---------------------------------------------------------------------- #
 
 
-def commit_staged_no_replace(staged: StagedTransfer) -> CommittedTransfer:
+def commit_staged_no_replace(
+    staged: StagedTransfer,
+    *,
+    on_published: Callable[[], None] | None = None,
+) -> CommittedTransfer:
     """Atomically publish a verified stage without replacing an existing path.
 
     A same-directory hard link is an atomic no-clobber publication on supported
     filesystems. Unsupported filesystems fail closed rather than falling back to
     a check followed by a replacement race.
+
+    The transfer has succeeded once the destination is durable. *on_published*
+    records that before the stage name is cleaned up, so a scanner holding the
+    stage open can delay the cleanup but never turn a published file into a
+    reported failure.
     """
     stage = staged.stage_path
     destination = staged.destination_path
@@ -389,14 +410,55 @@ def commit_staged_no_replace(staged: StagedTransfer) -> CommittedTransfer:
             ) from exc
         raise
 
-    stage.unlink()
     _fsync_directory(destination.parent)
-    return CommittedTransfer(staged=staged, destination_path=destination)
+    if on_published is not None:
+        on_published()
+    removed = remove_published_stage(stage, destination)
+    return CommittedTransfer(
+        staged=staged,
+        destination_path=destination,
+        leftover_stage=None if removed else stage,
+    )
 
 
-def commit_staged(staged: StagedTransfer) -> CommittedTransfer:
+def commit_staged(
+    staged: StagedTransfer,
+    *,
+    on_published: Callable[[], None] | None = None,
+) -> CommittedTransfer:
     """Publish a verified stage atomically, failing closed when unsupported."""
-    return commit_staged_no_replace(staged)
+    return commit_staged_no_replace(staged, on_published=on_published)
+
+
+def remove_published_stage(
+    stage: Path,
+    destination: Path,
+    *,
+    delays: Sequence[float] = _STAGE_CLEANUP_DELAYS,
+) -> bool:
+    """Remove the stage name of a published file; True once it is gone.
+
+    Only a stage whose bytes the destination also holds is removed. If the
+    destination was replaced meanwhile, the stage may be the last verified copy.
+    """
+    for delay in (*delays, None):
+        try:
+            # Two names of one file, unless a network share invents file ids.
+            if not os.path.samestat(stage.lstat(), destination.lstat()) and (
+                stream_sha256(stage) != stream_sha256(destination)
+            ):
+                return False
+            stage.unlink()
+        except FileNotFoundError:
+            return not os.path.lexists(stage)
+        except (OSError, IntegrityTransferError):
+            if delay is not None:
+                time.sleep(delay)
+            continue
+        with contextlib.suppress(OSError):
+            _fsync_directory(stage.parent)
+        return True
+    return False
 
 
 # ---------------------------------------------------------------------- #
@@ -587,26 +649,38 @@ def _transfer_staged(
             integrity=staged.integrity,
         )
     _record(journal, request, "committing", "source_retained", staged_path=staged.stage_path)
+    published = False
+
+    def record_publication() -> None:
+        nonlocal published
+        published = True
+        for stage in _PUBLISHED_STAGES:
+            _record(
+                journal,
+                request,
+                stage,
+                "redundant_verified_copies",
+                integrity=staged.integrity,
+            )
+
     try:
         with _guard(request, "committing"):
-            committed = commit_staged(staged)
+            committed = commit_staged(staged, on_published=record_publication)
     except BaseException:
-        staged.stage_path.unlink(missing_ok=True)
+        if not published:
+            # Nothing is visible yet and the source is untouched. A stage that
+            # cannot be removed must not replace the reason the commit failed.
+            with contextlib.suppress(OSError):
+                staged.stage_path.unlink(missing_ok=True)
         raise
     protocol: TransferProtocol = "staged_atomic_promote"
     reduced = None
-    _record(journal, request, "committed", "redundant_verified_copies", integrity=staged.integrity)
-    _record(
-        journal,
-        request,
-        "journal_durable",
-        "redundant_verified_copies",
-        integrity=staged.integrity,
-    )
 
     warnings = list(staged.metadata_warnings)
     if reduced is not None:
         warnings.append(reduced)
+    if committed.leftover_stage is not None:
+        warnings.append(f"{LEFTOVER_STAGE_WARNING}:{committed.leftover_stage.name}")
     if not request.removes_source:
         _record(
             journal,
@@ -629,6 +703,7 @@ def _transfer_staged(
             observed_metadata=staged.observed_metadata,
             warnings=tuple(warnings),
             reduced_guarantee=reduced,
+            leftover_stage=committed.leftover_stage,
         )
 
     _record(journal, request, "source_removing", "redundant_verified_copies")
@@ -655,6 +730,7 @@ def _transfer_staged(
         observed_metadata=staged.observed_metadata,
         warnings=tuple(warnings),
         reduced_guarantee=reduced,
+        leftover_stage=committed.leftover_stage,
     )
 
 

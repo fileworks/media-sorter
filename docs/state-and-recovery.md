@@ -100,7 +100,11 @@ hash, never by size or by assumption:
 Cleanup only ever removes a stage whose own content was hashed again and is already
 published at a verified destination. A leftover stage with other or unreadable bytes is
 kept and reported, and a published file that disappears or changes before recovery
-concludes stays unresolved. An action-level `terminal` record says that a run or an
+concludes stays unresolved. During a run a file counts as published once its destination is
+durable and recorded, whether or not its stage could be removed. Removal is retried briefly
+and again at the end of the run; a stage that is still locked is reported as
+`leftover_stage:<name>` in the action's warnings and the integrity report, and is safe to
+delete by hand. An action-level `terminal` record says that a run or an
 earlier recovery finished with the action, never that its commit was proven. "Nothing
 was published" needs a destination that is absent and was never recorded as committed;
 after a commit attempt its folder must also be reachable, because a disconnected volume

@@ -2,11 +2,20 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 from app.core.action_journal import DurableActionJournal
 from app.core.integrity import MutationManifest
-from app.services.verified_transfer import TransferResult, execute_transfer
+from app.core.logging_config import get_logger
+from app.services.verified_transfer import (
+    LEFTOVER_STAGE_WARNING,
+    TransferResult,
+    execute_transfer,
+    remove_published_stage,
+)
+
+logger = get_logger(__name__)
 
 
 def execute_manifest(
@@ -19,4 +28,24 @@ def execute_manifest(
     with DurableActionJournal.open(state_root, manifest) as journal:
         for action in manifest.actions:
             results.append(execute_transfer(action, journal=journal))
-    return tuple(results)
+    return tuple(_retry_leftover_stage(result) for result in results)
+
+
+def _retry_leftover_stage(result: TransferResult) -> TransferResult:
+    """Remove a stage that was locked right after its file was published."""
+    stage = result.leftover_stage
+    if stage is None:
+        return result
+    if not remove_published_stage(stage, result.destination_path, delays=()):
+        logger.warning(
+            "A redundant staging file could not be removed",
+            stage=str(stage),
+            destination=str(result.destination_path),
+        )
+        return result
+    settled = f"{LEFTOVER_STAGE_WARNING}:{stage.name}"
+    return replace(
+        result,
+        leftover_stage=None,
+        warnings=tuple(warning for warning in result.warnings if warning != settled),
+    )

@@ -153,6 +153,7 @@ async def execute_reconciliation(
                 "source_path": str(result.source_path),
                 "destination_path": str(result.destination_path),
                 "source_safety": result.source_safety,
+                "warnings": list(result.warnings),
             }
             for result in results
         ],

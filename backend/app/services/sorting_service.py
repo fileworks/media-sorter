@@ -676,6 +676,10 @@ class SortingService(SortingSupportMixin):
                 if execution.unresolved and not cancel_signal.is_set()
                 else _operation_outcome(stats, cancelled=cancel_signal.is_set())
             )
+            settled = await asyncio.to_thread(execution.retry_leftover_stages)
+            for record in file_records:
+                if kept := record.get("preservation_warnings"):
+                    record["preservation_warnings"] = [w for w in kept if w not in settled]
             report_path = await asyncio.to_thread(execution.store_report, operation_outcome)
             execution.finish(operation_outcome)
             stats["outcome"] = operation_outcome

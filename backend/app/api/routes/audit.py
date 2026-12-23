@@ -211,6 +211,7 @@ async def execute_audit_fixes(
                 "destination_path": str(result.destination_path),
                 "source_safety": result.source_safety,
                 "commit_method": result.commit_method,
+                "warnings": list(result.warnings),
             }
             for result in results
         ],
