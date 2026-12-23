@@ -11,11 +11,11 @@ import os
 import sqlite3
 import subprocess
 import sys
-import threading
 from collections.abc import Iterator
-from contextlib import closing
+from contextlib import closing, nullcontext
 from pathlib import Path
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 
@@ -363,17 +363,31 @@ class TestSchema:
             assert backup.execute("PRAGMA user_version").fetchone()[0] == 1
             assert backup.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
 
-    def test_opening_waits_while_another_process_holds_the_file(self, tmp_path: Path) -> None:
-        path = tmp_path / "catalog.db"
-        with closing(sqlite3.connect(path, isolation_level=None, check_same_thread=False)) as other:
-            apply_schema(other)
-            other.execute("BEGIN IMMEDIATE")
-            release = threading.Timer(0.3, other.execute, ["COMMIT"])
-            release.start()
-            try:
-                MediaCatalog(path).close()
-            finally:
-                release.join()
+    @pytest.mark.parametrize(
+        ("codes", "timeout_ms", "raises", "calls"),
+        [
+            ([sqlite3.SQLITE_BUSY, sqlite3.SQLITE_BUSY_RECOVERY], 10_000, False, 3),
+            ([sqlite3.SQLITE_BUSY], 0, True, 1),
+            ([sqlite3.SQLITE_READONLY], 10_000, True, 1),
+        ],
+        ids=["waits for another process", "gives up at the timeout", "reports other errors"],
+    )
+    def test_switching_to_wal_waits_only_for_a_busy_file(
+        self, codes: list[int], timeout_ms: int, raises: bool, calls: int
+    ) -> None:
+        answers = iter(codes)
+        connection = Mock(spec=sqlite3.Connection)
+
+        def execute(_sql: str) -> None:
+            if (code := next(answers, None)) is not None:
+                error = sqlite3.OperationalError("refused")
+                error.sqlite_errorcode = code
+                raise error
+
+        connection.execute.side_effect = execute
+        with pytest.raises(sqlite3.OperationalError) if raises else nullcontext():
+            catalog_module._enable_wal(connection, timeout_ms)
+        assert connection.execute.call_count == calls
 
     def test_a_torn_copy_is_retried_and_not_called_corrupt(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

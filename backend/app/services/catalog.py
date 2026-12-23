@@ -418,9 +418,10 @@ def _enable_wal(connection: sqlite3.Connection, busy_timeout_ms: int) -> None:
             return
         except sqlite3.OperationalError as error:
             busy = error.sqlite_errorcode & 0xFF == sqlite3.SQLITE_BUSY
-            if not busy or time.monotonic() >= deadline:
+            remaining = deadline - time.monotonic()
+            if not busy or remaining <= 0:
                 raise
-        time.sleep(0.02)
+        time.sleep(min(0.02, remaining))
 
 
 class MediaCatalog:
