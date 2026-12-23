@@ -35,6 +35,16 @@ alone decides the date, route, rename, collision suffix, and duplicate outcome. 
 commits first; each companion then uses the same destination stem and the same
 verified-transfer contract.
 
+A unit takes one name as a whole. If either the main file's or a companion's name is
+taken, the complete unit gets the same `_001` suffix, so two equally named sidecars both
+arrive.
+
+When a later run finds the main file already in the library, it compares each companion
+by content. A companion that is missing beside the unit's own earlier placement is
+planned explicitly and added by copy, also in Move mode. A different file under that name
+is never overwritten, and a companion is never attached to an identical file from another
+origin; both cases stay in the source and are reported.
+
 If a companion cannot be verified, already committed members remain valid, the failing
 source is retained in Move mode, and the report names an `incomplete_unit`. A crash
 between members uses the existing manifest/journal reconciliation; it does not rely on a

@@ -10,6 +10,7 @@ import sqlite3
 import tempfile
 import time
 from collections.abc import Iterable, Sequence
+from dataclasses import replace
 from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
@@ -17,7 +18,7 @@ from typing import TYPE_CHECKING, Any
 
 from app.core.config import Config
 from app.core.config_fingerprint import config_fingerprint
-from app.core.destination_paths import contextualize_copy
+from app.core.destination_paths import contextualize_copy, reservation_key
 from app.core.exceptions import ConfigError
 from app.core.integrity_policy import authorize_config_mutations
 from app.core.library_validation import validate_configured_library
@@ -34,6 +35,7 @@ from app.services.ai.ai_tagging_service import AITaggingService
 from app.services.ai.category_classifier_service import CategoryClassifierService, CategoryResult
 from app.services.ai.video_sampling import InferenceCancelled, StopCheck, stop_check
 from app.services.catalog_indexing import index_library_roots
+from app.services.companion_coverage import CompanionCoverage, companion_coverage
 from app.services.dedup_index import DedupIndex
 from app.services.destination import (
     build_dest_dir,
@@ -425,7 +427,16 @@ class PreviewService:
             slots[idx] = item
             if item.get("destination"):
                 proposed = Path(item["destination"])
-                reserved = reserve_destination(proposed, reserved_destinations)
+                reserved = reserve_destination(
+                    proposed,
+                    reserved_destinations,
+                    source=units[idx].primary,
+                    companions=(
+                        [member.path for member in units[idx].companions]
+                        if config.companion_handling == "keep_with_primary"
+                        else ()
+                    ),
+                )
                 item["destination"] = str(reserved)
                 if reserved != proposed:
                     provenance = item.get("provenance")
@@ -452,8 +463,26 @@ class PreviewService:
                     "after conversion."
                 )
                 stats["conversion_companion_warnings"] += 1
+            coverage: dict[Path, CompanionCoverage] = {}
+            if (
+                item["status"] == "already_in_destination"
+                and unit.companions
+                and config.companion_handling == "keep_with_primary"
+            ):
+                coverage = await asyncio.to_thread(
+                    companion_coverage,
+                    unit.primary,
+                    [member.path for member in unit.companions],
+                    Path(str(item["duplicate_of"])),
+                    would_be=(
+                        Path(item["would_be_destination"]) if item["would_be_destination"] else None
+                    ),
+                    source_root=root_of.get(unit.primary, source_root),
+                    destination_root=dest_root,
+                )
             for member in unit.companions:
                 destination: str | None = None
+                repair = False
                 status = "attached"
                 warning: str | None = None
                 if config.companion_handling == "leave_in_place":
@@ -466,6 +495,19 @@ class PreviewService:
                             Path(str(item["destination"])), member.path, unit.primary
                         )
                     )
+                elif member.path in coverage:
+                    covered = coverage[member.path]
+                    key = reservation_key(covered.path)
+                    if covered.state == "missing" and key in reserved_destinations:
+                        covered = replace(covered, state="conflict")
+                    warning = covered.explanation
+                    if covered.state == "missing":
+                        repair = True
+                        destination = str(covered.path)
+                        reserved_destinations.add(key)
+                    elif covered.state != "covered":
+                        status = "left_in_place"
+                        stats["companion_split_warnings"] += 1
                 member_date: str | None = None
                 with contextlib.suppress(Exception):
                     detail = self._extraction.extract_detailed(member.path, check_suspicious=False)
@@ -479,6 +521,7 @@ class PreviewService:
                         "role": member.companion_role,
                         "status": status,
                         "warning": warning,
+                        "repair": repair,
                         "extracted_date": member_date,
                         "placement_date_source": str(unit.primary),
                     }

@@ -620,11 +620,17 @@ class _PlanDraft:
             self._reserved.release(self._reviewed_key(self.actions[index]))
         return self._reserved
 
-    def reserve_companions(self, primary_indices: Sequence[int]) -> None:
-        """Take the final companion names; primaries reserve theirs when chosen."""
-        assert self._reserved is not None
-        for index in self._members(primary_indices) - set(primary_indices):
-            self._reserved.add(self._reviewed_key(self.actions[index]))
+    def reserve(self, path: Path, primary_index: int, reserved: CountedReservations) -> Path:
+        """Take the first name that is free for this file and all its companions."""
+        primary = self.actions[primary_index]
+        return reserve_destination(
+            path,
+            reserved,
+            source=Path(primary.source_path),
+            companions=[
+                Path(self.actions[index].source_path) for index in self.companions(primary.unit_id)
+            ],
+        )
 
     def _reviewed_key(self, action: FrozenSortAction) -> str:
         return reservation_key(Path(action.reviewed_destination_path), self._folders)
@@ -740,7 +746,7 @@ def _rewrite_reviewed_set(
     reserved = draft.release(primary_indices)
     selected = actions[keeper_index]
     own_destination = Path(selected.would_be_destination_path or selected.reviewed_destination_path)
-    keeper_destination = reserve_destination(own_destination, reserved)
+    keeper_destination = draft.reserve(own_destination, keeper_index, reserved)
     keeper_is_set_aside = _is_root_set_aside_destination(
         keeper_destination, selected.destination_root
     )
@@ -803,7 +809,7 @@ def _set_aside_behind(
             loser_root,
             destination_root=destination_root,
         )
-        copy_path = reserve_destination(proposed, reserved)
+        copy_path = draft.reserve(proposed, loser_index, reserved)
         provenance = (
             contextualize_copy(
                 loser.provenance,
@@ -897,7 +903,6 @@ def _companions_follow(draft: _PlanDraft, primary_indices: Sequence[int]) -> Non
                     "keeper_path": primary.keeper_path,
                 }
             )
-    draft.reserve_companions(primary_indices)
 
 
 def _rewrite_distinct_set(
@@ -920,7 +925,7 @@ def _rewrite_distinct_set(
     for primary_index in sorted(primary_indices, key=lambda index: actions[index].source_path):
         action = actions[primary_index]
         own = Path(action.would_be_destination_path or action.reviewed_destination_path)
-        reviewed_destination = reserve_destination(own, reserved)
+        reviewed_destination = draft.reserve(own, primary_index, reserved)
         set_aside = _is_root_set_aside_destination(reviewed_destination, action.destination_root)
         actions[primary_index] = action.model_copy(
             update={
@@ -971,14 +976,17 @@ def build_impact(
     from duplicate decisions cannot count differently.
     """
     quarantines = [action for action in actions if action.kind == "quarantine"]
+    primary_units = [action.unit_id for action in actions if action.companion_role is None]
     sortable_primaries = sum(
         action.disposition == "sort" and action.companion_role is None for action in actions
     )
     return FrozenSortImpact(
         # A count of reviewed primary files the run will act on, not a flag.
         # Companions are separate actions but remain part of their primary's
-        # group, so preflight must not count them twice.
-        actionable_groups=sum(action.companion_role is None for action in actions),
+        # group, so preflight must not count them twice. A companion added to an
+        # already sorted unit has no primary action and counts for itself.
+        actionable_groups=len(primary_units)
+        + len({action.unit_id for action in actions} - set(primary_units)),
         copy_count=sum(action.kind == "copy" for action in actions),
         move_count=sum(action.kind == "move" for action in actions),
         quarantine_count=len(quarantines),
@@ -1112,6 +1120,9 @@ def build_frozen_sort_plan(
             if companion.get("status") == "left_in_place":
                 companions_left += 1
                 continue
+            # Completing an already sorted unit always copies: its main file
+            # stays in the source, and moving only the companion would split it.
+            copies_companion = config.copy_instead_of_move or bool(companion.get("repair"))
             companion_source = companion.get("source")
             companion_destination = companion.get("destination")
             if not companion_source or not companion_destination:
@@ -1132,10 +1143,8 @@ def build_frozen_sort_plan(
                     source_fingerprint=companion_fingerprint,
                     destination_path=str(companion_destination),
                     reviewed_destination_path=str(companion_destination),
-                    kind="copy" if config.copy_instead_of_move else "move",
-                    source_effect=(
-                        "retained" if config.copy_instead_of_move else "remove_after_verification"
-                    ),
+                    kind="copy" if copies_companion else "move",
+                    source_effect="retained" if copies_companion else "remove_after_verification",
                     expected_size_bytes=companion_size,
                     disposition="sort",
                     unit_id=item.get("unit_id"),

@@ -19,6 +19,7 @@ names, so every existing import keeps working.
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Protocol
 
@@ -113,8 +114,18 @@ class CountedReservations:
             self._counts[key] -= 1
 
 
-def reserve_destination(path: Path, reserved: Reservations) -> Path:
+def reserve_destination(
+    path: Path,
+    reserved: Reservations,
+    *,
+    source: Path | None = None,
+    companions: Sequence[Path] = (),
+) -> Path:
     """Return and reserve the first collision-free deterministic path.
+
+    Companions inherit their primary's final stem, so a name is only free when
+    every companion's name beside it is free as well. The whole unit takes the
+    same suffix; otherwise one of two equally named sidecars would be lost.
 
     The reservation set holds `path_identity_key` strings rather than `Path`
     objects (C-06). Keyed by `Path`, two spellings of one accented name — NFC
@@ -129,10 +140,18 @@ def reserve_destination(path: Path, reserved: Reservations) -> Path:
     candidate = path
     stem, suffix = path.stem, path.suffix
     counter = 0
-    while candidate.exists() or reservation_key(candidate) in reserved:
+    while True:
+        names = [
+            candidate,
+            *(companion_destination(candidate, companion, source) for companion in companions),
+        ]
+        keys = [reservation_key(name) for name in names]
+        if not any(key in reserved or name.exists() for key, name in zip(keys, names, strict=True)):
+            break
         counter += 1
         candidate = path.parent / f"{stem}_{counter:03d}{suffix}"
-    reserved.add(reservation_key(candidate))
+    for key in keys:
+        reserved.add(key)
     return candidate
 
 

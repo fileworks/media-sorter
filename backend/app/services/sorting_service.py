@@ -34,6 +34,7 @@ from app.core.sort_plan import FrozenSortPlan, destination_fingerprint
 from app.services.ai.ai_tagging_service import AITaggingService
 from app.services.ai.category_classifier_service import CategoryClassifierService, CategoryResult
 from app.services.ai.video_sampling import InferenceCancelled, stop_check
+from app.services.companion_coverage import CompanionCoverage, companion_coverage
 from app.services.config_service import ConfigService
 from app.services.conversion_guard import MediaClass
 from app.services.conversion_publication import (
@@ -372,6 +373,8 @@ class SortingService(SortingSupportMixin):
             "unmatched_companions": len(traversal.unmatched_companions),
             "remaining": 0,
             "incomplete_units": 0,
+            #: Companions of already sorted files whose content the library lacks.
+            "uncovered_companions": 0,
             "operation_id": None,
             "review_only": len(units) if not config.sort else 0,
             # Mode-appropriate names: in deduplicate_only the interface must not
@@ -642,6 +645,10 @@ class SortingService(SortingSupportMixin):
                 stats["already_in_destination"] += 1
             else:
                 stats["failed"] += 1
+            if status == "already_in_destination":
+                stats["uncovered_companions"] += sum(
+                    item["status"] == "companion_left_in_place" for item in unit_records
+                )
             if any(item["status"] == "incomplete_unit" for item in unit_records):
                 stats["incomplete_units"] += 1
 
@@ -789,6 +796,11 @@ class SortingService(SortingSupportMixin):
             unit_id=unit.unit_id,
             unit_primary_path=str(unit.primary),
             force_distinct=force_distinct,
+            companions=(
+                [member.path for member in unit.companions]
+                if config.companion_handling == "keep_with_primary"
+                else ()
+            ),
             preserve_tag_sidecar=config.companion_handling == "keep_with_primary"
             and any(
                 path_identity_key(str(member.path)) == path_identity_key(str(unit.primary) + ".xmp")
@@ -808,6 +820,20 @@ class SortingService(SortingSupportMixin):
         can_place = primary["status"] not in {"failed", "cancelled", "corrupted"} and bool(
             primary_destination
         )
+        coverage: dict[Path, CompanionCoverage] = {}
+        if (
+            primary["status"] == "already_in_destination"
+            and config.companion_handling == "keep_with_primary"
+        ):
+            would_be = primary["would_be_destination"]
+            coverage = companion_coverage(
+                unit.primary,
+                [member.path for member in unit.companions],
+                Path(str(primary["duplicate_of"])),
+                would_be=Path(str(would_be)) if would_be else None,
+                source_root=source_root,
+                destination_root=dest_root,
+            )
         for member in unit.companions:
             companion = self._new_companion_record(
                 member.path,
@@ -818,8 +844,24 @@ class SortingService(SortingSupportMixin):
                 source_root,
             )
             records.append(companion)
-            if primary["status"] in {"already_in_destination", "kept_in_place"}:
+            repair = (
+                planned_destinations.get(str(member.path))
+                if coverage and str(unit.primary) not in planned_destinations
+                else None
+            )
+            if repair is None and primary["status"] in {"already_in_destination", "kept_in_place"}:
+                covered = coverage.get(member.path)
                 companion["status"] = "kept_in_place"
+                if covered is not None and covered.state != "covered":
+                    companion.update(
+                        status="companion_left_in_place",
+                        error_message=(
+                            "The main file is already in the library but this companion is "
+                            "not; preview again to add it."
+                            if covered.state == "missing"
+                            else covered.explanation
+                        ),
+                    )
                 continue
             if config.companion_handling == "leave_in_place":
                 companion.update(
@@ -827,7 +869,7 @@ class SortingService(SortingSupportMixin):
                     error_message="Companion intentionally left in source; unit split.",
                 )
                 continue
-            if not can_place or cancel_signal.is_set():
+            if (not can_place and repair is None) or cancel_signal.is_set():
                 companion.update(
                     status="incomplete_unit",
                     error_message=(
@@ -839,9 +881,11 @@ class SortingService(SortingSupportMixin):
                 can_place = False
                 continue
 
-            destination = companion_destination(
+            destination = repair or companion_destination(
                 Path(str(primary_destination)), member.path, unit.primary
             )
+            if repair is not None:
+                companion["action"] = "copy"
             companion["dest_path"] = str(destination)
             companion["would_be_destination"] = str(destination)
             if dry_run:
@@ -851,10 +895,11 @@ class SortingService(SortingSupportMixin):
                 placement = self._place(
                     member.path,
                     destination,
-                    kind="copy" if config.copy_instead_of_move else "move",
+                    kind="copy" if repair is not None or config.copy_instead_of_move else "move",
                     config=config,
                     execution=execution,
                     source_root=source_root,
+                    move=False if repair is not None else None,
                     unit_id=unit.unit_id,
                     companion_role=member.companion_role,
                     unit_primary_path=str(unit.primary),
@@ -908,6 +953,7 @@ class SortingService(SortingSupportMixin):
         force_distinct: bool = False,
         preserve_tag_sidecar: bool = False,
         planned_keepers: Mapping[str, str | None] | None = None,
+        companions: Sequence[Path] = (),
     ) -> dict[str, Any]:
         """Process a single file through the full sort pipeline.
 
@@ -1214,7 +1260,9 @@ class SortingService(SortingSupportMixin):
                     reservations = (
                         reserved_destinations if reserved_destinations is not None else set()
                     )
-                    dest = reserve_destination(proposed, reservations)
+                    dest = reserve_destination(
+                        proposed, reservations, source=file_path, companions=companions
+                    )
 
                 provenance = contextualize_copy(
                     provenance,
@@ -1374,6 +1422,7 @@ class SortingService(SortingSupportMixin):
                     sanitize_path_segment(raw_camera or ""),
                     route_suffix,
                     reserved_destinations,
+                    companions,
                 )
             dest = initial_dest
             record["would_be_destination"] = str(planned_final)

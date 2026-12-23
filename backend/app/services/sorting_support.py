@@ -6,7 +6,7 @@ import contextlib
 import hashlib
 import json
 import uuid
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -62,6 +62,7 @@ def operation_outcome(stats: dict[str, Any], *, cancelled: bool) -> OperationOut
         or stats["issues"]
         or stats["partial"]
         or stats.get("unmatched_companions")
+        or stats.get("uncovered_companions")
     ):
         return "completed_with_warnings"
     return "completed"
@@ -254,9 +255,11 @@ class SortingSupportMixin:
         companion_role: CompanionRole | None = None,
         unit_primary_path: str | None = None,
         provenance: OutcomeProvenance | None = None,
+        move: bool | None = None,
     ) -> TransferResult:
         """Place media through the authorized, journalled, verified executor."""
-        move = not config.copy_instead_of_move
+        if move is None:
+            move = not config.copy_instead_of_move
         if execution is None:
             self._refuse_protected_without_execution(source, destination)
             return (
@@ -382,6 +385,7 @@ class SortingSupportMixin:
         camera: str = "",
         route_suffix: str | None = None,
         reserved_destinations: set[str] | None = None,
+        companions: Sequence[Path] = (),
     ) -> tuple[Path, Path]:
         """Compute a collision-free destination path without mutating storage."""
         dest_dir = build_dest_dir(
@@ -396,7 +400,9 @@ class SortingSupportMixin:
         )
         wanted = dest_dir / predicted_filename(file_path, extracted_date, config)
         if reserved_destinations is not None:
-            final = reserve_destination(wanted, reserved_destinations)
+            final = reserve_destination(
+                wanted, reserved_destinations, source=file_path, companions=companions
+            )
         else:
             final = self._fs.find_available_filename(wanted)
         self._collisions_planned += int(final != wanted)
