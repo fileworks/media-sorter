@@ -689,10 +689,9 @@ test.describe("later stages", () => {
         status: 409,
         contentType: "application/json",
         body: JSON.stringify({
-          detail: {
-            code: "PLAN_STALE",
-            message: "The destination changed after this plan was reviewed.",
-          },
+          error: "The destination changed after this plan was reviewed.",
+          code: "conflict",
+          details: { reason: "stale_recovery", plan_id: "e2e-plan" },
         }),
       });
     });
