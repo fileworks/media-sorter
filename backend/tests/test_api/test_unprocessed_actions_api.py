@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 
+from app.services.sorting_support import SortingSupportMixin
 from tests.library_scenario import Library, copy, photo
 
 
@@ -52,3 +54,38 @@ def test_deliberate_skips_and_failures_are_not_reported_twice(tmp_path: Path) ->
 
     assert records["source/a.jpg"]["status"] == "blocked"
     assert (result["failed"], result["not_processed"], len(records)) == (1, 0, 3)
+
+
+def test_a_vanished_file_is_not_hidden_by_one_that_differs_only_in_case() -> None:
+    """On a case-sensitive disk these are two files, and one of them is gone."""
+    paths = ("/in/Photo.jpg", "/in/photo.jpg", "/in/caf\u00e9.jpg")
+    actions = [
+        SimpleNamespace(
+            source_path=path,
+            identity=path,
+            unit_id=None,
+            companion_role=None,
+            source_effect="retained",
+            resolved_date=None,
+            expected_size_bytes=1,
+            source_root="/in",
+            reviewed_destination_path="/out/x.jpg",
+        )
+        for path in paths
+    ]
+    execution = SimpleNamespace(
+        plan_guard=SimpleNamespace(plan=SimpleNamespace(actions=actions)),
+        record_failure=lambda **_: None,
+    )
+    # The accented name came back in the other Unicode form; that is still it.
+    records = [{"source_path": "/in/photo.jpg"}, {"source_path": "/in/cafe\u0301.jpg"}]
+
+    missing = SortingSupportMixin()._unprocessed_plan_records(
+        actions,  # type: ignore[arg-type]
+        records,
+        [],
+        "operation",
+        execution,  # type: ignore[arg-type]
+    )
+
+    assert [record["source_path"] for record in missing] == ["/in/Photo.jpg"]
