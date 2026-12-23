@@ -82,6 +82,13 @@ _RECORD_COUNTS = ", ".join(
 _IDS_PER_QUERY = 500
 
 
+def _csv_text(value: Any) -> Any:
+    """Keep a spreadsheet from running text that starts like a formula."""
+    if isinstance(value, str) and value.startswith(("=", "+", "-", "@", "\t", "\r")):
+        return f"'{value}"
+    return value
+
+
 def _local_time(stored: Any) -> str:
     """The moment in this computer's own time, the day a person saw the run finish."""
     try:
@@ -273,7 +280,7 @@ class ReportService:
                 row = {k: f.get(k, "") for k in fieldnames}
                 if isinstance(row.get("tags"), list):
                     row["tags"] = ",".join(row["tags"])
-                writer.writerow(row)
+                writer.writerow({key: _csv_text(value) for key, value in row.items()})
         return buf.getvalue(), "text/csv", f"report_{operation_id}.csv"
 
     # ------------------------------------------------------------------ #

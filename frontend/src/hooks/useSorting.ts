@@ -5,6 +5,7 @@ import { isStatusUnavailable, usePollBackoff } from "@/hooks/usePollBackoff";
 import { useToast } from "@/context/toast-context";
 import { extractErrorMessage } from "@/lib/errorUtils";
 import { useI18n } from "@/i18n/I18nContext";
+import { liveParts, type RunPart } from "@/lib/runParts";
 import type { OperationReport } from "@/types/api";
 import {
   canRetryExecutionStart,
@@ -43,6 +44,14 @@ async function notifyComplete(title: string, body: string): Promise<void> {
 }
 
 // ── Hook ──────────────────────────────────────────────────────────────────────
+
+function isTally(value: unknown): value is Record<string, number> {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    Object.values(value).every((count) => typeof count === "number")
+  );
+}
 
 export function useSorting() {
   const { t, formatNumber } = useI18n();
@@ -116,8 +125,12 @@ export function useSorting() {
       // Fire the system notification + counts exactly once for this sort.
       if (s === "completed" && !notifiedRef.current) {
         notifiedRef.current = true;
-        const sorted = typeof result?.sorted === "number" ? result.sorted : 0;
-        const failed = typeof result?.failed === "number" ? result.failed : 0;
+        // The files the report will list, companions included, by status.
+        const listed = result?.listed;
+        const files = liveParts(isTally(listed) ? listed : {});
+        const amount = (part: RunPart["id"]) => files.find(({ id }) => id === part)?.value ?? 0;
+        const sorted = amount("sorted");
+        const failed = amount("attention");
         void notifyComplete(
           t("sort.notificationTitle"),
           t(failed > 0 ? "sort.notificationBodyFailed" : "sort.notificationBody", {

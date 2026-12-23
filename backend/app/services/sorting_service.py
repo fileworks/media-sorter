@@ -7,6 +7,7 @@ import os
 import tempfile
 import time
 import uuid
+from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime, timezone
 from pathlib import Path
@@ -314,6 +315,7 @@ class SortingService(SortingSupportMixin):
             "not_processed": 0,
             "incomplete_units": 0,
             "uncovered_companions": 0,
+            "uncorrected_dates": 0,
             "operation_id": None,
             "review_only": len(units) if not config.sort else 0,
             # Mode-appropriate names: in deduplicate_only the interface must not
@@ -551,6 +553,7 @@ class SortingService(SortingSupportMixin):
             status = record["status"]
             if status == "success":
                 stats["sorted"] += 1
+                stats["uncorrected_dates"] += record["error_message"] is not None
             elif status == "kept_in_place":
                 stats["kept_in_place"] += 1
             elif status == "duplicate":
@@ -657,6 +660,7 @@ class SortingService(SortingSupportMixin):
         # started, which makes this an honest remaining-work count.
         stats["remaining"] = max(0, stats["total"] - len(file_records))
         stats["unknown_size_count"] = self._unknown_size_count(file_records)
+        stats["listed"] = dict(Counter(record["status"] for record in file_records))
 
         duration = int(time.monotonic() - start_time)
         stats["operation_id"] = operation_id

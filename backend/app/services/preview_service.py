@@ -731,8 +731,9 @@ class PreviewService:
         try:
             details = file_path.stat()
             file_size: int | None = details.st_size
-            # Text, because the interface's numbers cannot hold nanoseconds.
-            file_modified: str | None = str(details.st_mtime_ns)
+            # Text, because the interface's numbers cannot hold nanoseconds. The
+            # second time exposes another file put there with the old date kept.
+            file_modified: str | None = f"{details.st_mtime_ns} {details.st_ctime_ns}"
         except OSError:
             # `None`, not `0` (C-10 / I-10): a file whose size could not be read
             # is not an empty file. The frozen plan measures its own sizes, so

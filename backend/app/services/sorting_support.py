@@ -116,6 +116,10 @@ def require_reviewed_destination(
         raise stale_destination_error(plan.plan_id)
 
 
+#: Said on a file that was sorted all the same; the interface translates it.
+DATE_NOT_CORRECTED = "The wrong date inside this file could not be corrected."
+
+
 def operation_outcome(stats: dict[str, Any], *, cancelled: bool) -> OperationOutcomeCode:
     """Reduce detailed counters to the durable terminal operation outcome."""
     if cancelled:
@@ -132,6 +136,7 @@ def operation_outcome(stats: dict[str, Any], *, cancelled: bool) -> OperationOut
         or stats["partial"]
         or stats.get("unmatched_companions")
         or stats.get("uncovered_companions")
+        or stats.get("uncorrected_dates")
     ):
         return "completed_with_warnings"
     return "completed"
@@ -621,7 +626,7 @@ class SortingSupportMixin:
         midnight = datetime(recovered.year, recovered.month, recovered.day)
         if self._metadata.set_creation_date(dest, midnight):
             return None
-        return "The wrong date inside this file could not be corrected."
+        return DATE_NOT_CORRECTED
 
     def _write_derived_tags(
         self,

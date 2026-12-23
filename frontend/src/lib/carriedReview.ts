@@ -20,7 +20,7 @@ export interface CarriedReview {
   tags: ReadonlyMap<string, { tags: string[]; version: string | undefined }>;
 }
 
-/** Size and modification time of each file, as one string. */
+/** Size, times and companions of each file, as one string. */
 type Versions = ReadonlyMap<string, string>;
 
 function contentKey(set: DecisionSet, versions: Versions): string {

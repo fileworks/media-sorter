@@ -471,3 +471,19 @@ async def test_history_counts_a_run_exactly_as_its_records_do(test_db: DatabaseM
     assert found["totals"]["timeline"]["points"] == [
         {"start": "2026-01-05", "sorted": 2, "duplicates": 1}
     ]
+
+
+@pytest.mark.asyncio
+async def test_csv_text_cannot_run_as_a_spreadsheet_formula(
+    db_with_operation: tuple[str, DatabaseManager],
+) -> None:
+    operation_id, test_db = db_with_operation
+    with test_db._connect() as conn:
+        conn.execute("""UPDATE file_operations SET tags = '["=1+1"]', category = '@home'""")
+    svc = ReportService(db_manager=test_db)
+
+    csv_text, _, _ = await svc.export(operation_id, "csv")
+    json_text, _, _ = await svc.export(operation_id, "json")
+
+    assert "'=1+1" in csv_text and "'@home" in csv_text
+    assert '"=1+1"' in json_text and '"@home"' in json_text

@@ -126,7 +126,7 @@ export function BulkDecideDialog({
       <>
         <Button
           size="sm"
-          variant="default"
+          variant={choice.tone ?? "default"}
           disabled={choice.disabled || choice.decide === 0}
           // The name is the action. The impact is a description of
           // it — folding the counts in made every button answer to
@@ -243,7 +243,6 @@ export function BulkDecideDialog({
 export function AcceptRecommendationsDialog({
   open,
   openSets,
-  proposalCount,
   rule,
   ruleLabel,
   onRule,
@@ -253,8 +252,6 @@ export function AcceptRecommendationsDialog({
   open: boolean;
   /** The sets with no binding decision yet, in full. */
   openSets: readonly SetEntry[];
-  /** Of those, the ones the rule ranks — exactly what accepting decides. */
-  proposalCount: number;
   rule: KeeperPolicyId;
   ruleLabel: string;
   /** Optional: where the caller can change the rule, it is offered here too. */
@@ -283,7 +280,7 @@ export function AcceptRecommendationsDialog({
           label: t("review.bulk.acceptRecommendations"),
           description: t("review.bulk.acceptRecommendations.help", { rule: ruleLabel }),
           operand: <RuleOperand rule={rule} onRule={onRule} />,
-          decide: proposalCount,
+          decide: impact.decided,
           consequence: t("review.bulk.consequence.keep", {
             setAside: impact.setAside,
             bytes: formatBytes(impact.bytes, { locale }),
@@ -390,7 +387,7 @@ export function SelectionDecisionsDialog({
           label: t("review.bulk.applyRule"),
           description: t("review.bulk.applyRule.help", { rule: ruleLabel }),
           operand: <RuleOperand rule={rule} onRule={onRule} />,
-          decide: byRule.length,
+          decide: ruleImpact.decided,
           consequence: t("review.bulk.consequence.keep", {
             setAside: ruleImpact.setAside,
             bytes: formatBytes(ruleImpact.bytes, { locale }),
@@ -412,7 +409,7 @@ export function SelectionDecisionsDialog({
           id: "folder",
           label: t("review.bulk.keepFromFolder"),
           description: t("review.bulk.keepFromFolder.help"),
-          decide: byFolder.length,
+          decide: folderImpact.decided,
           consequence:
             folder === ""
               ? undefined

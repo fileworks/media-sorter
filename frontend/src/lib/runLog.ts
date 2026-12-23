@@ -106,3 +106,10 @@ export function matchesLog(entry: LogEntry, search: string): boolean {
     .toLowerCase()
     .includes(needle);
 }
+
+/** What a file's note says; the one the backend writes about a sorted file is translated. */
+export function recordNote(note: string, t: (key: string) => string): string {
+  return note === "The wrong date inside this file could not be corrected."
+    ? t("report.note.dateNotCorrected")
+    : note;
+}

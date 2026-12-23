@@ -26,6 +26,7 @@ import {
 } from "@/lib/reviewRows";
 import { REVIEW_FOLDER_NAMES, type TreeNode } from "@/lib/reviewPlan";
 import {
+  withKeepers,
   isOutstandingState,
   isProposedState,
   isUndecidedState,
@@ -482,22 +483,32 @@ export function decisionImpact(
   sets: readonly SetEntry[],
   keeperFor: (entry: SetEntry) => string | null,
 ): { decided: number; setAside: number; bytes: number | null } {
-  let decided = 0;
-  let setAside = 0;
-  let bytes = 0;
-  let measured = true;
+  // One photo can be in an exact and a similar set: decide them as the action
+  // will, which leaves a contradicting set open, and count each file once.
+  const decisions = withKeepers(
+    new Map(),
+    new Map(
+      sets.map((entry) => [
+        entry.id,
+        { id: entry.id, members: new Map(entry.rows.map((row) => [row.source, row.source])) },
+      ]),
+    ),
+    sets.flatMap((entry) => {
+      const keeper = keeperFor(entry);
+      return keeper === null ? [] : [{ groupId: entry.id, memberId: keeper }];
+    }),
+  );
+  const aside = new Map<string, number | null>();
   for (const entry of sets) {
-    const keeper = keeperFor(entry);
-    if (keeper === null) continue;
-    decided += 1;
+    const decision = decisions.get(entry.id);
+    if (decision?.kind !== "keeper") continue;
     for (const row of entry.rows) {
-      if (row.source === keeper) continue;
-      setAside += 1;
-      if (row.sizeBytes === null) measured = false;
-      else bytes += row.sizeBytes;
+      if (row.source !== decision.memberId) aside.set(row.source, row.sizeBytes);
     }
   }
-  return { decided, setAside, bytes: measured ? bytes : null };
+  let bytes: number | null = 0;
+  for (const size of aside.values()) bytes = bytes === null || size === null ? null : bytes + size;
+  return { decided: decisions.size, setAside: aside.size, bytes };
 }
 
 /**

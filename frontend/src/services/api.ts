@@ -721,7 +721,7 @@ export interface PreviewItem {
    */
   status: PreviewItemStatus;
   file_size?: number;
-  /** When it was last changed, in nanoseconds; with the size it tells versions apart. */
+  /** Opaque times of the file; with the size they tell two versions apart. */
   file_modified?: string | null;
   /** Why the junk filter quarantined this file (junk status only). */
   quarantine_reason?: string | null;

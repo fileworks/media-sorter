@@ -2183,7 +2183,7 @@ describe("calculating again", () => {
         tags: new Map(
           ["same", "untagged", "replaced"].map((name) => [
             `/in/${name}.jpg`,
-            { tags: ["mine"], version: "7 1" },
+            { tags: ["mine"], version: '[7,"1",[]]' },
           ]),
         ),
       },

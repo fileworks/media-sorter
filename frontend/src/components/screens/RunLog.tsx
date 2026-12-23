@@ -17,7 +17,7 @@ import { SearchField } from "@/components/ui/search-field";
 import { useI18n } from "@/i18n/I18nContext";
 import { leaf } from "@/lib/formatters";
 import { relativeDestination } from "@/lib/reviewRows";
-import { fileLine, isProblem, matchesLog, runLine, type FileLine } from "@/lib/runLog";
+import { fileLine, isProblem, matchesLog, recordNote, runLine, type FileLine } from "@/lib/runLog";
 import { cn } from "@/lib/utils";
 import type { LogEntry } from "@/types/api";
 
@@ -48,7 +48,16 @@ function FileEntry({ line, destinationRoot }: { line: FileLine; destinationRoot:
               : relativeDestination(target, destinationRoot)}
           </span>
         )}
-        {line.error !== null && <span className="block break-words text-error">{line.error}</span>}
+        {line.error !== null && (
+          <span
+            className={cn(
+              "block break-words",
+              line.status === "success" ? "text-warning" : "text-error",
+            )}
+          >
+            {recordNote(line.error, t)}
+          </span>
+        )}
       </span>
     </>
   );

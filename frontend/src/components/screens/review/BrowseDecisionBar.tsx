@@ -118,7 +118,6 @@ export function BrowseDecisionBar({
       <AcceptRecommendationsDialog
         open={bulkScope === "recommendations"}
         openSets={openSets}
-        proposalCount={proposalCount}
         rule={rule}
         ruleLabel={ruleLabel}
         onRule={onRule}

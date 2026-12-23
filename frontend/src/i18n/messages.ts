@@ -531,6 +531,8 @@ export const en = {
   "report.figure.period": "Taken between",
   "report.figure.cameras": "Camera models",
   "report.figure.undated": "Without a date",
+  "report.note.dateNotCorrected":
+    "The file was sorted, but the wrong date inside it could not be corrected.",
   "report.fileTypes": "File types",
   "report.cameraModels": "Cameras",
   "report.filter.all": "All",
@@ -2252,6 +2254,8 @@ export const de: Record<MessageKey, string> = {
   "report.figure.period": "Aufgenommen",
   "report.figure.cameras": "Kameramodelle",
   "report.figure.undated": "Ohne Datum",
+  "report.note.dateNotCorrected":
+    "Die Datei ist einsortiert, aber das falsche Datum darin ließ sich nicht korrigieren.",
   "report.fileTypes": "Dateitypen",
   "report.cameraModels": "Kameras",
   "report.filter.all": "Alle",

@@ -508,7 +508,6 @@ export function ResolveQueue({
       <AcceptRecommendationsDialog
         open={bulkScope === "recommendations"}
         openSets={openSets}
-        proposalCount={proposalCount}
         rule={rule}
         ruleLabel={t(`config.keeper.${rule}`)}
         onRule={onRule}
