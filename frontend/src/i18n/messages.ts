@@ -406,6 +406,9 @@ export const en = {
   "backend.ready": "Ready",
   "backend.lost":
     "Lost connection to the MediaSorter engine. Reload to reconnect — if it keeps happening, restart the app.",
+  "backend.statusLost": "Progress cannot be read right now",
+  "backend.statusLostHelp":
+    "The operation was not stopped and may still be running. Checking again automatically.",
   "backend.browserLost":
     "Cannot reach the backend. Make sure it is running (`make backend`) and try reloading.",
   "analysis.failed": "Analysis failed",
@@ -2114,6 +2117,9 @@ export const de: Record<MessageKey, string> = {
   "backend.ready": "Bereit",
   "backend.lost":
     "Verbindung zur MediaSorter-Engine verloren. Zum erneuten Verbinden neu laden; falls das wiederholt passiert, die App neu starten.",
+  "backend.statusLost": "Der Fortschritt kann gerade nicht gelesen werden",
+  "backend.statusLostHelp":
+    "Der Vorgang wurde nicht gestoppt und läuft möglicherweise weiter. Die Abfrage wird automatisch wiederholt.",
   "backend.browserLost":
     "Backend nicht erreichbar. Stelle sicher, dass es läuft (`make backend`), und lade neu.",
   "analysis.failed": "Analyse fehlgeschlagen",

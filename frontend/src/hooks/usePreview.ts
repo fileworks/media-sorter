@@ -1,6 +1,7 @@
 import { useState, useCallback, useEffect, useRef } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/services/api";
+import { isStatusUnavailable, usePollBackoff } from "@/hooks/usePollBackoff";
 import { useI18n } from "@/i18n/I18nContext";
 import { extractErrorMessage, userFacingError, type ExtractedError } from "@/lib/errorUtils";
 import {
@@ -286,13 +287,17 @@ export function usePreview(
 
   const isPolling = !!taskId && loading;
 
+  const { track, pollDelay } = usePollBackoff();
   const { data: status, error: statusError } = useQuery({
     queryKey: ["preview", taskId],
-    queryFn: () => (taskId ? api.getPreviewStatus(taskId, lastEventSequenceRef.current) : null),
+    queryFn: () =>
+      taskId ? track(api.getPreviewStatus(taskId, lastEventSequenceRef.current)) : null,
     enabled: isPolling,
-    refetchInterval: isPolling ? 500 : false,
+    refetchInterval: isPolling ? () => pollDelay(500) : false,
     retry: false,
   });
+  /** Status cannot be read right now; the preview itself is still assumed to run. */
+  const connectionLost = loading && isStatusUnavailable(statusError);
 
   // Count up elapsed seconds while loading (fallback label before total is known)
   useEffect(() => {
@@ -345,7 +350,9 @@ export function usePreview(
   }, [status, releaseLoader, settle, t]);
 
   useEffect(() => {
-    if (!statusError || handledRef.current) return;
+    // The backend works on while it cannot be reached, so only an answer that
+    // it does not know this task ends the wait.
+    if (!statusError || isStatusUnavailable(statusError) || handledRef.current) return;
     handledRef.current = true;
     setLoading(false);
     releaseLoader();
@@ -473,6 +480,7 @@ export function usePreview(
     elapsed,
     progress,
     statusSettled: status !== undefined || Boolean(statusError),
+    connectionLost,
     rehydrated,
     recovered,
     recoveredScan,

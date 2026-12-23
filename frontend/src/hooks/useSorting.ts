@@ -1,6 +1,7 @@
 import { useState, useCallback, useEffect, useRef } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type ReviewedSet, type ReviewedTags } from "@/services/api";
+import { isStatusUnavailable, usePollBackoff } from "@/hooks/usePollBackoff";
 import { useToast } from "@/context/toast-context";
 import { extractErrorMessage } from "@/lib/errorUtils";
 import { useI18n } from "@/i18n/I18nContext";
@@ -11,30 +12,12 @@ import {
   terminalOperationId,
 } from "@/lib/executionLifecycle";
 
-// Outer attempts at loading the report after a sort completes. Each attempt is
-// itself a 3-try back-off (see fetchReportWithRetry), so this bounds the total
-// recovery window while still surviving a transient post-completion hiccup.
-const MAX_REPORT_ATTEMPTS = 3;
+/** Retries of the finished run's report, at 1, 2, 4, 8 and 8 seconds. */
+const REPORT_RETRIES = 5;
 
 type SortingUIStatus = "idle" | "pending" | "running" | "completed" | "failed" | "cancelled";
 
 // ── System notification ───────────────────────────────────────────────────────
-
-/** Fetch the report; retry up to 3 times with 1s/2s/5s back-off so a brief
- *  DB-flush hiccup right after sort completion doesn't lose the report. */
-async function fetchReportWithRetry(opId: string): Promise<OperationReport> {
-  const delays = [1000, 2000, 5000];
-  let lastErr: unknown;
-  for (let i = 0; i <= delays.length; i++) {
-    try {
-      return await api.getReport(opId);
-    } catch (err) {
-      lastErr = err;
-      if (i < delays.length) await new Promise((r) => setTimeout(r, delays[i]));
-    }
-  }
-  throw lastErr;
-}
 
 /** Request permission (if needed) and fire a system notification when the sort completes. */
 async function notifyComplete(title: string, body: string): Promise<void> {
@@ -69,19 +52,15 @@ export function useSorting() {
   const [taskId, setTaskId] = useState<string | null>(null);
   const [uiStatus, setUiStatus] = useState<SortingUIStatus>("idle");
   const [operationId, setOperationId] = useState<string | null>(null);
-  const [report, setReport] = useState<OperationReport | null>(null);
   const [error, setError] = useState<string | null>(null);
-  // We stop retrying the report once it loads, once there's nothing to load, or
-  // once attempts are exhausted. This is state (not a ref) so flipping it
-  // re-evaluates `isPolling` and lets the status poll wind down.
-  const [reportSettled, setReportSettled] = useState(false);
+  /** The run finished but named no operation, so there is no report to load. */
+  const [reportMissing, setReportMissing] = useState(false);
   // The system "sort complete" notification must fire exactly once.
   const notifiedRef = useRef(false);
   // Tracks which percentage milestones (25, 50, 75) have already been toasted.
   const milestonesRef = useRef(new Set<number>());
-  // Guards against overlapping report fetches while the status poll keeps ticking.
-  const reportInFlightRef = useRef(false);
-  const reportAttemptsRef = useRef(0);
+  /** The operation whose report has been announced, successfully or not. */
+  const reportAnnouncedRef = useRef<string | null>(null);
   const releaseLoaderRef = useRef<(() => void) | null>(null);
   const lastEventSequenceRef = useRef(0);
 
@@ -90,23 +69,32 @@ export function useSorting() {
     releaseLoaderRef.current = null;
   }, []);
 
-  // Keep polling the (cheap, idempotent) status endpoint while the sort runs and
-  // — crucially — after it completes until the report has been fetched (or we
-  // give up). This is what lets a transient report-fetch failure recover: each
-  // poll re-runs the completion effect, which retries the fetch.
-  const isPolling =
-    !!taskId &&
-    (uiStatus === "pending" ||
-      uiStatus === "running" ||
-      (hasPersistedTerminalReport(uiStatus) && report === null && !reportSettled));
+  const isPolling = !!taskId && (uiStatus === "pending" || uiStatus === "running");
 
+  const { track, pollDelay } = usePollBackoff();
   const { data: progress, error: progressError } = useQuery({
     queryKey: ["sorting", taskId],
-    queryFn: () => (taskId ? api.getSortStatus(taskId, lastEventSequenceRef.current) : null),
+    queryFn: () => (taskId ? track(api.getSortStatus(taskId, lastEventSequenceRef.current)) : null),
     enabled: isPolling,
-    refetchInterval: isPolling ? 1000 : false,
+    refetchInterval: isPolling ? () => pollDelay(1000) : false,
     retry: false,
   });
+  /** Status cannot be read right now; the run itself is still assumed to go on. */
+  const connectionLost = isPolling && isStatusUnavailable(progressError);
+
+  // A query of its own, keyed by the operation. It used to be retried by the
+  // status poll re-running an effect, which it does not when two polls are equal,
+  // so one failed round left the report loading forever.
+  const reportQuery = useQuery({
+    queryKey: ["sorting", "report", operationId],
+    queryFn: () => api.getReport(operationId!),
+    enabled: operationId !== null,
+    staleTime: Infinity,
+    retry: REPORT_RETRIES,
+    retryDelay: (attempt) => Math.min(1000 * 2 ** attempt, 8000),
+  });
+  const report: OperationReport | null = (operationId !== null && reportQuery.data) || null;
+  const { isError: reportFailed, isFetching: reportFetching, refetch: refetchReport } = reportQuery;
 
   // Sync backend status → UI status and fetch report when done
   useEffect(() => {
@@ -182,42 +170,13 @@ export function useSorting() {
       }
 
       const opId = terminalOperationId(progress);
-      if (!opId) {
-        // No operation record to fetch — surface once and stop polling.
-        if (!reportSettled) {
-          setReportSettled(true);
-          setError(t("sort.reportMissing"));
-          toast(t("sort.reportMissing"), "warning");
-        }
-        return;
-      }
-      setOperationId(opId);
-
-      // Fetch the report. The "fetched" flag flips only on success, so a
-      // transient failure lets the next status poll retry. An in-flight
-      // ref prevents overlapping fetches; attempts are bounded so a permanent
-      // failure eventually stops polling instead of looping forever.
-      if (report === null && !reportSettled && !reportInFlightRef.current) {
-        reportInFlightRef.current = true;
-        reportAttemptsRef.current += 1;
-        const attempt = reportAttemptsRef.current;
-        void fetchReportWithRetry(opId)
-          .then((data) => {
-            setReport(data);
-            setError(null);
-            setReportSettled(true);
-            toast(t(s === "completed" ? "sort.reportReady" : "sort.cancelledReportReady"), "info");
-          })
-          .catch(() => {
-            if (attempt >= MAX_REPORT_ATTEMPTS) {
-              setReportSettled(true);
-              setError(t("sort.reportLoadFailed"));
-              toast(t("sort.reportLoadFailed"), "warning");
-            }
-          })
-          .finally(() => {
-            reportInFlightRef.current = false;
-          });
+      if (opId) {
+        setOperationId(opId);
+      } else if (!reportMissing) {
+        // No operation record to fetch — surface once.
+        setReportMissing(true);
+        setError(t("sort.reportMissing"));
+        toast(t("sort.reportMissing"), "warning");
       }
     }
 
@@ -227,10 +186,23 @@ export function useSorting() {
       setError(message);
       toast(message, "error");
     }
-  }, [progress, toast, report, reportSettled, releaseLoader, t, formatNumber]);
+  }, [progress, toast, reportMissing, releaseLoader, t, formatNumber]);
 
   useEffect(() => {
-    if (!progressError || uiStatus === "failed") return;
+    if (operationId === null || reportAnnouncedRef.current === operationId) return;
+    if (report !== null) {
+      reportAnnouncedRef.current = operationId;
+      toast(t(uiStatus === "completed" ? "sort.reportReady" : "sort.cancelledReportReady"), "info");
+    } else if (reportFailed && !reportFetching) {
+      reportAnnouncedRef.current = operationId;
+      toast(t("sort.reportLoadFailed"), "warning");
+    }
+  }, [operationId, report, reportFailed, reportFetching, t, toast, uiStatus]);
+
+  useEffect(() => {
+    // The run goes on while the backend cannot be reached. Only an answer, such as
+    // "no such task", ends it here.
+    if (!progressError || isStatusUnavailable(progressError) || uiStatus === "failed") return;
     const message = extractErrorMessage(progressError, t("sort.statusFailed")).message;
     setUiStatus("failed");
     setError(message);
@@ -258,13 +230,11 @@ export function useSorting() {
       setTaskId(null);
       void queryClient.removeQueries({ queryKey: ["sorting"] });
       setError(null);
-      setReport(null);
       setOperationId(null);
-      setReportSettled(false);
+      setReportMissing(false);
       notifiedRef.current = false;
       milestonesRef.current = new Set();
-      reportInFlightRef.current = false;
-      reportAttemptsRef.current = 0;
+      reportAnnouncedRef.current = null;
       lastEventSequenceRef.current = 0;
       releaseLoader();
       releaseLoaderRef.current = api.beginOperation();
@@ -315,14 +285,12 @@ export function useSorting() {
   const resumeSorting = useCallback(
     (activeTaskId: string, activeStatus: "pending" | "running") => {
       if (taskId === activeTaskId && (uiStatus === "pending" || uiStatus === "running")) return;
-      setReport(null);
       setOperationId(null);
       setError(null);
-      setReportSettled(false);
+      setReportMissing(false);
       notifiedRef.current = false;
       milestonesRef.current = new Set();
-      reportInFlightRef.current = false;
-      reportAttemptsRef.current = 0;
+      reportAnnouncedRef.current = null;
       lastEventSequenceRef.current = 0;
       releaseLoader();
       releaseLoaderRef.current = api.beginOperation();
@@ -341,24 +309,20 @@ export function useSorting() {
   }, [uiStatus, queryClient]);
 
   const retryReport = useCallback(() => {
-    if (!operationId) return;
-    setError(null);
-    reportAttemptsRef.current = 0;
-    reportInFlightRef.current = false;
-    setReportSettled(false);
-  }, [operationId]);
+    if (operationId === null) return;
+    reportAnnouncedRef.current = null;
+    void refetchReport();
+  }, [operationId, refetchReport]);
 
   const clearReport = useCallback(() => {
-    setReport(null);
     setTaskId(null);
     setOperationId(null);
     setUiStatus("idle");
     setError(null);
-    setReportSettled(false);
+    setReportMissing(false);
     notifiedRef.current = false;
     milestonesRef.current = new Set();
-    reportInFlightRef.current = false;
-    reportAttemptsRef.current = 0;
+    reportAnnouncedRef.current = null;
     lastEventSequenceRef.current = 0;
     releaseLoader();
     void queryClient.removeQueries({ queryKey: ["sorting"] });
@@ -371,8 +335,13 @@ export function useSorting() {
     report,
     operationId,
     status: uiStatus,
-    error,
-    reportLoading: hasPersistedTerminalReport(uiStatus) && report === null && !reportSettled,
+    connectionLost,
+    error: error ?? (reportFailed && !reportFetching ? t("sort.reportLoadFailed") : null),
+    reportLoading:
+      hasPersistedTerminalReport(uiStatus) &&
+      report === null &&
+      !reportMissing &&
+      (reportFetching || !reportFailed),
     canRetryStart: canRetryExecutionStart(uiStatus, taskId),
     startSorting,
     resumeSorting,

@@ -9,6 +9,13 @@ and tokens. [development.md](development.md) owns setup and quality commands.
 - Surface errors through `errorUtils.ts`, toasts and per-step retry props. Never
   display raw stack traces. Keep root/app ErrorBoundary and startup splash coverage.
 
+Status polling (`usePollBackoff`) never gives up on a task because the backend could
+not be asked: no response, a timeout or a server error keeps the task, slows the poll
+to at most ten seconds and shows "Progress cannot be read right now". Only an answer
+such as 404 or a terminal task state ends it. A finished run's report is a query of its
+own with bounded retries. Queries and mutations use `networkMode: "always"`, because
+the backend is local and must stay reachable when the machine is offline.
+
 Startup includes settings, completed-plan recovery, initial task diagnostics and
 the first status snapshot of a reattached task. Keep the startup screen until
 these settle and their navigation is applied. Initialize StageShell from the

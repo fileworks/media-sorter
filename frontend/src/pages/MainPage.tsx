@@ -707,6 +707,15 @@ export default function MainPage({ onReady }: { onReady?: () => void }) {
           }
         />
       )}
+      {!healthError &&
+        (analysis.connectionLost || preview.connectionLost || sorting.connectionLost) && (
+          <StateView
+            variant="stale-derived"
+            compact
+            title={t("backend.statusLost")}
+            detail={t("backend.statusLostHelp")}
+          />
+        )}
       {saveFailure && (
         <StateView
           variant="error"

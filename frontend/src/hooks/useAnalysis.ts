@@ -4,6 +4,7 @@ import { api } from "@/services/api";
 import type { AnalysisResult } from "@/services/api";
 import type { TaskProgress } from "@/types/api";
 import { extractErrorMessage, userFacingError, type ExtractedError } from "@/lib/errorUtils";
+import { isStatusUnavailable, usePollBackoff } from "@/hooks/usePollBackoff";
 import { useI18n } from "@/i18n/I18nContext";
 
 export type { AnalysisResult };
@@ -19,6 +20,8 @@ export interface UseAnalysisReturn {
   progress: TaskProgress | null;
   /** The current task's first status request has returned or failed. */
   statusSettled: boolean;
+  /** Status cannot be read right now; the scan itself is still assumed to run. */
+  connectionLost: boolean;
   /** Resolves with the scan when it finishes, or null if it failed or was cancelled. */
   runAnalysis: (excludedRoots?: string[]) => Promise<AnalysisResult | null>;
   resumeAnalysis: (taskId: string) => void;
@@ -56,13 +59,16 @@ export function useAnalysis(): UseAnalysisReturn {
     releaseLoaderRef.current = null;
   }, []);
 
+  const { track, pollDelay } = usePollBackoff();
   const { data: status, error: statusError } = useQuery({
     queryKey: ["analysis", taskId],
-    queryFn: () => (taskId ? api.getAnalysisStatus(taskId, lastEventSequenceRef.current) : null),
+    queryFn: () =>
+      taskId ? track(api.getAnalysisStatus(taskId, lastEventSequenceRef.current)) : null,
     enabled: Boolean(taskId && loading),
-    refetchInterval: taskId && loading ? 500 : false,
+    refetchInterval: taskId && loading ? () => pollDelay(500) : false,
     retry: false,
   });
+  const connectionLost = loading && isStatusUnavailable(statusError);
 
   useEffect(() => {
     if (!loading) {
@@ -110,7 +116,9 @@ export function useAnalysis(): UseAnalysisReturn {
   }, [status, releaseLoader, settle, t]);
 
   useEffect(() => {
-    if (!statusError || handledRef.current) return;
+    // The backend works on while it cannot be reached, so only an answer that
+    // it does not know this task ends the wait.
+    if (!statusError || isStatusUnavailable(statusError) || handledRef.current) return;
     handledRef.current = true;
     setLoading(false);
     releaseLoader();
@@ -213,6 +221,7 @@ export function useAnalysis(): UseAnalysisReturn {
     elapsed,
     progress,
     statusSettled: status !== undefined || Boolean(statusError),
+    connectionLost,
     runAnalysis,
     resumeAnalysis,
     cancelAnalysis,

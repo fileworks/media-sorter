@@ -114,10 +114,14 @@ class ErrorBoundary extends React.Component<
 
 const queryClient = new QueryClient({
   defaultOptions: {
+    // The backend is on this machine. Without "always", a laptop that loses its
+    // network pauses every request, including the progress of a running sort.
     queries: {
+      networkMode: "always",
       retry: 1,
       refetchOnWindowFocus: false,
     },
+    mutations: { networkMode: "always" },
   },
 });
 
