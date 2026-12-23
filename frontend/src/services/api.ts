@@ -1046,6 +1046,11 @@ export interface DiagnosticsResponse {
   logging: Record<string, unknown>;
   operations_needing_review: string[];
   recovery_operations: RecoveryOperation[];
+  /** Absent on an older backend. */
+  recovery?: {
+    state: "idle" | "running" | "completed" | "interrupted" | "failed";
+    blocks_mutations: boolean;
+  };
   rollout_gates: Record<string, boolean>;
   rollout_summary: string;
   thumbnail_cache: Record<string, unknown>;
@@ -1705,6 +1710,12 @@ export class MediaSorterApiClient {
       timeoutMs === undefined ? undefined : { timeout: timeoutMs },
     );
     return data;
+  }
+
+  /** Records that the person checked an interrupted run. Changes no media. */
+  async acknowledgeRecovery(operationId: string): Promise<void> {
+    await this.ensureReady();
+    await this.http.post(`/api/recovery/operations/${encodeURIComponent(operationId)}/acknowledge`);
   }
 
   async savePlanReviewState(planId: string, state: PlanReviewState): Promise<PlanReviewState> {

@@ -1,4 +1,10 @@
 export const en = {
+  "recovery.running": "Files from an interrupted run are being checked. This can take a moment.",
+  "recovery.acknowledgeFailed": "The confirmation could not be saved.",
+  "recovery.acknowledge": "I have checked this",
+  "recovery.guidance.unchecked":
+    "Nothing was deleted. Look at your source folders and the destination, then confirm to start new work. Confirming changes no files.",
+  "recovery.headline.unchecked": "An interrupted run could not be checked automatically",
   "stage.plan.label": "Plan",
   "stage.review.planNeeded": "Preview the changes first",
   "setup.adjustSettings": "Adjust settings (optional)",
@@ -926,11 +932,11 @@ export const en = {
   "operations.next.unresolved": "Some files still need a decision before this run is complete.",
   "operations.next.quarantined": "Set-aside originals are still there; nothing was deleted.",
   "operations.openHistory": "Open in History",
-  "recovery.headline.decisions.one": "1 item from an interrupted run needs your decision",
-  "recovery.headline.decisions": "{count} items from an interrupted run need your decision",
+  "recovery.headline.decisions.one": "1 file from an interrupted run needs a look",
+  "recovery.headline.decisions": "{count} files from an interrupted run need a look",
   "recovery.headline.reconciled": "An interrupted run was reconciled automatically",
   "recovery.guidance.decisions":
-    "Nothing was deleted. Review each item and choose whether to keep or discard it before you start new work.",
+    "Nothing was deleted. Check that these files are where you expect them, then confirm to start new work. Confirming changes no files.",
   "recovery.guidance.reconciled":
     "Every leftover was matched to a verified copy. No files were lost and nothing needs to be done.",
   "recovery.automatic.one": "1 leftover was resolved automatically.",
@@ -940,9 +946,7 @@ export const en = {
   "recovery.artifact.originalVerified": "Your original, verified and untouched.",
   "recovery.artifact.setAside": "Set aside. It can be restored at any time.",
   "recovery.artifact.needsDecision":
-    "This could not be matched to a verified copy, so it is kept until you decide what it is.",
-  "recovery.keep": "Keep",
-  "recovery.discard": "Discard",
+    "No verified copy was found for this file, so it was left untouched.",
   "recovery.openReport": "Open the report",
   "progress.stopping": "Stopping at the next safe point…",
   "progress.stalled": "No change for {seconds} s. This can happen on network drives.",
@@ -1707,6 +1711,13 @@ export const en = {
 export type MessageKey = keyof typeof en;
 
 export const de: Record<MessageKey, string> = {
+  "recovery.running":
+    "Dateien aus einem unterbrochenen Durchlauf werden geprüft. Das kann einen Moment dauern.",
+  "recovery.acknowledgeFailed": "Die Bestätigung konnte nicht gespeichert werden.",
+  "recovery.acknowledge": "Ich habe das geprüft",
+  "recovery.guidance.unchecked":
+    "Nichts wurde gelöscht. Sieh in deinen Quellordnern und im Ziel nach und bestätige dann, um weiterzuarbeiten. Das Bestätigen verändert keine Dateien.",
+  "recovery.headline.unchecked": "Ein unterbrochener Durchlauf ließ sich nicht automatisch prüfen",
   "stage.plan.label": "Plan",
   "stage.review.planNeeded": "Zuerst die Änderungen berechnen",
   "setup.adjustSettings": "Einstellungen anpassen (optional)",
@@ -2665,13 +2676,11 @@ export const de: Record<MessageKey, string> = {
   "operations.next.quarantined":
     "Beiseitegelegte Originale sind noch vorhanden; nichts wurde gelöscht.",
   "operations.openHistory": "Im Verlauf öffnen",
-  "recovery.headline.decisions.one":
-    "1 Element aus einem unterbrochenen Lauf braucht deine Entscheidung",
-  "recovery.headline.decisions":
-    "{count} Elemente aus einem unterbrochenen Lauf brauchen deine Entscheidung",
+  "recovery.headline.decisions.one": "1 Datei aus einem unterbrochenen Durchlauf bitte prüfen",
+  "recovery.headline.decisions": "{count} Dateien aus einem unterbrochenen Durchlauf bitte prüfen",
   "recovery.headline.reconciled": "Ein unterbrochener Lauf wurde automatisch abgeglichen",
   "recovery.guidance.decisions":
-    "Nichts wurde gelöscht. Prüfe jedes Element und entscheide, ob du es behältst oder verwirfst, bevor du neue Arbeit startest.",
+    "Nichts wurde gelöscht. Prüfe, ob diese Dateien dort liegen, wo du sie erwartest, und bestätige dann, um weiterzuarbeiten. Das Bestätigen verändert keine Dateien.",
   "recovery.guidance.reconciled":
     "Jeder Rest wurde einer geprüften Kopie zugeordnet. Keine Datei ging verloren, und es ist nichts zu tun.",
   "recovery.automatic.one": "1 Rest wurde automatisch aufgelöst.",
@@ -2682,9 +2691,7 @@ export const de: Record<MessageKey, string> = {
   "recovery.artifact.originalVerified": "Dein Original, geprüft und unverändert.",
   "recovery.artifact.setAside": "Beiseitegelegt. Es kann jederzeit wiederhergestellt werden.",
   "recovery.artifact.needsDecision":
-    "Das ließ sich keiner geprüften Kopie zuordnen und bleibt daher erhalten, bis du entscheidest, was es ist.",
-  "recovery.keep": "Behalten",
-  "recovery.discard": "Verwerfen",
+    "Für diese Datei wurde keine geprüfte Kopie gefunden, deshalb blieb sie unangetastet.",
   "recovery.openReport": "Bericht öffnen",
   "progress.stopping": "Wird am nächsten sicheren Punkt angehalten …",
   "progress.stalled": "Seit {seconds} s keine Änderung. Das kann bei Netzlaufwerken vorkommen.",

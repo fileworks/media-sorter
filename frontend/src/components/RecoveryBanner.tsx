@@ -9,18 +9,23 @@
 
 import { buildRecoveryPlan, type RecoveryOperation } from "@/lib/startupRecovery";
 import { Button } from "@/components/ui/button";
-import { redactRoot } from "@/lib/pathUtils";
 import { useI18n } from "@/i18n/I18nContext";
 import { severityClass } from "@/lib/statusPresentation";
 
 interface RecoveryBannerProps {
   operation: RecoveryOperation;
-  /** Resolve one ambiguous artifact; the caller performs the decision. */
-  onDecide?: (actionId: string, decision: "keep" | "discard") => void;
+  /** The person has looked at the files; nothing is deleted or moved by this. */
+  onAcknowledge?: () => void;
+  acknowledging?: boolean;
   onOpenReport?: (operationId: string) => void;
 }
 
-export function RecoveryBanner({ operation, onDecide, onOpenReport }: RecoveryBannerProps) {
+export function RecoveryBanner({
+  operation,
+  onAcknowledge,
+  acknowledging = false,
+  onOpenReport,
+}: RecoveryBannerProps) {
   const { t, tCount } = useI18n();
   const plan = buildRecoveryPlan(operation);
   const severity = plan.blocksNewOperations ? "warning" : "info";
@@ -51,41 +56,27 @@ export function RecoveryBanner({ operation, onDecide, onOpenReport }: RecoveryBa
               className="flex flex-wrap items-center justify-between gap-2 rounded-panel border border-border p-2"
             >
               <div className="min-w-0">
-                <p className="truncate text-xs text-foreground">{redactRoot(artifact.path)}</p>
+                {/* The whole path: finding this file is the point. */}
+                <p className="break-all text-xs text-foreground">{artifact.path}</p>
                 <p className="text-2xs text-muted-foreground">{t(explanationKey)}</p>
               </div>
-              {onDecide && (
-                <div className="flex gap-2">
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => onDecide(artifact.action_id, "keep")}
-                  >
-                    {t("recovery.keep")}
-                  </Button>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => onDecide(artifact.action_id, "discard")}
-                  >
-                    {t("recovery.discard")}
-                  </Button>
-                </div>
-              )}
             </li>
           ))}
         </ul>
       )}
 
-      {onOpenReport && (
-        <button
-          type="button"
-          onClick={() => onOpenReport(plan.operationId)}
-          className="mt-3 rounded-panel border border-border px-3 py-1 text-xs hover:border-primary"
-        >
-          {t("recovery.openReport")}
-        </button>
-      )}
+      <div className="mt-3 flex flex-wrap gap-2">
+        {onAcknowledge && plan.blocksNewOperations && (
+          <Button size="sm" disabled={acknowledging} onClick={onAcknowledge}>
+            {t("recovery.acknowledge")}
+          </Button>
+        )}
+        {onOpenReport && (
+          <Button variant="outline" size="sm" onClick={() => onOpenReport(plan.operationId)}>
+            {t("recovery.openReport")}
+          </Button>
+        )}
+      </div>
     </section>
   );
 }

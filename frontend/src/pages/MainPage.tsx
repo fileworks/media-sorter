@@ -38,6 +38,7 @@ import { SourcesScreen } from "@/components/screens/SourcesScreen";
 import { Button } from "@/components/ui/button";
 import { Modal, ModalBody, ModalHeader } from "@/components/ui/modal";
 import { useToast } from "@/context/toast-context";
+import { useAcknowledgeRecovery } from "@/hooks/useAcknowledgeRecovery";
 import { useAnalysis } from "@/hooks/useAnalysis";
 
 import { planImpactFingerprint, usePlanImpact } from "@/hooks/usePlanImpact";
@@ -173,7 +174,8 @@ export default function MainPage({ onReady }: { onReady?: () => void }) {
     queryKey: ["diagnostics"],
     queryFn: () => api.diagnostics(),
     enabled: health?.status === "ok",
-    refetchInterval: 10_000,
+    refetchInterval: (query) =>
+      query.state.data?.recovery?.blocks_mutations === true ? 1_500 : 10_000,
   });
 
   /**
@@ -212,9 +214,17 @@ export default function MainPage({ onReady }: { onReady?: () => void }) {
   const isAnyRunning = analysis.loading || preview.loading || isSorting || externalTaskActive;
   const recoveryOperations = useMemo(() => diagnostics?.recovery_operations ?? [], [diagnostics]);
   const recoveryBlock = startBlock(recoveryOperations);
-  const recoveryReason = recoveryBlock.blocked
-    ? tCount("recovery.headline.decisions", recoveryBlock.decisionCount)
-    : null;
+  // While leftovers are being checked the backend refuses every media change.
+  const recoveryRunning = diagnostics?.recovery?.blocks_mutations === true;
+  const workBlocked = recoveryBlock.blocked || recoveryRunning;
+  const recoveryReason = recoveryBlock.headlineKey
+    ? tCount(recoveryBlock.headlineKey, recoveryBlock.decisionCount)
+    : recoveryRunning
+      ? t("recovery.running")
+      : null;
+  const acknowledgeRecovery = useAcknowledgeRecovery((error) =>
+    toast(extractErrorMessage(error, t("recovery.acknowledgeFailed")).message, "error"),
+  );
 
   const initialProgressRestored = useInitialProgressRestoration({
     diagnosticsReady: diagnostics !== undefined,
@@ -343,7 +353,7 @@ export default function MainPage({ onReady }: { onReady?: () => void }) {
     scanRef.current = scan;
   }, [scan]);
   const buildPlan = useCallback(async (): Promise<boolean> => {
-    if (recoveryBlock.blocked) {
+    if (workBlocked) {
       toast(recoveryReason ?? t("stage.recovery.blocked"), "warning");
       return false;
     }
@@ -387,7 +397,7 @@ export default function MainPage({ onReady }: { onReady?: () => void }) {
     excludedForRun,
     issueText,
     preview,
-    recoveryBlock,
+    workBlocked,
     recoveryReason,
     rootBlocker,
     settleConfig,
@@ -463,7 +473,7 @@ export default function MainPage({ onReady }: { onReady?: () => void }) {
             ? t("stage.gate.duplicateLoading")
             : tCount("stage.gate.duplicates", runDecisions.outstandingSets),
       executionActive: isSorting || activeTask?.operation_kind === "sort",
-      blocked: recoveryBlock.blocked,
+      blocked: workBlocked,
       blockedReason: recoveryReason,
     }),
     [
@@ -471,7 +481,7 @@ export default function MainPage({ onReady }: { onReady?: () => void }) {
       activeTask?.operation_kind,
       isSorting,
       planned,
-      recoveryBlock.blocked,
+      workBlocked,
       recoveryReason,
       rootBlocker,
       rootIssue,
@@ -685,6 +695,8 @@ export default function MainPage({ onReady }: { onReady?: () => void }) {
         <RecoveryBanner
           key={operation.operation_id}
           operation={operation}
+          acknowledging={acknowledgeRecovery.isPending}
+          onAcknowledge={() => acknowledgeRecovery.mutate(operation.operation_id)}
           onOpenReport={() => setHistoryOpen(true)}
         />
       ))}

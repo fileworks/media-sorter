@@ -25,6 +25,8 @@ export interface RecoveryOperation {
   started_at: string;
   state: "reconciliation_required" | "active" | "completed" | "failed" | "cancelled";
   artifacts: RecoveryArtifact[];
+  /** Why the backend could not settle it. Absent on an older backend. */
+  reason?: "needs_decision" | "recovery_failed" | "authorization_missing";
 }
 
 export type Classification = "safe_to_discard" | "safe_to_keep" | "needs_decision";
@@ -87,8 +89,10 @@ export interface RecoveryPlan {
   /** New work is blocked while any decision is outstanding. */
   blocksNewOperations: boolean;
   /** Counted translation key; the count is `decisions.length`. */
-  headlineKey: "recovery.headline.decisions" | "recovery.headline.reconciled";
-  guidanceKey: "recovery.guidance.decisions" | "recovery.guidance.reconciled";
+  headlineKey:
+    "recovery.headline.decisions" | "recovery.headline.unchecked" | "recovery.headline.reconciled";
+  guidanceKey:
+    "recovery.guidance.decisions" | "recovery.guidance.unchecked" | "recovery.guidance.reconciled";
 }
 
 export function buildRecoveryPlan(operation: RecoveryOperation): RecoveryPlan {
@@ -96,23 +100,29 @@ export function buildRecoveryPlan(operation: RecoveryOperation): RecoveryPlan {
   const decisions = artifacts.filter((item) => item.classification === "needs_decision");
   const automatic = artifacts.filter((item) => item.classification !== "needs_decision");
 
+  // The check itself can fail before it can name a single file. That is less
+  // certain than a named file, not more, so it needs the person as well.
+  const unchecked =
+    decisions.length === 0 &&
+    (operation.reason === "recovery_failed" || operation.reason === "authorization_missing");
+  const wording = decisions.length > 0 ? "decisions" : unchecked ? "unchecked" : "reconciled";
+
   return {
     operationId: operation.operation_id,
     artifacts,
     automatic,
     decisions,
-    blocksNewOperations: decisions.length > 0,
-    headlineKey:
-      decisions.length > 0 ? "recovery.headline.decisions" : "recovery.headline.reconciled",
-    guidanceKey:
-      decisions.length > 0 ? "recovery.guidance.decisions" : "recovery.guidance.reconciled",
+    blocksNewOperations: wording !== "reconciled",
+    headlineKey: `recovery.headline.${wording}`,
+    guidanceKey: `recovery.guidance.${wording}`,
   };
 }
 
 export interface StartBlock {
   blocked: boolean;
-  /** Items waiting for a decision; the caller words it with `recovery.headline.decisions`. */
+  /** Items waiting for a person; words `headlineKey`. */
   decisionCount: number;
+  headlineKey: RecoveryPlan["headlineKey"] | null;
   /** The operation that must be resolved first, if any. */
   operationId: string | null;
 }
@@ -131,9 +141,10 @@ export function startBlock(operations: RecoveryOperation[]): StartBlock {
       return {
         blocked: true,
         decisionCount: plan.decisions.length,
+        headlineKey: plan.headlineKey,
         operationId: operation.operation_id,
       };
     }
   }
-  return { blocked: false, decisionCount: 0, operationId: null };
+  return { blocked: false, decisionCount: 0, headlineKey: null, operationId: null };
 }
