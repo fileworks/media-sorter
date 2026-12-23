@@ -334,6 +334,7 @@ class SortingService(SortingSupportMixin):
             "skipped": traversal.excluded_by_pattern + traversal.excluded_by_size,
             "partial": traversal.partial,
             "issues": [issue.to_dict() for issue in traversal.issues],
+            "skipped_directories": [item.to_dict() for item in traversal.skipped_directories],
             "duplicates": 0,
             "future_dates": 0,
             "unknown_dates": 0,

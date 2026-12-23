@@ -27,6 +27,7 @@ from app.services.mutation_planner import build_placement_action
 from app.services.verified_transfer import stream_sha256
 from app.utils.ffmpeg_utils import run_ffprobe_json
 from app.utils.media_utils import is_image, is_media, is_video
+from app.utils.path_utils import is_windows_system_directory
 
 AuditClass = Literal[
     "unreadable",
@@ -534,7 +535,8 @@ def _walk_directories(start: Path, root: Path) -> Iterator[tuple[Path, list[Path
                     continue
                 path = Path(entry.path)
                 if entry.is_dir():
-                    stack.append(path)
+                    if not is_windows_system_directory(path):
+                        stack.append(path)
                 elif entry.is_file() and (
                     is_media(path) or path.suffix.casefold() in ROLE_BEARING_EXTENSIONS
                 ):

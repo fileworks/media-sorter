@@ -69,3 +69,39 @@ describe("PlanScreen duplicate summary (MS-02)", () => {
     expect(screen.queryByText(/duplicate sets/)).toBeNull();
   });
 });
+
+describe("PlanScreen unscanned paths", () => {
+  const renderPlan = (extra: Partial<PreviewResult>) =>
+    render(
+      <I18nProvider initialLocale="en">
+        <PlanScreen
+          result={{ ...result({ duplicates: 0, pending: 0, unresolved: 0 }), ...extra }}
+          inputCount={1}
+          referenceCount={0}
+          onRecalculate={() => {}}
+          onOpenReview={() => {}}
+        />
+      </I18nProvider>,
+    );
+
+  it("lists skipped folders and unreadable paths with their reason", () => {
+    renderPlan({
+      issues: [{ path: "D:/in/too-long.jpg", error_class: "FileNotFoundError", message: "" }],
+      skipped_directories: [
+        { path: "D:/in/.phone", reason: "hidden" },
+        { path: "D:/$RECYCLE.BIN", reason: "windows_system" },
+      ],
+    });
+
+    expect(screen.getByText("3 paths were not scanned")).toBeTruthy();
+    expect(screen.getByText("D:/in/too-long.jpg")).toBeTruthy();
+    expect(screen.getByText("D:/in/.phone")).toBeTruthy();
+    expect(screen.getByText("Hidden folder")).toBeTruthy();
+    expect(screen.getByText("Windows system folder")).toBeTruthy();
+  });
+
+  it("says nothing when the scan reached everything", () => {
+    renderPlan({});
+    expect(screen.queryByText(/not scanned/)).toBeNull();
+  });
+});

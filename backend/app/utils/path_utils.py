@@ -133,6 +133,29 @@ def is_excluded_by_pattern(path: Path, source_root: Path, patterns: list[str]) -
     return any(fnmatch.fnmatch(part, pattern) for part in rel.parts for pattern in patterns)
 
 
+#: Folders Windows keeps at the root of every volume. They hold deleted files and
+#: restore data, never a library, and are matched without regard to case because
+#: the same folder is spelled differently across Windows versions.
+_WINDOWS_SYSTEM_DIRECTORIES = frozenset(
+    {"$recycle.bin", "recycler", "recycled", "system volume information"}
+)
+
+
+def is_volume_root(path: Path) -> bool:
+    """Whether *path* is where a volume is mounted: a drive, a share, or a mount point."""
+    return os.path.ismount(path)
+
+
+def is_windows_system_directory(path: Path) -> bool:
+    """Whether *path* is a Windows system folder at the root of its volume.
+
+    Built in rather than an ``exclude_patterns`` default, so configurations saved
+    before this rule are protected too. Only a volume root qualifies: a folder a
+    user copied elsewhere under one of these names is still theirs to sort.
+    """
+    return path.name.casefold() in _WINDOWS_SYSTEM_DIRECTORIES and is_volume_root(path.parent)
+
+
 def validate_source_root(directory: str | None) -> Path:
     """Resolve and probe a source directory, raising one actionable error shape."""
     raw = (directory or "").strip()

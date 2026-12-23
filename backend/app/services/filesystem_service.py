@@ -6,11 +6,12 @@ import asyncio
 import contextlib
 import os
 import shutil
+import stat
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 from app.background_tasks.task_manager import CancellationToken
 from app.core.exceptions import (
@@ -60,6 +61,7 @@ from app.utils.media_utils import (
 )
 from app.utils.path_utils import (
     is_excluded_by_pattern,
+    is_windows_system_directory,
     path_relationship,
     safe_destination_name,
     validate_source_root,
@@ -371,6 +373,35 @@ class TraversalIssue:
         }
 
 
+@dataclass(frozen=True)
+class SkippedDirectory:
+    """A folder the traversal deliberately did not enter.
+
+    Not a ``TraversalIssue``: nothing went wrong, so it does not make a run
+    partial. It is still reported, because its contents were never looked at.
+    """
+
+    path: str
+    reason: Literal["hidden", "windows_system"]
+
+    def to_dict(self) -> dict[str, str]:
+        return {"path": self.path, "reason": self.reason}
+
+
+#: The classic Win32 path limit, including the terminating NUL.
+_WINDOWS_MAX_PATH = 260
+
+
+def _uninspectable_entry(entry: Path, exc: OSError) -> TraversalIssue:
+    message = str(exc)
+    if os.name == "nt" and len(str(entry)) >= _WINDOWS_MAX_PATH:
+        message = (
+            f"the path is {len(str(entry))} characters long, which exceeds the Windows "
+            f"limit; move it to a shorter path or enable long paths ({exc})"
+        )
+    return TraversalIssue(str(entry), type(exc).__name__, message)
+
+
 def is_within_any(path: Path, roots: Sequence[Path]) -> bool:
     """Whether ``path`` sits under any root, including filesystem aliases."""
     return any(path_relationship(root, path) in {"equal", "left_contains_right"} for root in roots)
@@ -387,6 +418,7 @@ class TraversalResult:
     excluded_by_size: int = 0
     excluded_by_type: int = 0
     excluded_directories: int = 0
+    skipped_directories: list[SkippedDirectory] = field(default_factory=list)
     cancelled: bool = False
 
     @property
@@ -529,6 +561,7 @@ class FileSystemService:
             merged.excluded_by_size += part.excluded_by_size
             merged.excluded_by_type += part.excluded_by_type
             merged.excluded_directories += part.excluded_directories
+            merged.skipped_directories.extend(part.skipped_directories)
             merged.cancelled = merged.cancelled or part.cancelled
         return MultiRootTraversal(result=merged, root_of=root_of)
 
@@ -683,11 +716,21 @@ class FileSystemService:
                 result.cancelled = True
                 return
             try:
-                is_file_entry = entry.is_file()
-                is_dir_entry = entry.is_dir()
+                # Not `is_file()`/`is_dir()`: both answer False for an entry that
+                # cannot be inspected (an over-long Windows path, a dangling
+                # link), which dropped the file without a trace.
+                mode = entry.stat().st_mode
             except OSError as exc:
-                result.issues.append(TraversalIssue(str(entry), type(exc).__name__, str(exc)))
+                if exclusions and is_within_any(entry, exclusions):
+                    result.excluded_directories += 1
+                    continue
+                if exclude_patterns and is_excluded_by_pattern(entry, root, exclude_patterns):
+                    result.excluded_by_pattern += 1
+                    continue
+                result.issues.append(_uninspectable_entry(entry, exc))
                 continue
+            is_file_entry = stat.S_ISREG(mode)
+            is_dir_entry = stat.S_ISDIR(mode)
 
             if is_file_entry:
                 if exclusions and is_within_any(entry, exclusions):
@@ -730,7 +773,7 @@ class FileSystemService:
                     result.files.append(entry)
                 else:
                     result.companion_candidates.append(entry)
-            elif is_dir_entry and recursive and not entry.name.startswith("."):
+            elif is_dir_entry and recursive:
                 # Check directory exclusion
                 if exclusions and is_within_any(entry, exclusions):
                     logger.debug("Excluded directory", path=str(entry))
@@ -739,6 +782,14 @@ class FileSystemService:
                 if exclude_patterns and is_excluded_by_pattern(entry, root, exclude_patterns):
                     logger.debug("Excluded directory", path=str(entry))
                     result.excluded_directories += 1
+                    continue
+                if is_windows_system_directory(entry):
+                    result.skipped_directories.append(
+                        SkippedDirectory(str(entry), "windows_system")
+                    )
+                    continue
+                if entry.name.startswith("."):
+                    result.skipped_directories.append(SkippedDirectory(str(entry), "hidden"))
                     continue
                 effective_depth = MAX_TRAVERSAL_DEPTH if max_depth is None else max_depth
                 if depth >= effective_depth:

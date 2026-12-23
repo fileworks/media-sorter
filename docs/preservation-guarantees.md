@@ -130,6 +130,13 @@ units; `ignore` restores media-only behavior. Conversion preserves companion byt
 cannot rewrite references stored inside them, so Preview shows that limitation before
 execution.
 
+**What a scan does not look at is named.** An entry that cannot be inspected, such as a
+path over the Windows length limit or a dangling link, is recorded as an issue and makes
+the scan partial. Hidden folders (names starting with a dot) and the Windows folders
+`$RECYCLE.BIN` and `System Volume Information` at the root of a drive are not entered.
+Preview counts and lists them, and the run result repeats them; they are deliberate, so
+they do not make a scan partial. Folders matching your own exclusions are only counted.
+
 ## Turning mutation on
 
 Conversion, repair, embedded metadata, and tag embedding each require a reviewed

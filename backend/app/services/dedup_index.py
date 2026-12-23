@@ -36,6 +36,7 @@ from app.services.duplicate_service import (
 )
 from app.services.filesystem_service import TraversalIssue
 from app.utils.media_utils import is_image, is_media, is_video
+from app.utils.path_utils import is_windows_system_directory
 
 if TYPE_CHECKING:
     from app.background_tasks.task_manager import Task
@@ -383,7 +384,7 @@ class DedupIndex:
                     if entry.is_file():
                         if is_media(entry):
                             results.append(entry)
-                    elif entry.is_dir():
+                    elif entry.is_dir() and not is_windows_system_directory(entry):
                         stack.append((entry, False))
                 except OSError as exc:
                     issues.append(TraversalIssue(str(entry), type(exc).__name__, str(exc)))

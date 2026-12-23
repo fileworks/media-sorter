@@ -785,6 +785,14 @@ export const en = {
   "plan.metric.issues": "Notices",
   "plan.metric.issues.help":
     "Paths the scan could not read \u2014 a folder it was refused, a link it could not follow, a drive that went away. They are recorded so nothing is silently missing; none of them stop the run.",
+  "plan.unscanned.title.one": "1 path was not scanned",
+  "plan.unscanned.title": "{count} paths were not scanned",
+  "plan.unscanned.detail":
+    "Files in these places are not part of this plan and stay where they are.",
+  "plan.unscanned.hidden": "Hidden folder",
+  "plan.unscanned.windowsSystem": "Windows system folder",
+  "plan.unscanned.unreadable": "Could not be read",
+  "plan.unscanned.more": "{count} more paths are not listed here.",
   "plan.checks": "Safety checks",
   "plan.check.destination": "One writable destination",
   "plan.check.destination.detail": "Every planned write has one explicit target.",
@@ -2499,6 +2507,14 @@ export const de: Record<MessageKey, string> = {
   "plan.metric.issues": "Hinweise",
   "plan.metric.issues.help":
     "Pfade, die der Scan nicht lesen konnte — ein verweigerter Ordner, ein Link, dem er nicht folgen konnte, ein verschwundenes Laufwerk. Sie werden festgehalten, damit nichts stillschweigend fehlt; keiner davon hält den Lauf auf.",
+  "plan.unscanned.title.one": "1 Pfad wurde nicht gescannt",
+  "plan.unscanned.title": "{count} Pfade wurden nicht gescannt",
+  "plan.unscanned.detail":
+    "Dateien an diesen Orten gehören nicht zu diesem Plan und bleiben, wo sie sind.",
+  "plan.unscanned.hidden": "Versteckter Ordner",
+  "plan.unscanned.windowsSystem": "Windows-Systemordner",
+  "plan.unscanned.unreadable": "Nicht lesbar",
+  "plan.unscanned.more": "{count} weitere Pfade sind hier nicht aufgeführt.",
   "plan.checks": "Sicherheitsprüfungen",
   "plan.check.destination": "Ein beschreibbares Ziel",
   "plan.check.destination.detail": "Jeder Schreibvorgang besitzt genau ein eindeutiges Ziel.",

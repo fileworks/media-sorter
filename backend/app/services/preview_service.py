@@ -301,6 +301,7 @@ class PreviewService:
             "excluded_files": traversal.excluded_files,
             "partial": traversal.partial,
             "issue_count": len(traversal.issues),
+            "skipped_directories": len(traversal.skipped_directories),
             "will_sort": 0,
             "will_fail": 0,
             "will_quarantine_unknown": 0,
@@ -573,6 +574,7 @@ class PreviewService:
             "stats": stats,
             "partial": traversal.partial,
             "issues": [issue.to_dict() for issue in traversal.issues],
+            "skipped_directories": [item.to_dict() for item in traversal.skipped_directories],
             "unmatched_companions": [
                 {
                     "source": str(item.path),

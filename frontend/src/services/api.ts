@@ -949,6 +949,7 @@ export interface PreviewResult {
     uncategorized: number;
     partial?: boolean;
     issue_count?: number;
+    skipped_directories?: number;
     eligible_media?: number;
     media_units?: number;
     companions?: number;
@@ -958,6 +959,11 @@ export interface PreviewResult {
   };
   partial: boolean;
   issues: Array<Record<string, unknown>>;
+  /** Folders the scan deliberately never entered. Not failures, but never silent. */
+  skipped_directories?: Array<{
+    path: string;
+    reason: "hidden" | "windows_system";
+  }>;
   unmatched_companions?: Array<{
     source: string;
     role: string;
