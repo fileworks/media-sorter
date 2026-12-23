@@ -1182,6 +1182,17 @@ class SortingService(SortingSupportMixin):
                 )
                 return record
 
+            if (
+                extracted_date is None
+                and config.run_mode == "deduplicate_only"
+                and result.suspicious
+                and str(file_path) not in (planned_destinations or {})
+            ):
+                # Preview leaves a file whose date is not believable alone here:
+                # it is not a copy, so in this mode it stays where it is.
+                record["status"] = "kept_in_place"
+                return record
+
             # Unknown date — quarantined respecting the copy-mode invariant.
             if extracted_date is None:
                 reviewed_unknown = (

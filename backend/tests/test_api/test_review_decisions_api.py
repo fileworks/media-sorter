@@ -196,6 +196,19 @@ def test_a_library_file_cannot_be_demoted_by_a_new_one(tmp_path: Path, endpoint:
 
 
 class TestDeduplicateOnly:
+    def test_a_file_with_an_unbelievable_date_stays_as_previewed(self, tmp_path: Path) -> None:
+        """Preview kept it in place while the run tried to set it aside."""
+        library = Library(tmp_path)
+        original = photo(library.source / "a.jpg", 1, date="1980:01:01 12:00:00")
+        os.utime(original, (315576000, 315576000))
+        with library.running(library.config(run_mode="deduplicate_only")):
+            preview = library.preview()
+            assert statuses(preview) == {"a.jpg": "keep_in_place"}
+            result = library.run(preview)
+
+        assert (result["outcome"], result["kept_in_place"]) == ("completed", 1)
+        assert library.placed() == set()
+
     def _library(self, tmp_path: Path) -> tuple[Library, Path, Path]:
         library = Library(tmp_path)
         kept = photo(library.source / "a.jpg", 1)
