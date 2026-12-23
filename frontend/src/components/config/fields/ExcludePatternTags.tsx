@@ -11,6 +11,12 @@ export function ExcludePatternTags({
   onRemove: (p: string) => void;
 }) {
   const { t } = useI18n();
+  /** Enter, comma and leaving the field all mean "I finished this one". */
+  const commit = (input: HTMLInputElement) => {
+    const value = input.value.trim();
+    input.value = "";
+    if (value) onAdd(value);
+  };
   return (
     <div className="flex flex-wrap gap-2">
       {patterns.map((pattern) => (
@@ -35,13 +41,11 @@ export function ExcludePatternTags({
         placeholder={t("config.input.addPattern")}
         aria-label={t("config.input.addPattern")}
         className="min-w-[8rem] flex-1"
+        onBlur={(e) => commit(e.currentTarget)}
         onKeyDown={(e) => {
           if (e.key === "Enter" || e.key === ",") {
             e.preventDefault();
-            const input = e.currentTarget;
-            const val = input.value.trim();
-            if (val) onAdd(val);
-            input.value = "";
+            commit(e.currentTarget);
           }
         }}
       />
