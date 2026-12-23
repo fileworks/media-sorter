@@ -10,6 +10,7 @@ from __future__ import annotations
 import errno
 import hashlib
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -246,7 +247,10 @@ def test_recovery_emits_a_correlated_terminated_timeline(
 
     codes = [event.event_code for event in published]
     assert codes[0] == "recovery.scanned"
-    assert "recovery.reconciled" in codes
+    # Only Windows can protect the copy while the original is removed. Elsewhere both
+    # files stay, and a person is told instead of being shown a finished move.
+    expected = "recovery.reconciled" if os.name == "nt" else "recovery.review_required"
+    assert expected in codes
     assert codes[-1] in {"operation.completed", "operation.partial"}
     assert {event.operation_id for event in published} == {"op_observability"}
 
