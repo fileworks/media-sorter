@@ -42,7 +42,7 @@ export function CopyRow({
   locale,
 }: {
   row: ReviewRow;
-  /** Stable position in the set, which is also the keyboard shortcut. */
+  /** Position in the order shown, which is also the keyboard shortcut. */
   position: number;
   /** This copy survives the set's decision — as its keeper, or as one of all. */
   kept: boolean;
