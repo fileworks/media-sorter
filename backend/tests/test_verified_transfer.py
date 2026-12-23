@@ -1035,7 +1035,7 @@ def test_a_reviewed_manifest_retries_locked_stages_at_its_end(
     manifest = _manifest(_action(source, tmp_path / "sorted" / "destination.bin"))
     locked_stage["left"] = refusals
 
-    (result,) = execute_manifest(manifest, state_root=tmp_path / "state")
+    (result,) = execute_manifest(manifest, state_root=tmp_path / "state", protected_roots=())
 
     cleaned = refusals == 4
     assert (result.leftover_stage is None) is cleaned
