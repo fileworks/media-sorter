@@ -129,8 +129,16 @@ jobs:
         working-directory: backend
         run: |
           uvx --from pip-audit==2.9.0 pip-audit --version
+          ignored=()
+          if [[ -f "$GITHUB_WORKSPACE/dependency-audit-suppressions.json" ]]; then
+            policy="$GITHUB_WORKSPACE/scripts/validate_dependency_suppressions.py"
+            advisories="$(python "$policy" --ecosystem python)"
+            for advisory in $advisories; do
+              ignored+=(--ignore-vuln "$advisory")
+            done
+          fi
           uvx --from pip-audit==2.9.0 pip-audit \
-            --locked "$RUNNER_TEMP/dependency-audit" --strict
+            --locked "$RUNNER_TEMP/dependency-audit" --strict "${ignored[@]}"
 
       - name: Install frontend dependencies
         working-directory: frontend

@@ -1,4 +1,14 @@
 {
   "schema_version": 1,
-  "suppressions": []
+  "suppressions": [
+    {
+      "ecosystem": "python",
+      "advisory": "GHSA-rr9w-vmjp-9cg9",
+      "scope": "backend/uv.lock",
+      "owner": "Gykonik",
+      "evidence": "Pillow <= 13.0.0 can crash in an ImageMath integer division or modulo by -1. No fixed release exists, and neither the backend nor the CLI imports or calls ImageMath, so the code cannot be reached. Remove with the first fixed Pillow release.",
+      "created": "2026-12-23",
+      "expires": "2027-01-31"
+    }
+  ]
 }

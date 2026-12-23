@@ -38,8 +38,9 @@ def _entry() -> dict[str, str]:
 
 
 def test_checked_in_policy_has_no_stale_suppressions() -> None:
-    entries = POLICY.load_policy(POLICY.DEFAULT_POLICY, today=date.fromisoformat("2026-07-29"))
-    assert entries == []
+    entries = POLICY.load_policy(POLICY.DEFAULT_POLICY, today=date.fromisoformat("2026-12-23"))
+    accepted = {(entry["advisory"], entry["expires"]) for entry in entries}
+    assert accepted == {("GHSA-rr9w-vmjp-9cg9", "2027-01-31")}
 
 
 def test_expired_suppression_fails_closed(tmp_path: Path) -> None:
