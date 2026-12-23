@@ -368,7 +368,7 @@ def test_extract_detailed_epoch_mtime_is_unknown(
 
     # Patch _from_filesystem to return the epoch sentinel
     with (
-        patch.object(svc, "_from_exif", return_value=(None, "none")),
+        patch.object(svc, "_from_exif", return_value=(None, "none", 0)),
         patch.object(svc, "_from_video", return_value=(None, "none")),
         patch.object(svc, "_from_filename", return_value=(None, "none")),
         patch.object(svc, "_from_filesystem", return_value=(date(1970, 1, 1), "filesystem")),

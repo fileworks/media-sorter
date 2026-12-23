@@ -21,7 +21,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.core.duplicate_plans import FactValue
 from app.core.logging_config import get_logger
 from app.services.duplicate_service import DuplicateService
-from app.services.extraction_service import DateExtractionService
+from app.services.extraction_service import DateExtractionService, parse_exif_capture_time
 from app.services.filesystem_service import (
     MAX_RAW_DECLARED_PIXELS,
     image_dimensions,
@@ -287,20 +287,5 @@ def _container_creation_time(path: Path) -> datetime | None:
 
 
 def _exif_capture_time(path: Path) -> datetime | None:
-    try:
-        import piexif
-
-        data = load_exif_dict(path)
-        if data is None:
-            return None
-        for ifd, tag in (
-            ("Exif", piexif.ExifIFD.DateTimeOriginal),
-            ("Exif", piexif.ExifIFD.DateTimeDigitized),
-            ("0th", piexif.ImageIFD.DateTime),
-        ):
-            raw = data.get(ifd, {}).get(tag)
-            if raw:
-                return datetime.strptime(raw.decode(), "%Y:%m:%d %H:%M:%S")
-    except Exception:
-        return None
-    return None
+    data = load_exif_dict(path)
+    return None if data is None else parse_exif_capture_time(data)[0]
