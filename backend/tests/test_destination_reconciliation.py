@@ -9,6 +9,7 @@ from PIL import Image
 
 import app.services.destination_reconciliation as reconciliation_module
 from app.core.config import Config
+from app.core.library_profiles import LibraryProfile, LibraryRoot
 from app.services.catalog_views import CursorError
 from app.services.destination_reconciliation import DestinationReconciliationService
 from app.services.verified_transfer import execute_transfer
@@ -293,3 +294,37 @@ def test_paged_reconciliation_keeps_findings_on_disk_and_uses_stable_cursors(
         config=config,
     )
     assert len(manifest.actions) == 1
+
+
+@pytest.mark.parametrize("changed", ["destination_is_reference", "input_removed", "settings"])
+def test_inline_report_from_another_library_setup_is_refused(tmp_path: Path, changed: str) -> None:
+    source = tmp_path / "input"
+    destination = tmp_path / "destination"
+    destination.mkdir()
+    _photo(source / "photo.jpg")
+    service = DestinationReconciliationService()
+    report = service.compare(source, destination, _config(source, destination))
+    finding = next(item for item in report.findings if item.classification == "missing")
+
+    other = tmp_path / "other"
+    other.mkdir()
+    now = _config(source, other)
+    if changed == "destination_is_reference":
+        now.library_profile = LibraryProfile(
+            roots=[
+                LibraryRoot(root_id="input-1", role="input", path=str(source)),
+                LibraryRoot(root_id="ref-1", role="reference", path=str(destination)),
+                LibraryRoot(root_id="destination", role="destination", path=str(other)),
+            ]
+        )
+        expected = "outside the configured destination"
+    elif changed == "input_removed":
+        now = _config(other, destination)
+        expected = "not a configured input"
+    else:
+        now = _config(source, destination)
+        now.sort_criteria = ["year"]
+        expected = "configuration changed"
+
+    with pytest.raises(ValueError, match=expected):
+        service.plan(report, (finding.finding_id,), config=now)

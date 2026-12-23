@@ -29,6 +29,8 @@ missing. Extra findings have no checkbox and cannot be converted to deletion or
 relocation by the backend.
 
 Selected safe findings become the ordinary immutable copy manifest. The planner rechecks
-source and destination fingerprints and rejects drift. Execution remains the same
+source and destination fingerprints and rejects drift. It also rejects a report whose
+settings, input folders or destination no longer match the configured library, and any
+action that would write into a protected reference. Execution remains the same
 standard impact-summary, action-journal, and verified-transfer workflow; reconciliation
 does not introduce another mutation mechanism.

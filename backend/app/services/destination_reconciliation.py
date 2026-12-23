@@ -22,12 +22,18 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.core.config import Config
 from app.core.config_fingerprint import config_fingerprint as effective_config_fingerprint
 from app.core.integrity import MutationManifest
+from app.core.library_profiles import LibraryProfile
 from app.core.media_units import (
     ROLE_BEARING_EXTENSIONS,
     CompanionRole,
     MediaUnit,
     MediaUnitMember,
     bind_media_units,
+)
+from app.core.root_guard import (
+    is_within,
+    protected_roots,
+    refuse_protected_actions,
 )
 from app.services.catalog_views import CursorError, decode_cursor, encode_cursor
 from app.services.destination import (
@@ -41,6 +47,7 @@ from app.services.extraction_service import DateExtractionService
 from app.services.mutation_planner import build_placement_action
 from app.services.verified_transfer import stream_sha256
 from app.utils.media_utils import is_image, is_media
+from app.utils.path_utils import canonicalize_target
 
 FindingClass = Literal["missing", "misplaced", "extra", "matched", "unknown"]
 IdentityConfidence = Literal["confirmed", "probable", "unrelated", "unknown"]
@@ -374,17 +381,7 @@ class DestinationReconciliationService:
         report_id: str | None = None,
     ) -> ReconciliationReport:
         """Emit findings incrementally and return report metadata only."""
-        config_fingerprint = hashlib.sha256(
-            repr(
-                (
-                    tuple(config.sort_criteria),
-                    config.rename,
-                    config.rename_pattern,
-                    config.categorize_enabled,
-                    config.camera_subfolder_enabled,
-                )
-            ).encode()
-        ).hexdigest()[:16]
+        config_fingerprint = _comparison_fingerprint(config)
         if not input_available or not input_root.is_dir():
             return ReconciliationReport(
                 report_id=report_id or f"recon_{uuid.uuid4().hex[:16]}",
@@ -602,6 +599,12 @@ class DestinationReconciliationService:
         }
         if len(selected) != len(set(finding_ids)):
             raise ValueError("one or more reconciliation findings are stale or unknown")
+        # A report can be posted back long after it was computed, so neither its
+        # settings nor its paths are trusted: both must still fit the library
+        # that is configured now.
+        if report.config_fingerprint != _comparison_fingerprint(config):
+            raise ValueError("configuration changed after reconciliation; compute it again")
+        input_roots, destination_root = _configured_roots(config)
         actions = []
         for finding in selected.values():
             if not finding.actionable or finding.classification == "extra":
@@ -640,6 +643,15 @@ class DestinationReconciliationService:
                     destination_digest = stream_sha256(member_destination)[0]
                     if source_digest == destination_digest:
                         continue
+                if not any(is_within(root, member) for root in input_roots):
+                    raise ValueError(
+                        "the finding reads from a folder that is not a configured input; "
+                        "compute it again"
+                    )
+                if not is_within(destination_root, member_destination):
+                    raise ValueError(
+                        "the finding writes outside the configured destination; compute it again"
+                    )
                 actions.append(
                     build_placement_action(
                         member,
@@ -656,7 +668,7 @@ class DestinationReconciliationService:
                 )
         if not actions:
             raise ValueError("no actionable findings selected")
-        return MutationManifest(
+        manifest = MutationManifest(
             manifest_id=f"manifest_{uuid.uuid4().hex[:16]}",
             operation_id=f"reconcile_{uuid.uuid4().hex[:16]}",
             plan_id=report.report_id,
@@ -664,6 +676,8 @@ class DestinationReconciliationService:
             effective_config_sha256=effective_config_fingerprint(config),
             actions=tuple(actions),
         )
+        refuse_protected_actions(manifest, protected_roots(config))
+        return manifest
 
     def _facts(self, unit: MediaUnit) -> _UnitFacts:
         primary = unit.primary
@@ -797,6 +811,36 @@ class DestinationReconciliationService:
                 else {str(member.path): _fingerprint(member.path) for member in source.unit.members}
             ),
         )
+
+
+def _comparison_fingerprint(config: Config) -> str:
+    """The settings that decide where a compared file is expected to be."""
+    return hashlib.sha256(
+        repr(
+            (
+                tuple(config.sort_criteria),
+                config.rename,
+                config.rename_pattern,
+                config.categorize_enabled,
+                config.camera_subfolder_enabled,
+            )
+        ).encode()
+    ).hexdigest()[:16]
+
+
+def _configured_roots(config: Config) -> tuple[tuple[Path, ...], Path]:
+    """Canonical input roots and the one destination of the current library."""
+    profile = config.library_profile or LibraryProfile.from_legacy(
+        source_directory=config.source_directory,
+        target_directory=config.target_directory,
+        copy_instead_of_move=config.copy_instead_of_move,
+    )
+    if profile.destination is None or not profile.inputs:
+        raise ValueError("an input and a destination must be configured")
+    return (
+        tuple(canonicalize_target(root.path) for root in profile.inputs),
+        canonicalize_target(profile.destination.path),
+    )
 
 
 def _iter_units(
