@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import os
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 import pytest
+from PIL import Image
 
 from app.core.integrity import OptimizationProfile, PreservationProfile
+from app.services.dedup_index import DedupIndex
+from app.services.filesystem_service import TraversalIssue
 from tests.library_scenario import Library, copy, photo, statuses
 
 
@@ -80,6 +84,47 @@ def test_an_edited_converted_file_no_longer_stands_for_the_original(tmp_path: Pa
         library.run(library.preview())
         (made,) = _library_files(library)
         photo(library.destination / made, 7)
+        assert set(statuses(library.preview()).values()) == {"sort"}
+
+
+def test_a_look_alike_is_remembered_after_its_conversion(tmp_path: Path) -> None:
+    library = Library(tmp_path)
+    original = photo(library.source / "a.jpg", 1)
+    with library.running(library.config()):
+        library.run(library.preview())
+    with Image.open(original) as image:
+        image.save(library.source / "b.jpg", quality=70)
+    original.unlink()
+    with library.running(library.config(**_converting(), duplicate_perceptual_enabled=True)):
+        library.run(library.preview())
+        made = _library_files(library)
+        assert any(name.endswith(".webp") for name in made)
+        assert set(statuses(library.preview()).values()) == {"already_in_destination"}
+
+
+@pytest.mark.parametrize("change", ["same size and date", "deleted beside an unreadable folder"])
+def test_only_a_converted_file_that_is_still_there_counts(
+    tmp_path: Path, change: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library = Library(tmp_path)
+    photo(library.source / "a.jpg", 1)
+    with library.running(library.config(**_converting())):
+        library.run(library.preview())
+        library.run(library.preview())
+        (made,) = (library.destination / name for name in _library_files(library))
+        before = made.stat()
+        if change.startswith("same"):
+            made.write_bytes(made.read_bytes()[::-1])
+            os.utime(made, ns=(before.st_atime_ns, before.st_mtime_ns))
+        else:
+            made.unlink()
+            listing = DedupIndex._destination_media
+
+            def unreadable(self: DedupIndex, *args: Any, **kwargs: Any) -> Any:
+                media, issues, cancelled = listing(self, *args, **kwargs)
+                return media, [*issues, TraversalIssue("x", "PermissionError", "no")], cancelled
+
+            monkeypatch.setattr(DedupIndex, "_destination_media", unreadable)
         assert set(statuses(library.preview()).values()) == {"sort"}
 
 

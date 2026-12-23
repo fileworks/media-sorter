@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 
+from app.core import sort_plan
 from tests.library_scenario import Library, copy, photo, similar, statuses
 
 
@@ -139,6 +140,38 @@ def test_companions_of_equally_named_units_stay_with_their_own_photo(
     if not keep_all:
         assert texts["2024/IMG_001.xmp"] == promoted
         assert next(t for n, t in texts.items() if n.startswith("_copies/")) == demoted
+
+
+@pytest.mark.parametrize("old_plan", [False, True])
+def test_a_video_does_not_take_the_sidecar_of_a_photo_with_its_name(
+    tmp_path: Path, old_plan: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """IMG_001.mp4 is a clip of its own, not the moving half of IMG_001.jpg."""
+    library = Library(tmp_path)
+    image = photo(library.source / "DCIM" / "IMG_001.jpg", 1)
+    image.with_suffix(".xmp").write_text("edits of the photo")
+    clip = image.with_suffix(".mp4")
+    clip.write_bytes(b"clip" * 100)
+    copy(clip, library.source / "Other" / "video.mp4")
+    if old_plan:
+        frozen = sort_plan.FrozenSortAction
+        monkeypatch.setattr(
+            sort_plan,
+            "FrozenSortAction",
+            lambda **fields: frozen(**{**fields, "unit_primary_path": None}),
+        )
+    with library.running(library.config(copy_instead_of_move=False)):
+        preview = library.preview()
+        monkeypatch.undo()
+        planned = next(item for item in preview["items"] if item["status"] == "duplicate")
+        result = library.run(
+            preview,
+            reviewed_sets=[_decide(Path(planned["source"]), Path(planned["duplicate_of"]))],
+        )
+
+    assert (result["outcome"], result["incomplete_units"]) == ("completed", 0)
+    (sidecar,) = library.destination.rglob("*.xmp")
+    assert sidecar.with_suffix(".jpg").is_file()
 
 
 def test_not_duplicates_withdraws_only_its_own_unit(tmp_path: Path) -> None:

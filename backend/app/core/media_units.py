@@ -94,7 +94,8 @@ def _key(path: Path, *, case_sensitive: bool) -> tuple[str, str]:
     )
 
 
-def _primary_rank(path: Path) -> tuple[int, str]:
+def primary_rank(path: Path) -> tuple[int, str]:
+    """Which of several files with one name leads the unit; the lowest does."""
     suffix = path.suffix.lower()
     if suffix in RAW_EXTENSIONS:
         rank = 0
@@ -200,7 +201,7 @@ def bind_media_units(
                 unmatched.append(UnmatchedCompanion(path, unmatched_role))
             continue
 
-        primary = min(media_group, key=_primary_rank)
+        primary = min(media_group, key=primary_rank)
         members = [MediaUnitMember(primary, None, True)]
         consumed_media = {primary}
         for path in media_group:

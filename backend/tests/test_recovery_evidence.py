@@ -226,6 +226,11 @@ def test_a_stage_inside_a_reference_is_kept(tmp_path: Path) -> None:
     assert stage.read_bytes() == BYTES
     assert len(recovery.unresolved()) == 1
 
+    again = _start(case.root, case.destination.parent)
+    assert len(again.unresolved()) == 1
+    stage.unlink()
+    assert _start(case.root, case.destination.parent).unresolved() == []
+
 
 @pytest.mark.skipif(os.name != "nt", reason="other systems never remove an original in recovery")
 def test_a_reference_added_while_the_copies_are_hashed_still_protects(tmp_path: Path) -> None:

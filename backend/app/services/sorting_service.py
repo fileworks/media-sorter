@@ -1379,7 +1379,8 @@ class SortingService(SortingSupportMixin):
                     provenance=provenance,
                 )
                 dest = placement.destination_path
-                record["content_sha256"] = result_sha256(placement)
+                original_sha256 = result_sha256(placement)
+                record["content_sha256"] = original_sha256
                 record["commit_method"] = placement.commit_method
                 record["source_safety"] = placement.source_safety
                 record["preservation_warnings"] = list(placement.warnings)
@@ -1515,7 +1516,7 @@ class SortingService(SortingSupportMixin):
             # failure evidence (the `suspicious` fields keep the reason).
             record.update(status="success", dest_path=str(dest), error_message=None)
             if authorization.requested and config.remove_duplicates and not dry_run:
-                remember_derived_result(config, match.content_sha256, dest)
+                remember_derived_result(config, original_sha256, dest)
 
         except (DuplicateCheckCancelled, InferenceCancelled):
             record["status"] = "cancelled"

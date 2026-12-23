@@ -33,6 +33,7 @@ from app.core.destination_paths import (
 )
 from app.core.exceptions import ConflictError, PlanAuthorizationError
 from app.core.integrity import MutationActionKind, SourceEffect
+from app.core.media_units import primary_rank
 from app.core.paths import path_identity_key
 from app.core.provenance import OutcomeProvenance
 from app.utils.path_utils import is_windows_system_directory
@@ -277,6 +278,8 @@ class FrozenSortAction(BaseModel):
     disposition: PlannedDisposition
     unit_id: str | None = None
     companion_role: str | None = None
+    #: The file a companion travels with. Optional for old plans.
+    unit_primary_path: str | None = None
     provenance: OutcomeProvenance | None = None
     #: The explanation for this file's own destination before duplicate
     #: placement made it follow a keeper. Needed when Review promotes a copy.
@@ -666,17 +669,36 @@ def _unsupported_no_action(anchor: PlannedNoAction, keep: str) -> ConflictError:
     )
 
 
-def _unit_key(action: FrozenSortAction) -> tuple[str, str] | None:
-    """Which media unit an action belongs to, unique across all inputs.
+def _unit_primaries(actions: Sequence[FrozenSortAction]) -> list[str | None]:
+    """Name the media file whose unit each action belongs to.
 
-    The stored unit id names a unit within its own input. Two cameras that
-    number alike therefore share ids, and their sidecars must not be mixed.
-    A unit never spans folders, so its folder tells them apart, for plans
-    written before ``source_root`` was recorded as well.
+    The stored unit id is neither unique across inputs nor between two
+    unrelated files of one name, such as IMG_001.jpg and a standalone
+    IMG_001.mp4. Their companions must not be mixed. Plans written before
+    ``unit_primary_path`` was recorded are resolved the way units are bound.
     """
-    if action.unit_id is None:
-        return None
-    return os.path.dirname(action.source_path), action.unit_id
+    named: dict[tuple[str, str], list[str]] = {}
+    for action in actions:
+        if action.unit_id is not None and action.companion_role is None:
+            key = (os.path.dirname(action.source_path), action.unit_id)
+            named.setdefault(key, []).append(action.source_path)
+
+    def primary_of(action: FrozenSortAction) -> str | None:
+        if action.unit_id is None:
+            return None
+        if action.companion_role is None:
+            return action.source_path
+        if action.unit_primary_path is not None:
+            return action.unit_primary_path
+        folder, name = os.path.split(action.source_path)
+        candidates = named.get((folder, action.unit_id))
+        if not candidates:
+            return os.path.join(folder, action.unit_id)
+        # A sidecar can name its file completely: IMG_001.mp4.xmp.
+        exact = [path for path in candidates if name.startswith(f"{os.path.basename(path)}.")]
+        return min(exact or candidates, key=lambda path: primary_rank(Path(path)))
+
+    return [primary_of(action) for action in actions]
 
 
 class _PlanDraft:
@@ -690,11 +712,13 @@ class _PlanDraft:
     def __init__(self, actions: Sequence[FrozenSortAction]) -> None:
         self.actions = list(actions)
         self._primaries: dict[str, int] = {}
-        self._units: dict[tuple[str, str], list[int]] = {}
+        self._units: dict[str, list[int]] = {}
+        #: The unit of each action. A decision never moves a file to another one.
+        self._unit_of = _unit_primaries(self.actions)
         for index, action in enumerate(self.actions):
             if action.companion_role is None:
                 self._primaries.setdefault(action.source_path, index)
-            key = _unit_key(action)
+            key = self._unit_of[index]
             if key is not None:
                 self._units.setdefault(key, []).append(index)
         #: Actions a decision withdrew. Indices stay valid until `result`.
@@ -727,12 +751,9 @@ class _PlanDraft:
 
     def companions(self, primary: FrozenSortAction) -> list[int]:
         """Every companion action travelling with this file."""
-        key = _unit_key(primary)
-        if key is None:
-            return []
         return [
             index
-            for index in self._units.get(key, ())
+            for index in self._units.get(primary.source_path, ())
             if self.actions[index].companion_role is not None
         ]
 
@@ -764,7 +785,7 @@ class _PlanDraft:
     def _members(self, primary_indices: Sequence[int]) -> set[int]:
         members = set(primary_indices)
         for index in primary_indices:
-            key = _unit_key(self.actions[index])
+            key = self._unit_of[index]
             if key is not None:
                 members.update(self._units[key])
         return members
@@ -1103,8 +1124,8 @@ def build_impact(
     """
     quarantines = [action for action in actions if action.kind == "quarantine"]
     primaries = [action for action in actions if action.companion_role is None]
-    companion_only = {_unit_key(action) for action in actions} - {
-        _unit_key(action) for action in primaries
+    companion_only = set(_unit_primaries(actions)) - {
+        action.source_path if action.unit_id is not None else None for action in primaries
     }
     sortable_primaries = sum(
         action.disposition == "sort" and action.companion_role is None for action in actions
@@ -1278,6 +1299,7 @@ def build_frozen_sort_plan(
                     disposition="sort",
                     unit_id=item.get("unit_id"),
                     companion_role=companion.get("role"),
+                    unit_primary_path=str(item["source"]),
                     source_root=str(item.get("source_root") or config.source_directory),
                     destination_root=str(config.target_directory),
                     resolved_date=(

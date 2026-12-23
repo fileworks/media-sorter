@@ -266,7 +266,7 @@ class DuplicateService:
                         True, "exact", 100, already_there, scope="destination", content_sha256=h
                     )
                 made_from_this = destination_registry.derived.get(h)
-                if made_from_this is not None:
+                if made_from_this is not None and self._still_holds(*made_from_this, cancel_token):
                     path, keeper_sha256 = made_from_this
                     return DuplicateMatch(
                         True,
@@ -371,6 +371,18 @@ class DuplicateService:
             registry.exact[h] = str(file_path)
         return DuplicateMatch(False, content_sha256=h)
 
+    def _still_holds(self, path: str, sha256: str, cancel_token: CancellationToken | None) -> bool:
+        """Whether a converted library file still has the bytes the run wrote.
+
+        The index recognises unchanged files by size and date, and it keeps rows
+        for folders it could not read. Leaving an original out of the library
+        needs more than that.
+        """
+        try:
+            return self.compute_hash(Path(path), cancel_token=cancel_token) == sha256
+        except OSError:
+            return False
+
     def _match_and_label(
         self,
         matcher: Callable[[list[_S], bool], DuplicateMatch | None],
@@ -394,6 +406,7 @@ class DuplicateService:
             match = matcher(sigs, scope == "destination")
             if match is not None:
                 match.scope = scope
+                match.content_sha256 = h
                 if h is not None:
                     # C-15: map this digest to *this* file, never to the keeper.
                     # The old mapping pointed the hashed file's digest at the

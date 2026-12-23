@@ -425,7 +425,7 @@ def _recover_action(
             # A destination-only match is not destructive authority. The source
             # may have been rewritten after the journal was written.
             removed = (
-                not _is_protected(item.source_path, protected_roots)
+                not is_protected(item.source_path, protected_roots)
                 and _source_still_verified(action, item, should_stop=should_stop)
                 and _remove(action, item, outcome, protected_roots=protected_roots)
             )
@@ -668,7 +668,7 @@ def _safety_of(
     return "ambiguous"
 
 
-def _is_protected(path: Path, protected_roots: ProtectedRoots) -> bool:
+def is_protected(path: Path, protected_roots: ProtectedRoots) -> bool:
     """Whether removing *path* could change a reference; unknown counts as yes."""
     try:
         protected = any(is_within(root, path) for root in protected_roots())
@@ -706,7 +706,7 @@ def _discard(
             not matches
             or not _destination_still_verified(action, item, should_stop=should_stop)
             or _identity(stage) != before
-            or _is_protected(stage, protected_roots)
+            or is_protected(stage, protected_roots)
         ):
             changed.append(stage)
             outcome.kept_stages.append(stage)
@@ -734,7 +734,7 @@ def _remove(
 
     def refuse_protected() -> None:
         # Hashing takes long enough for the settings or a link to change.
-        if _is_protected(item.source_path, protected_roots):
+        if is_protected(item.source_path, protected_roots):
             raise ProtectedRootError(f"{item.source_path} lies in a protected reference")
 
     try:

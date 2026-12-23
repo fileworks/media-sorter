@@ -43,6 +43,7 @@ from app.services.reconciliation import (
     RecoveryInterrupted,
     RecoveryOutcome,
     apply_safe_recovery,
+    is_protected,
     is_settled,
     reconcile_operation,
 )
@@ -431,7 +432,13 @@ class RecoveryCoordinator:
         if report is None:
             self._keep(journal, reason="authorization_missing")
             return
-        open_items = [item for item in report.actions if not is_settled(item)]
+        open_items = [
+            item
+            for item in report.actions
+            if not is_settled(item)
+            # A redundant copy inside a reference was left for a person to remove.
+            or any(is_protected(stage, self._protected_roots) for stage in item.verified_stages)
+        ]
         if open_items:
             self._keep(journal, actions=open_items)
             return
