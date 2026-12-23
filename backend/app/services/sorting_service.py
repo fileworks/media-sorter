@@ -49,7 +49,12 @@ from app.services.conversion_service import (
     predicted_image_suffix,
     predicted_video_suffix,
 )
-from app.services.dedup_index import DedupIndex, resolve_index_path
+from app.services.dedup_index import (
+    DedupIndex,
+    comparison_registry,
+    is_covered_by,
+    resolve_index_path,
+)
 from app.services.destination import (
     build_dest_dir,
     companion_destination,
@@ -368,6 +373,8 @@ class SortingService(SortingSupportMixin):
             "corrupted": 0,
             "junk": 0,
             "already_in_destination": 0,
+            # The part of the line above that a reference covers.
+            "already_in_reference": 0,
             "media_units": len(units),
             "companion_files": sum(len(unit.companions) for unit in units),
             "unmatched_companions": len(traversal.unmatched_companions),
@@ -473,28 +480,18 @@ class SortingService(SortingSupportMixin):
                 else:
                     index_path = resolve_index_path(config)
                 index = DedupIndex(index_path)
-                await asyncio.to_thread(
-                    index.refresh,
-                    dest_root,
+                # References are comparison-only: read to decide what is already
+                # covered, and never themselves organized.
+                dest_registry = await asyncio.to_thread(
+                    comparison_registry,
+                    index,
+                    library,
                     self._duplicates,
                     perceptual=config.duplicate_perceptual_enabled,
                     sample_video=True,
                     cancel_event=cancel_signal,
                     task=rich_task,
                 )
-                for reference in library.references:
-                    # Comparison-only: the reference library is read to decide
-                    # what is already covered, and is never itself organized.
-                    await asyncio.to_thread(
-                        index.refresh,
-                        reference.canonical_path,
-                        self._duplicates,
-                        perceptual=config.duplicate_perceptual_enabled,
-                        sample_video=True,
-                        cancel_event=cancel_signal,
-                        task=rich_task,
-                    )
-                dest_registry = await asyncio.to_thread(index.load_registry)
             finally:
                 if temporary_index is not None:
                     temporary_index.cleanup()
@@ -643,6 +640,9 @@ class SortingService(SortingSupportMixin):
                 stats["junk"] += 1
             elif status == "already_in_destination":
                 stats["already_in_destination"] += 1
+                stats["already_in_reference"] += int(
+                    is_covered_by(str(record["duplicate_of"]), protected_roots)
+                )
             else:
                 stats["failed"] += 1
             if status == "already_in_destination":

@@ -36,7 +36,7 @@ from app.services.ai.category_classifier_service import CategoryClassifierServic
 from app.services.ai.video_sampling import InferenceCancelled, StopCheck, stop_check
 from app.services.catalog_indexing import index_library_roots
 from app.services.companion_coverage import CompanionCoverage, companion_coverage
-from app.services.dedup_index import DedupIndex
+from app.services.dedup_index import DedupIndex, comparison_registry, is_covered_by
 from app.services.destination import (
     build_dest_dir,
     companion_destination,
@@ -310,6 +310,8 @@ class PreviewService:
             "will_skip_duplicate": 0,
             "will_quarantine_junk": 0,
             "will_skip_already_in_destination": 0,
+            # The part of the line above that a reference covers.
+            "will_skip_already_in_reference": 0,
             "duplicate_unknown": 0,
             # Sorted files that fell below the categorization confidence bar and
             # are predicted to land in _uncategorized/ (always present; 0 when the
@@ -327,6 +329,7 @@ class PreviewService:
         # read-only while still comparing every existing destination item.
         # Missing video signatures are not computed here (no ffmpeg on preview).
         dest_registry: DuplicateRegistry | None = None
+        reference_roots = [item.canonical_path for item in library.references]
         if (
             config.remove_duplicates
             and self._dups is not None
@@ -334,16 +337,16 @@ class PreviewService:
         ):
             with tempfile.TemporaryDirectory(prefix="mediasort-preview-index-") as index_dir:
                 index = DedupIndex(Path(index_dir) / "dedup.sqlite3")
-                await asyncio.to_thread(
-                    index.refresh,
-                    dest_root,
+                dest_registry = await asyncio.to_thread(
+                    comparison_registry,
+                    index,
+                    library,
                     self._dups,
                     perceptual=config.duplicate_perceptual_enabled,
                     sample_video=False,
                     cancel_event=task.cancel_event if task is not None else None,
                     task=task,
                 )
-                dest_registry = await asyncio.to_thread(index.load_registry)
 
         if task is not None and task.cancel_token.is_set():
             return {
@@ -450,6 +453,11 @@ class PreviewService:
                             }
                         )
             planned_items[str(item["source"])] = item
+            item["covered_by"] = None
+            if item["status"] == "already_in_destination" and item.get("duplicate_of"):
+                in_reference = is_covered_by(str(item["duplicate_of"]), reference_roots)
+                item["covered_by"] = "reference" if in_reference else "destination"
+                stats["will_skip_already_in_reference"] += int(in_reference)
             unit = units[idx]
             unit_warnings: list[str] = []
             companions: list[dict[str, Any]] = []
