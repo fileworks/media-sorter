@@ -191,8 +191,11 @@ prove, and it refuses to clean up anything it cannot. In particular it will not 
 an original unless the destination hashes correctly
 *and* the commit was recorded before the crash.
 
-Anything ambiguous is left exactly as it is and reported for you to decide about, via
-`GET /api/diagnostics` → `operations_needing_review`. Full behavior:
+If the original is verified intact and nothing was published, there is nothing to decide and
+the interrupted run resolves itself. Anything ambiguous is left exactly as it is and
+reported for you to decide about, via `GET /api/diagnostics` →
+`operations_needing_review`, after every restart until you acknowledge it or the files
+settle it. The check runs in the background; changes to files wait for it. Full behavior:
 [`state-and-recovery.md`](state-and-recovery.md#interrupted-media-operations).
 
 ## Where the evidence lives

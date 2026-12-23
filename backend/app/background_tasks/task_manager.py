@@ -379,6 +379,24 @@ class TaskManager:
             for task in self._tasks.values()
         )
 
+    def replay(self, operation_kind: OperationKind, idempotency_key: str) -> Task | None:
+        """The retained task an earlier start with this key created, if any.
+
+        A route asks this before validating: once the first request started the
+        run, the world it validated against has moved, and re-judging the retry
+        by the new state would hide the identity of the run it started.
+        """
+        key = (operation_kind, idempotency_key.strip())
+        mapped_id = self._idempotency.get(key)
+        if mapped_id is None:
+            return None
+        mapped = self._tasks.get(mapped_id)
+        if mapped is None:
+            self._idempotency.pop(key, None)
+            return None
+        mapped.add_event("operation.start_replayed")
+        return mapped
+
     def start_task(
         self,
         operation_kind: OperationKind,
@@ -391,13 +409,9 @@ class TaskManager:
         if not key:
             raise ValueError("idempotency_key must not be empty")
 
-        mapped_id = self._idempotency.get((operation_kind, key))
-        if mapped_id is not None:
-            mapped = self._tasks.get(mapped_id)
-            if mapped is not None:
-                mapped.add_event("operation.start_replayed")
-                return mapped, True
-            self._idempotency.pop((operation_kind, key), None)
+        replayed = self.replay(operation_kind, key)
+        if replayed is not None:
+            return replayed, True
 
         active = self.active_task()
         if active is not None:

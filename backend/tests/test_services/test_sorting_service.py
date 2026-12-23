@@ -16,7 +16,7 @@ from app.background_tasks.task_manager import Task
 from app.core.config import Config
 from app.core.config_fingerprint import config_fingerprint
 from app.core.database import DatabaseManager
-from app.core.exceptions import IntegrityTransferError
+from app.core.exceptions import ConflictError, IntegrityTransferError
 from app.core.integrity import PreservationProfile
 from app.core.integrity_policy import authorize_config_mutations
 from app.core.sort_plan import build_frozen_sort_plan
@@ -143,7 +143,7 @@ async def test_destination_drift_during_scan_is_refused_before_execution_journal
         "start",
         side_effect=AssertionError("execution journal opened after destination drift"),
     ):
-        with pytest.raises(ValueError, match="destination changed while execution was preparing"):
+        with pytest.raises(ConflictError, match="destination changed after preview"):
             await svc.run(_fake_task(), frozen_plan=plan)
 
 

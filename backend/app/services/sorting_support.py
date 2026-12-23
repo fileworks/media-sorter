@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import time
 import uuid
 from collections.abc import Iterable, Mapping
 from datetime import date, datetime, timezone
@@ -12,12 +13,19 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from app.core.config import Config
-from app.core.exceptions import MutationPolicyError
+from app.core.exceptions import ConflictError, MutationPolicyError
 from app.core.integrity import MutationActionKind, OperationOutcomeCode, PreservationProfile
 from app.core.integrity_policy import MutationAuthorization
 from app.core.logging_config import get_logger
 from app.core.media_units import CompanionRole, MediaUnit
 from app.core.provenance import OutcomeProvenance
+from app.core.sort_plan import (
+    MISSING_DESTINATION,
+    FrozenSortPlan,
+    destination_still_as_planned,
+    measure_destination,
+    stale_destination_error,
+)
 from app.services.ai.category_classifier_service import (
     CategoryClassifierService,
     CategoryResult,
@@ -39,12 +47,56 @@ from app.utils.media_utils import is_video
 from app.utils.path_utils import sanitize_path_segment
 
 if TYPE_CHECKING:
+    from app.background_tasks.task_manager import Task
     from app.core.database import DatabaseManager
     from app.services.config_service import ConfigService
     from app.services.filesystem_service import FileSystemService
     from app.services.metadata_service import MetadataService
 
 logger = get_logger(__name__)
+
+
+def require_destination_not_vanished(plan: FrozenSortPlan, target: str) -> None:
+    """Refuse a destination that existed during preview and is gone now.
+
+    The run is about to create a missing destination. For a disconnected volume
+    that would start a second, empty library in place of the reviewed one.
+    """
+    planned = plan.destination_fingerprint
+    if planned is not None and planned != MISSING_DESTINATION and not Path(target).exists():
+        raise stale_destination_error(plan.plan_id)
+
+
+def require_reviewed_destination(
+    plan: FrozenSortPlan,
+    destination: Path,
+    cancel_signal: Any,
+    task: Task | None,
+) -> None:
+    """Prove by content that the destination is still the reviewed one.
+
+    This is the only full read of the destination in a start. It runs in the
+    task so it can be watched and cancelled, and before the operation opens its
+    journal, so nothing has been changed when it refuses.
+    """
+    if plan.destination_fingerprint is None:
+        raise ConflictError(
+            "The reviewed plan has no destination-freshness evidence; "
+            "generate and review a new plan.",
+            details={"reason": "destination_evidence_missing", "plan_id": plan.plan_id},
+        )
+    reported = 0.0
+
+    def report(files: int, bytes_read: int) -> None:
+        nonlocal reported
+        now = time.monotonic()
+        if task is not None and now - reported >= 0.5:
+            reported = now
+            task.update_progress(files, bytes_done=bytes_read)
+
+    live = measure_destination(destination, is_cancelled=cancel_signal.is_set, on_progress=report)
+    if not destination_still_as_planned(plan.destination_fingerprint, live.fingerprint):
+        raise stale_destination_error(plan.plan_id)
 
 
 def operation_outcome(stats: dict[str, Any], *, cancelled: bool) -> OperationOutcomeCode:

@@ -6,7 +6,10 @@ cross-volume behavior.
 
 Source removal also requires protection against concurrent writers. Windows holds
 handles excluding writes and replacement until source deletion completes. macOS
-and Linux use an atomic no-replace rename for same-volume moves. Their advisory
+and Linux publish a same-volume move as a second hard link, record that commit
+durably, and only then take the source name away: it is moved atomically to a
+private name and deleted only if it is the published file itself, otherwise put
+back. Without hard links the move fails closed as on Windows. Their advisory
 locks cannot protect a separately copied destination against arbitrary writers:
 cross-volume moves and recovery cleanup therefore retain the source, report that
 protection is unavailable, and require Copy mode or manual review. This also

@@ -26,6 +26,7 @@ from app.core.integrity import (
     SourceIdentity,
 )
 from app.services import verified_transfer
+from app.services.manifest_execution import execute_manifest
 from app.services.verified_transfer import (
     commit_staged_no_replace,
     execute_transfer,
@@ -78,8 +79,8 @@ def _move_action(source: Path, destination: Path) -> MutationManifestAction:
     )
 
 
-def _journal(root: Path, action: MutationManifestAction) -> DurableActionJournal:
-    manifest = MutationManifest(
+def _manifest(action: MutationManifestAction) -> MutationManifest:
+    return MutationManifest(
         manifest_id="manifest-1",
         operation_id="operation-1",
         plan_id="plan-1",
@@ -87,7 +88,10 @@ def _journal(root: Path, action: MutationManifestAction) -> DurableActionJournal
         effective_config_sha256=hashlib.sha256(b"config").hexdigest(),
         actions=(action,),
     )
-    return DurableActionJournal.open(root, manifest)
+
+
+def _journal(root: Path, action: MutationManifestAction) -> DurableActionJournal:
+    return DurableActionJournal.open(root, _manifest(action))
 
 
 def _stages(root: Path) -> list[ActionStage]:
@@ -229,7 +233,7 @@ def test_same_volume_move_publishes_without_copying_after_full_revalidation(
     with _journal(state, action) as journal:
         result = execute_transfer(action, journal=journal)
 
-    assert result.protocol == ("same_volume_link" if os.name == "nt" else "same_volume_rename")
+    assert result.protocol == "same_volume_link"
     assert result.commit_method == "atomic_rename"
     assert result.integrity_source == "measured"
     assert result.integrity is not None
@@ -255,27 +259,23 @@ def test_same_volume_move_removes_the_source_only_after_a_durable_commit(
     source.write_bytes(b"ordering")
     action = _move_action(source, destination)
 
-    real_rename = verified_transfer._rename_no_replace
+    real_record = DurableActionJournal.record
 
-    def observe_atomic_rename(source: Path, destination: Path) -> None:
-        assert _stages(state)[-1] == "committing"
-        assert source.read_bytes() == b"ordering"
-        assert not destination.exists()
-        real_rename(source, destination)
+    def observe(self: DurableActionJournal, action_id: str, stage: Any, **kwargs: Any) -> Any:
+        if stage in {"committed", "journal_durable", "source_removing"}:
+            assert source.read_bytes() == destination.read_bytes() == b"ordering"
+        return real_record(self, action_id, stage, **kwargs)
 
-    monkeypatch.setattr(verified_transfer, "_rename_no_replace", observe_atomic_rename)
+    monkeypatch.setattr(DurableActionJournal, "record", observe)
 
     with _journal(state, action) as journal:
         execute_transfer(action, journal=journal)
 
     stages = _stages(state)
-    if os.name == "nt":
-        assert stages.index("journal_durable") < stages.index("source_removing")
-        assert stages.index("source_removing") < stages.index("source_removed")
-    else:
-        assert stages.index("committing") < stages.index("committed")
-        assert stages.index("committed") < stages.index("source_removed")
-        assert "source_removing" not in stages  # no separate destructive unlink
+    assert stages.index("committed") < stages.index("journal_durable")
+    assert stages.index("journal_durable") < stages.index("source_removing")
+    assert stages.index("source_removing") < stages.index("source_removed")
+    assert not source.exists()
     assert stages[-1] == "terminal"
 
 
@@ -500,7 +500,7 @@ def test_failed_staged_commit_leaves_no_stage_and_keeps_the_source(
     action = _move_action(source, destination)
     monkeypatch.setattr(verified_transfer, "_same_volume", lambda *_: False)
 
-    def refuse_commit(_staged: object) -> None:
+    def refuse_commit(_staged: object, **_kwargs: object) -> None:
         raise IntegrityTransferError("commit refused", reason="destination_changed")
 
     monkeypatch.setattr(verified_transfer, "commit_staged", refuse_commit)
@@ -511,6 +511,99 @@ def test_failed_staged_commit_leaves_no_stage_and_keeps_the_source(
     assert source.read_bytes() == b"keep me"
     assert destination.exists() is False
     assert list(destination.parent.glob(".*ms-stage-*")) == []
+
+
+@pytest.fixture()
+def locked_stage(monkeypatch: pytest.MonkeyPatch) -> dict[str, int]:
+    """Refuse the first ``left`` attempts to remove a stage, like a scanner would."""
+    lock = {"left": 0, "refused": 0}
+    real_unlink = Path.unlink
+
+    def unlink(path: Path, missing_ok: bool = False) -> None:
+        if ".ms-stage-" in path.name and lock["left"] > 0:
+            lock["left"] -= 1
+            lock["refused"] += 1
+            raise PermissionError(errno.EACCES, "sharing violation", str(path))
+        real_unlink(path, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", unlink)
+    monkeypatch.setattr("time.sleep", lambda _seconds: None)
+    return lock
+
+
+def test_a_briefly_locked_stage_is_cleaned_up_after_publication(
+    tmp_path: Path, locked_stage: dict[str, int]
+) -> None:
+    source = tmp_path / "source.bin"
+    destination = tmp_path / "sorted" / "destination.bin"
+    source.write_bytes(b"scanned while new")
+    locked_stage["left"] = 2
+
+    result = execute_transfer(_action(source, destination))
+
+    assert locked_stage["refused"] == 2
+    assert result.warnings == ()
+    assert result.leftover_stage is None
+    assert [path.name for path in destination.parent.iterdir()] == ["destination.bin"]
+
+
+@pytest.mark.parametrize("move", [False, True])
+def test_a_stage_that_stays_locked_never_turns_a_published_file_into_a_failure(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    locked_stage: dict[str, int],
+    move: bool,
+) -> None:
+    if move and os.name != "nt":
+        pytest.skip("a cross-volume move keeps its source on this platform")
+    state = tmp_path / "state"
+    source = tmp_path / "source.bin"
+    destination = tmp_path / "sorted" / "destination.bin"
+    source.write_bytes(b"published and verified")
+    monkeypatch.setattr(verified_transfer, "_same_volume", lambda *_: False)
+    action = (_move_action if move else _action)(source, destination)
+    locked_stage["left"] = 99
+
+    with _journal(state, action) as journal:
+        result = execute_transfer(action, journal=journal)
+
+    assert destination.read_bytes() == b"published and verified"
+    assert source.exists() is not move
+    assert result.leftover_stage is not None and result.leftover_stage.is_file()
+    assert result.warnings == (f"leftover_stage:{result.leftover_stage.name}",)
+    stages = _stages(state)
+    assert stages.index("committed") < stages.index("journal_durable") < stages.index("terminal")
+
+
+def test_publication_is_durable_before_the_stage_is_touched(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state = tmp_path / "state"
+    source = tmp_path / "source.bin"
+    source.write_bytes(b"order matters")
+    action = _action(source, tmp_path / "sorted" / "destination.bin")
+    seen: list[str] = []
+
+    def observe(_stage: Path, _destination: Path) -> bool:
+        seen.extend(_stages(state))
+        return True
+
+    monkeypatch.setattr(verified_transfer, "remove_published_stage", observe)
+    with _journal(state, action) as journal:
+        execute_transfer(action, journal=journal)
+
+    assert seen[-2:] == ["committed", "journal_durable"]
+
+
+def test_a_leftover_stage_is_kept_when_the_destination_no_longer_holds_its_bytes(
+    tmp_path: Path,
+) -> None:
+    stage, destination = tmp_path / ".a.ms-stage-x.tmp", tmp_path / "a.bin"
+    stage.write_bytes(b"last verified copy")
+    destination.write_bytes(b"replaced")
+
+    assert verified_transfer.remove_published_stage(stage, destination, delays=()) is False
+    assert stage.read_bytes() == b"last verified copy"
 
 
 def test_unremovable_source_is_retained_with_actionable_error(
@@ -537,15 +630,96 @@ def test_unremovable_source_is_retained_with_actionable_error(
             execute_transfer(action, journal=journal)
 
     assert source.read_bytes() == b"undeletable"
+    assert error.value.details["reason"] == "source_removal_failed"
+    assert error.value.details["source_safety"] == "redundant_verified_copies"
+    assert destination.read_bytes() == b"undeletable"
+    assert _stages(state)[-1] == "terminal"
+
+
+@pytest.fixture()
+def posix_source_removal(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Exercise the POSIX removal everywhere; ``os.rename`` never replaces on Windows."""
+    monkeypatch.setattr(verified_transfer, "_deletes_through_a_handle", lambda: False)
     if os.name == "nt":
-        assert error.value.details["reason"] == "source_removal_failed"
-        assert error.value.details["source_safety"] == "redundant_verified_copies"
-        assert destination.read_bytes() == b"undeletable"
-        assert _stages(state)[-1] == "terminal"
-    else:
-        assert error.value.details["reason"] == "atomic_commit_unavailable"
-        assert error.value.details["source_safety"] == "source_retained"
-        assert not destination.exists()
+        monkeypatch.setattr(verified_transfer, "_rename_no_replace", os.rename)
+
+
+@pytest.mark.usefixtures("posix_source_removal")
+def test_posix_same_volume_move_keeps_the_original_until_the_commit_is_durable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A crash right before the commit record must find the original in place."""
+    state = tmp_path / "state"
+    source = tmp_path / "source.bin"
+    destination = tmp_path / "sorted" / "destination.bin"
+    source.write_bytes(b"not journalled yet")
+    action = _move_action(source, destination)
+    real_record = DurableActionJournal.record
+
+    def crash(self: DurableActionJournal, action_id: str, stage: Any, **kwargs: Any) -> Any:
+        if stage == "committed":
+            raise KeyboardInterrupt("power loss before the commit record")
+        return real_record(self, action_id, stage, **kwargs)
+
+    journal = _journal(state, action)
+    monkeypatch.setattr(DurableActionJournal, "record", crash)
+    with pytest.raises(KeyboardInterrupt):
+        execute_transfer(action, journal=journal)
+    journal.close()
+
+    assert _stages(state)[-1] == "committing"
+    assert source.read_bytes() == destination.read_bytes() == b"not journalled yet"
+
+
+@pytest.mark.usefixtures("posix_source_removal")
+def test_posix_same_volume_move_removes_only_the_source_name(tmp_path: Path) -> None:
+    state = tmp_path / "state"
+    source = tmp_path / "source.bin"
+    destination = tmp_path / "sorted" / "destination.bin"
+    source.write_bytes(b"one inode, two names")
+    action = _move_action(source, destination)
+
+    with _journal(state, action) as journal:
+        result = execute_transfer(action, journal=journal)
+
+    assert result.source_removed is True
+    assert not source.exists()
+    assert [path.name for path in destination.parent.iterdir()] == ["destination.bin"]
+    assert destination.read_bytes() == b"one inode, two names"
+
+
+@pytest.mark.parametrize("raced", ["source", "destination"])
+@pytest.mark.usefixtures("posix_source_removal")
+def test_posix_same_volume_move_puts_back_a_file_it_did_not_publish(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, raced: str
+) -> None:
+    state = tmp_path / "state"
+    source = tmp_path / "source.bin"
+    destination = tmp_path / "sorted" / "destination.bin"
+    source.write_bytes(b"authorized")
+    action = _move_action(source, destination)
+    rename = verified_transfer._rename_no_replace
+    changed = False
+
+    def replace_first(origin: Path, target: Path) -> None:
+        nonlocal changed
+        if not changed:
+            changed = True
+            swapped = source if raced == "source" else destination
+            swapped.unlink()
+            swapped.write_bytes(b"somebody else")
+        rename(origin, target)
+
+    monkeypatch.setattr(verified_transfer, "_rename_no_replace", replace_first)
+
+    with _journal(state, action) as journal, pytest.raises(IntegrityTransferError) as error:
+        execute_transfer(action, journal=journal)
+
+    assert error.value.details["reason"] == "source_or_destination_drift_before_unlink"
+    kept = {"source": source, "destination": destination}
+    assert kept.pop(raced).read_bytes() == b"somebody else"
+    assert next(iter(kept.values())).read_bytes() == b"authorized"
+    assert list(destination.parent.glob(".*ms-stage-*")) == []
 
 
 def test_revalidated_pair_ignores_unreliable_ctime_difference(
@@ -850,3 +1024,20 @@ def test_unusable_destination_parent_is_reported_before_staging(tmp_path: Path) 
 
     assert error.value.details["reason"] == "destination_parent_unusable"
     assert source.read_bytes() == b"blocked"
+
+
+@pytest.mark.parametrize("refusals", [4, 99])
+def test_a_reviewed_manifest_retries_locked_stages_at_its_end(
+    tmp_path: Path, locked_stage: dict[str, int], refusals: int
+) -> None:
+    source = tmp_path / "source.bin"
+    source.write_bytes(b"held by a scanner")
+    manifest = _manifest(_action(source, tmp_path / "sorted" / "destination.bin"))
+    locked_stage["left"] = refusals
+
+    (result,) = execute_manifest(manifest, state_root=tmp_path / "state")
+
+    cleaned = refusals == 4
+    assert (result.leftover_stage is None) is cleaned
+    assert (result.warnings == ()) is cleaned
+    assert result.destination_path.read_bytes() == b"held by a scanner"

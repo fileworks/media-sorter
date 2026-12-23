@@ -15,11 +15,12 @@ from pathlib import Path
 from typing import Annotated, Any
 
 from fastapi import APIRouter, HTTPException, Query
-from pydantic import BaseModel, Field
+from pydantic import AfterValidator, BaseModel, Field
 
-from app.api.deps import ConfigDep, ContainerDep
+from app.api.deps import MEDIA_CHANGE_GUARD, ConfigDep, ContainerDep
 from app.core.config_fingerprint import config_fingerprint
 from app.core.duplicate_plans import BulkImpact, BulkScopeId, DecisionAction, DuplicateGroup
+from app.core.exceptions import ConflictError
 from app.core.logging_config import get_logger
 from app.core.paths import resolve_app_paths
 from app.core.run_scope import apply_run_scope
@@ -61,9 +62,14 @@ from app.services.review_plan import (
     PlanError,
     ReferenceImmutableError,
     ReviewPlan,
+    plan_path,
+    validate_plan_id,
 )
 
 router = APIRouter()
+
+#: Refused with 422 before it can reach the filesystem.
+PlanId = Annotated[str, AfterValidator(validate_plan_id)]
 logger = get_logger(__name__)
 
 #: The perceptual distance the listing endpoint defaults to. The plan registers
@@ -99,8 +105,11 @@ def _plan(
             return plan
         del _PLANS[plan_id]
     if plan is None:
-        path = _plans_directory() / f"{plan_id}.json"
-        plan = ReviewPlan.load(path) if path.is_file() else ReviewPlan(plan_id=plan_id)
+        try:
+            path = plan_path(_plans_directory(), plan_id)
+            plan = ReviewPlan.load(path) if path.is_file() else ReviewPlan(plan_id=plan_id)
+        except PlanError as exc:
+            raise ConflictError(str(exc), details={"reason": "invalid_plan_id"}) from exc
     if catalog_generation is not None and plan.catalog_generation != catalog_generation:
         plan = ReviewPlan(plan_id=plan_id, catalog_generation=catalog_generation)
     plan.transfer_mode = transfer_mode  # type: ignore[assignment]
@@ -366,7 +375,7 @@ def _take_scoped_groups(
 
 
 class DecisionRequest(BaseModel):
-    plan_id: str = Field(default="default", min_length=1, max_length=128)
+    plan_id: PlanId = "default"
     group_id: str = Field(min_length=1)
     member_id: str = Field(min_length=1)
     action: DecisionAction
@@ -389,7 +398,7 @@ async def decide(body: DecisionRequest, container: ContainerDep) -> dict[str, An
 
 
 class AllExceptRequest(BaseModel):
-    plan_id: str = "default"
+    plan_id: PlanId = "default"
     group_id: str
     keep_member_ids: list[str] = Field(default_factory=list)
 
@@ -407,7 +416,7 @@ async def quarantine_all_except(body: AllExceptRequest, container: ContainerDep)
 
 
 class UndoRequest(BaseModel):
-    plan_id: str = "default"
+    plan_id: PlanId = "default"
     group_id: str
 
 
@@ -423,7 +432,7 @@ async def undo(body: UndoRequest, container: ContainerDep) -> dict[str, Any]:
 
 
 class PolicyRequest(BaseModel):
-    plan_id: str = "default"
+    plan_id: PlanId = "default"
     group_ids: list[str] = Field(default_factory=list)
     # Omitted means "use the configured default keep rule", so a caller that
     # does not care never has to restate the user's own preference.
@@ -548,7 +557,7 @@ async def preview_similar_rule(body: SimilarRuleRequest, container: ContainerDep
 
 
 class SnapshotRequest(BaseModel):
-    plan_id: str = "default"
+    plan_id: PlanId = "default"
     acknowledge_source_mutations: bool = False
 
 
@@ -622,7 +631,7 @@ async def cleanup_preview(body: CleanupRequest) -> dict[str, Any]:
     }
 
 
-@router.post("/quarantine/cleanup")
+@router.post("/quarantine/cleanup", dependencies=[MEDIA_CHANGE_GUARD])
 async def cleanup(body: CleanupRequest) -> dict[str, Any]:
     """Permanently remove quarantined files. Separate, journalled, and final."""
     store = store_for_state_root(resolve_app_paths().data_dir)

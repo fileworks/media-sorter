@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import errno
 import hashlib
+import json
 from pathlib import Path
 
 import pytest
@@ -424,3 +425,42 @@ def test_an_operation_refuses_to_start_when_its_journal_cannot_be_opened(
     # Nothing may have been created or moved by the refused start.
     assert source.read_bytes() == original
     assert destination_root.exists() is False
+
+
+@pytest.mark.parametrize("released", [True, False])
+def test_a_locked_stage_is_retried_at_the_end_and_reported_if_it_remains(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, released: bool
+) -> None:
+    source = _source(tmp_path)
+    destination = tmp_path / "sorted" / "photo.jpg"
+    execution = _execution(tmp_path)
+    real_unlink = Path.unlink
+    locked = True
+
+    def unlink(path: Path, missing_ok: bool = False) -> None:
+        if locked and ".ms-stage-" in path.name:
+            raise PermissionError(errno.EACCES, "sharing violation", str(path))
+        real_unlink(path, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", unlink)
+    monkeypatch.setattr("time.sleep", lambda _seconds: None)
+    execution.place(
+        source, destination, kind="copy", move=False, root_id="input", relative_path=source.name
+    )
+    locked = not released
+
+    settled = execution.retry_leftover_stages()
+    report_path = execution.store_report("completed")
+    execution.finish("completed")
+
+    assert len(settled) == int(released)
+    assert report_path is not None
+    (outcome,) = json.loads(report_path.read_text(encoding="utf-8"))["actions"]
+    leftovers = list(destination.parent.glob(".*.ms-stage-*.tmp"))
+    assert destination.read_bytes() == source.read_bytes()
+    if released:
+        assert leftovers == []
+        assert (outcome["code"], outcome["warnings"]) == ("verified_success", [])
+    else:
+        assert outcome["warnings"] == [f"leftover_stage:{leftovers[0].name}"]
+        assert outcome["code"] == "success_with_metadata_limitation"

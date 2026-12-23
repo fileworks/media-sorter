@@ -14,6 +14,7 @@ from app.api.schemas import (
     TaskStartRequest,
     TaskStartResponse,
 )
+from app.background_tasks.task_manager import Task
 from app.core.config_fingerprint import config_fingerprint
 from app.core.exceptions import ConflictError, TaskNotFoundError
 from app.core.filesystem_capabilities import (
@@ -35,11 +36,14 @@ from app.core.sort_plan import (
     FrozenSortPlan,
     ReviewedSet,
     ReviewedTags,
-    destination_fingerprint,
+    destination_shape,
+    destination_still_as_planned,
     source_fingerprint,
+    stale_destination_error,
 )
 from app.services.catalog_location import live_catalog_generation
 from app.services.quarantine import PreflightResult, preflight, store_for_state_root
+from app.services.sorting_support import require_destination_not_vanished
 
 logger = get_logger(__name__)
 router = APIRouter()
@@ -248,8 +252,12 @@ def _recover_plan(container: Any, plan_id: str) -> PlanRecoveryResponse:
             "The reviewed plan has no complete destination evidence.",
             details={"reason": "stale_recovery", "plan_id": plan_id},
         )
-    current_destination = destination_fingerprint(Path(container.config.target_directory))
-    if current_destination != plan.destination_fingerprint:
+    # Names and sizes only. Reading every byte would outlast the request on a
+    # large destination; starting the plan does that before it changes a file.
+    if plan.destination_shape is not None and not destination_still_as_planned(
+        plan.destination_shape,
+        destination_shape(Path(container.config.target_directory)),
+    ):
         raise ConflictError(
             "The reviewed plan is stale because the destination changed.",
             details={"reason": "stale_recovery", "plan_id": plan_id},
@@ -379,6 +387,13 @@ async def start_sorting(
     transport_event: str | None = Header(default=None, alias="X-MediaSorter-Transport-Event"),
 ) -> TaskStartResponse:
     request = body or StartSortRequest()
+    replay = container.task_manager.replay("sort", request.idempotency_key)
+    if replay is not None:
+        return _start_response(
+            replay, replayed=True, retry_attempt=retry_attempt, transport_event=transport_event
+        )
+    if not request.dry_run:
+        container.recovery.require_finished()
     scope = apply_run_scope(container.config, request.excluded_roots)
     current_fingerprint = config_fingerprint(scope.config)
     if (
@@ -436,26 +451,25 @@ async def start_sorting(
                     "current_catalog_generation": live_generation,
                 },
             )
-        live_destination_fingerprint = await asyncio.to_thread(
-            destination_fingerprint,
-            Path(scope.config.target_directory),
-        )
         if frozen_plan.destination_fingerprint is None:
             raise ConflictError(
                 "The reviewed plan has no complete destination-freshness evidence; "
                 "generate preview again.",
                 details={"reason": "destination_evidence_missing", "plan_id": request.plan_id},
             )
-        if frozen_plan.destination_fingerprint != live_destination_fingerprint:
-            raise ConflictError(
-                "The destination changed after preview; generate and review a new plan.",
-                details={
-                    "reason": "stale_destination",
-                    "plan_id": request.plan_id,
-                    "plan_destination_fingerprint": frozen_plan.destination_fingerprint,
-                    "current_destination_fingerprint": live_destination_fingerprint,
-                },
+        # The space check below creates a missing destination folder.
+        await asyncio.to_thread(
+            require_destination_not_vanished, frozen_plan, scope.config.target_directory
+        )
+        # Added, removed, renamed or resized entries are visible without reading
+        # a file, so they are refused here. The proof that also covers rewrites
+        # reads every byte; the task takes it, cancellable, before any mutation.
+        if frozen_plan.destination_shape is not None:
+            live_shape = await asyncio.to_thread(
+                destination_shape, Path(scope.config.target_directory)
             )
+            if not destination_still_as_planned(frozen_plan.destination_shape, live_shape):
+                raise stale_destination_error(frozen_plan.plan_id)
         if request.reviewed_sets:
             frozen_plan = frozen_plan.with_reviewed_sets(
                 request.reviewed_sets,
@@ -516,6 +530,18 @@ async def start_sorting(
         frozen_plan=frozen_plan,
         excluded_roots=request.excluded_roots,
     )
+    return _start_response(
+        task, replayed=replayed, retry_attempt=retry_attempt, transport_event=transport_event
+    )
+
+
+def _start_response(
+    task: Task,
+    *,
+    replayed: bool,
+    retry_attempt: int | None,
+    transport_event: str | None,
+) -> TaskStartResponse:
     if retry_attempt is not None:
         task.record_transport_retry(
             retry_attempt,

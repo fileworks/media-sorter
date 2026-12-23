@@ -12,18 +12,20 @@ the commit is durably journalled.
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import hashlib
 import os
 import shutil
 import stat
 import sys
+import time
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, BinaryIO, Literal
+from typing import Any, BinaryIO, Literal, NoReturn
 
 from app.core.action_journal import DurableActionJournal
 from app.core.exceptions import IntegrityTransferError
@@ -43,10 +45,16 @@ ProgressCallback = Callable[[int, int], None]
 CommitMethod = Literal["atomic_rename", "staged_atomic_promote"]
 TransferProtocol = Literal[
     "same_volume_link",
-    "same_volume_rename",
     "staged_atomic_promote",
 ]
 IntegritySource = Literal["measured", "revalidated_identity", "same_inode"]
+_PUBLISHED_STAGES: tuple[ActionStage, ...] = ("committed", "journal_durable")
+
+#: Waits between attempts to remove a published stage. Virus scanners and
+#: indexers usually let go of a new file within a second.
+_STAGE_CLEANUP_DELAYS: tuple[float, ...] = (0.05, 0.2, 0.75)
+#: Prefix of the warning on a verified placement whose stage is still there.
+LEFTOVER_STAGE_WARNING = "leftover_stage"
 STAGED_TRANSFER_KINDS = frozenset({"copy", "move", "quarantine", "restore", "replace"})
 
 #: Errno values that mean "this filesystem cannot publish atomically without
@@ -119,6 +127,8 @@ class CommittedTransfer:
     staged: StagedTransfer
     destination_path: Path
     commit_method: CommitMethod = "staged_atomic_promote"
+    #: The stage, if its name could not be removed after publication.
+    leftover_stage: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -138,6 +148,8 @@ class TransferResult:
     observed_metadata: FilesystemMetadataSnapshot
     warnings: tuple[str, ...] = ()
     reduced_guarantee: str | None = None
+    #: A redundant second name of the published file that is still held open.
+    leftover_stage: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -349,12 +361,21 @@ def _stage_copy(
 # ---------------------------------------------------------------------- #
 
 
-def commit_staged_no_replace(staged: StagedTransfer) -> CommittedTransfer:
+def commit_staged_no_replace(
+    staged: StagedTransfer,
+    *,
+    on_published: Callable[[], None] | None = None,
+) -> CommittedTransfer:
     """Atomically publish a verified stage without replacing an existing path.
 
     A same-directory hard link is an atomic no-clobber publication on supported
     filesystems. Unsupported filesystems fail closed rather than falling back to
     a check followed by a replacement race.
+
+    The transfer has succeeded once the destination is durable. *on_published*
+    records that before the stage name is cleaned up, so a scanner holding the
+    stage open can delay the cleanup but never turn a published file into a
+    reported failure.
     """
     stage = staged.stage_path
     destination = staged.destination_path
@@ -389,14 +410,55 @@ def commit_staged_no_replace(staged: StagedTransfer) -> CommittedTransfer:
             ) from exc
         raise
 
-    stage.unlink()
     _fsync_directory(destination.parent)
-    return CommittedTransfer(staged=staged, destination_path=destination)
+    if on_published is not None:
+        on_published()
+    removed = remove_published_stage(stage, destination)
+    return CommittedTransfer(
+        staged=staged,
+        destination_path=destination,
+        leftover_stage=None if removed else stage,
+    )
 
 
-def commit_staged(staged: StagedTransfer) -> CommittedTransfer:
+def commit_staged(
+    staged: StagedTransfer,
+    *,
+    on_published: Callable[[], None] | None = None,
+) -> CommittedTransfer:
     """Publish a verified stage atomically, failing closed when unsupported."""
-    return commit_staged_no_replace(staged)
+    return commit_staged_no_replace(staged, on_published=on_published)
+
+
+def remove_published_stage(
+    stage: Path,
+    destination: Path,
+    *,
+    delays: Sequence[float] = _STAGE_CLEANUP_DELAYS,
+) -> bool:
+    """Remove the stage name of a published file; True once it is gone.
+
+    Only a stage whose bytes the destination also holds is removed. If the
+    destination was replaced meanwhile, the stage may be the last verified copy.
+    """
+    for delay in (*delays, None):
+        try:
+            # Two names of one file, unless a network share invents file ids.
+            if not os.path.samestat(stage.lstat(), destination.lstat()) and (
+                stream_sha256(stage) != stream_sha256(destination)
+            ):
+                return False
+            stage.unlink()
+        except FileNotFoundError:
+            return not os.path.lexists(stage)
+        except (OSError, IntegrityTransferError):
+            if delay is not None:
+                time.sleep(delay)
+            continue
+        with contextlib.suppress(OSError):
+            _fsync_directory(stage.parent)
+        return True
+    return False
 
 
 # ---------------------------------------------------------------------- #
@@ -530,22 +592,16 @@ def _transfer_same_volume(
             "Published destination does not match the verified source identity.",
         )
     _fsync_directory(destination.parent)
-    if protocol == "same_volume_rename":
-        _fsync_directory(source.parent)
-    _record(
-        journal,
-        request,
-        "committed",
-        "redundant_verified_copies" if protocol == "same_volume_link" else "destination_verified",
-        integrity=integrity,
-    )
-    _record(journal, request, "journal_durable", "destination_verified", integrity=integrity)
+    # Both names exist until the commit is durable, on every platform. Moving the
+    # name in one step would take the original away before any record said so.
+    _record(journal, request, "committed", "redundant_verified_copies", integrity=integrity)
+    _record(journal, request, "journal_durable", "redundant_verified_copies", integrity=integrity)
 
     warnings: list[str] = []
     if reduced is not None:
         warnings.append(reduced)
-    if protocol == "same_volume_link":
-        _record(journal, request, "source_removing", "redundant_verified_copies")
+    _record(journal, request, "source_removing", "redundant_verified_copies")
+    if _deletes_through_a_handle():
         _remove_verified_source(
             request,
             journal=journal,
@@ -553,6 +609,8 @@ def _transfer_same_volume(
             authorized_sha256=integrity.expected_sha256 if integrity is not None else None,
             authorized_size_bytes=integrity.expected_size_bytes if integrity is not None else None,
         )
+    else:
+        _remove_linked_source_name(request, before, journal=journal)
     _record(journal, request, "source_removed", "destination_verified", integrity=integrity)
     _record(journal, request, "terminal", "destination_verified", integrity=integrity)
     return TransferResult(
@@ -591,26 +649,38 @@ def _transfer_staged(
             integrity=staged.integrity,
         )
     _record(journal, request, "committing", "source_retained", staged_path=staged.stage_path)
+    published = False
+
+    def record_publication() -> None:
+        nonlocal published
+        published = True
+        for stage in _PUBLISHED_STAGES:
+            _record(
+                journal,
+                request,
+                stage,
+                "redundant_verified_copies",
+                integrity=staged.integrity,
+            )
+
     try:
         with _guard(request, "committing"):
-            committed = commit_staged(staged)
+            committed = commit_staged(staged, on_published=record_publication)
     except BaseException:
-        staged.stage_path.unlink(missing_ok=True)
+        if not published:
+            # Nothing is visible yet and the source is untouched. A stage that
+            # cannot be removed must not replace the reason the commit failed.
+            with contextlib.suppress(OSError):
+                staged.stage_path.unlink(missing_ok=True)
         raise
     protocol: TransferProtocol = "staged_atomic_promote"
     reduced = None
-    _record(journal, request, "committed", "redundant_verified_copies", integrity=staged.integrity)
-    _record(
-        journal,
-        request,
-        "journal_durable",
-        "redundant_verified_copies",
-        integrity=staged.integrity,
-    )
 
     warnings = list(staged.metadata_warnings)
     if reduced is not None:
         warnings.append(reduced)
+    if committed.leftover_stage is not None:
+        warnings.append(f"{LEFTOVER_STAGE_WARNING}:{committed.leftover_stage.name}")
     if not request.removes_source:
         _record(
             journal,
@@ -633,6 +703,7 @@ def _transfer_staged(
             observed_metadata=staged.observed_metadata,
             warnings=tuple(warnings),
             reduced_guarantee=reduced,
+            leftover_stage=committed.leftover_stage,
         )
 
     _record(journal, request, "source_removing", "redundant_verified_copies")
@@ -659,6 +730,7 @@ def _transfer_staged(
         observed_metadata=staged.observed_metadata,
         warnings=tuple(warnings),
         reduced_guarantee=reduced,
+        leftover_stage=committed.leftover_stage,
     )
 
 
@@ -668,9 +740,6 @@ def _publish_same_volume(
     source = request.source
     destination = request.destination
     try:
-        if os.name != "nt":
-            _rename_no_replace(source, destination)
-            return "same_volume_rename", "atomic_rename", None
         os.link(source, destination, follow_symlinks=False)
     except FileExistsError as exc:
         raise _error(
@@ -722,6 +791,79 @@ def _rename_no_replace(source: Path, destination: Path) -> None:
     if result:
         code = ctypes.get_errno()
         raise OSError(code, os.strerror(code), str(destination))
+
+
+def _deletes_through_a_handle() -> bool:
+    """Whether a proven file can be held against writers and then deleted."""
+    return os.name == "nt"
+
+
+def _remove_linked_source_name(
+    request: _TransferRequest,
+    before: os.stat_result,
+    *,
+    journal: DurableActionJournal | None,
+) -> None:
+    """Drop the source name of content already published as a second hard link.
+
+    POSIX cannot lock a pathname, so checking the source and then unlinking it
+    could delete a file that replaced it in between. The name is first moved
+    atomically to a private one, and whatever that captured is unlinked only if
+    it is the published file itself. Anything else is put back.
+
+    The private name is one of this action's own stage names. A crash before the
+    unlink therefore leaves a leftover that recovery already knows how to prove
+    redundant and discard.
+    """
+    source, destination = request.source, request.destination
+    captured = _stage_path(destination, request.action_id)
+
+    def refuse(reason: str, message: str, cause: OSError | None = None) -> NoReturn:
+        details: dict[str, Any] = {}
+        if cause is not None:
+            details["os_error"] = cause.errno
+        if captured.exists():
+            details["stage_path"] = str(captured)
+        _record(journal, request, "terminal", "redundant_verified_copies", diagnostic_code=reason)
+        raise _error(
+            request, reason, message, source_safety="redundant_verified_copies", **details
+        ) from cause
+
+    not_removed = "The destination is verified but the source could not be removed."
+    try:
+        _rename_no_replace(source, captured)
+    except OSError as exc:
+        refuse("source_removal_failed", not_removed, exc)
+    try:
+        held, published = captured.lstat(), destination.lstat()
+        is_published_file = (
+            stat.S_ISREG(held.st_mode)
+            and (held.st_dev, held.st_ino) == (published.st_dev, published.st_ino)
+            and (held.st_dev, held.st_ino) == (before.st_dev, before.st_ino)
+            and held.st_size == before.st_size
+            and held.st_mtime_ns == before.st_mtime_ns
+        )
+        if is_published_file:
+            captured.unlink()
+    except OSError as exc:
+        _restore_source_name(captured, source)
+        refuse("source_removal_failed", not_removed, exc)
+    if not is_published_file:
+        _restore_source_name(captured, source)
+        refuse(
+            "source_or_destination_drift_before_unlink",
+            "Source or destination changed before the source name was removed; "
+            "nothing was deleted.",
+        )
+    _fsync_directory(source.parent)
+    _fsync_directory(destination.parent)
+
+
+def _restore_source_name(captured: Path, source: Path) -> None:
+    """Put a captured file back without replacing anything that arrived since."""
+    with contextlib.suppress(OSError):
+        _rename_no_replace(captured, source)
+        _fsync_directory(source.parent)
 
 
 def _remove_verified_source(

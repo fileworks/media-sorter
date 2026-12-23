@@ -81,22 +81,53 @@ The manifest is written before its journal opens, and no journal record returns 
 caller before it is flushed and `fsync`ed. A crash therefore leaves an ordered prefix,
 never a rewritten record.
 
-At startup, before serving requests, MediaSorter classifies every journal that has no
-terminal record. Each authorized action is compared against what is actually on disk by
+At startup MediaSorter looks for journals that have no terminal record. That lookup reads
+only the end of each file, so the application is ready at once; classification then runs in
+the background. Until it has finished, every request that would change media (live sort,
+library-audit, reconciliation and burst execution, permanent quarantine cleanup) is refused
+with 409 `recovery_in_progress`. Reading, previewing and dry runs stay available. Shutting
+down stops the check between reads and leaves the open journals for the next start. Each authorized action is compared against what is actually on disk by
 hash, never by size or by assumption:
 
 | Classification | Situation | What startup does |
 |---|---|---|
 | `completed` | Destination hashes to the authorized content and no source removal is outstanding | Closes the record; discards stages now proven redundant |
-| `redundant_verified_copies` | Destination is verified and the original still exists | Removes the source **only** if the journal recorded the commit and both files can be protected through deletion (currently Windows); otherwise leaves both copies and asks for review |
-| `stage_recoverable` | No destination, but a staged file hashes to the authorized content | Keeps the stage and offers promotion; never deletes it |
-| `resumable` | Nothing was published and the source still matches the manifest | Offers a retry |
+| `redundant_verified_copies` | Destination is verified and the original still exists | Removes the source **only** if the journal recorded the commit, no run or earlier recovery already concluded the action, and both files can be protected through deletion (currently Windows); otherwise leaves both copies and asks for review |
+| `stage_recoverable` | No destination, but a staged file hashes to the authorized content | Keeps the stage; asks for review unless the original is verified intact and nothing was published |
+| `resumable` | Nothing was published and the source still matches the manifest | Resolves itself: the original is intact, so a later run can sort it |
 | `ambiguous` | Unexpected destination content, or no verified copy anywhere | Changes nothing and reports the operation for review |
 
-Cleanup only ever removes a stage whose content is already published at a verified
-destination. A crash-truncated final journal line is dropped before recovery appends to
-it, so the timeline stays parseable. Operations that still need a person are listed on
-`app.state.operations_needing_review`.
+Cleanup only ever removes a stage whose own content was hashed again and is already
+published at a verified destination. A leftover stage with other or unreadable bytes is
+kept and reported, and a published file that disappears or changes before recovery
+concludes stays unresolved. During a run a file counts as published once its destination is
+durable and recorded, whether or not its stage could be removed. Removal is retried briefly
+and again at the end of the run; a stage that is still locked is reported as
+`leftover_stage:<name>` in the action's warnings and the integrity report, and is safe to
+delete by hand. An action-level `terminal` record says that a run or an
+earlier recovery finished with the action, never that its commit was proven. "Nothing
+was published" needs a destination that is absent and was never recorded as committed;
+after a commit attempt its folder must also be reachable, because a disconnected volume
+looks the same. An error during recovery leaves the journal open for the next start. A crash-truncated final journal line is dropped before recovery appends to
+it, so the timeline stays parseable.
+
+### Decisions that stay open
+
+What recovery cannot settle is stored in `recovery/<manifest-id>.recovery.json` before the
+journal closes, so no crash or restart can lose the question. A decision has one of three
+states:
+
+| Status | Meaning |
+|---|---|
+| `unresolved` | Listed in `recovery_operations`; measured again, without changing any file, at every start |
+| `acknowledged` | A person has seen it. Nothing was changed or proven; it stays listed but no longer holds up new work and is not measured again |
+| `resolved` | The evidence settled it: everything is verified in place, or the original is verified intact and nothing was published |
+
+An operation that recovery fails to examine is listed with its reason instead of stopping
+startup or hiding the others, and is tried again at the next start. Decisions that an older
+version already closed without storing them are not reopened: files may have been moved
+deliberately since. The endpoints are in the
+[API contract](kb-api-contract.md#interrupted-runs).
 
 ## Overrides
 

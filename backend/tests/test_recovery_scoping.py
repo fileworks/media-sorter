@@ -22,6 +22,8 @@ import os
 import stat
 from pathlib import Path
 
+import pytest
+
 from app.core.action_journal import DurableActionJournal
 from app.core.integrity import (
     ActionStage,
@@ -32,6 +34,7 @@ from app.core.integrity import (
     SourceEffect,
     SourceIdentity,
 )
+from app.services import reconciliation
 from app.services.reconciliation import (
     apply_safe_recovery,
     reconcile_pending_operations,
@@ -247,3 +250,220 @@ class TestStagesBelongToOneAction:
 
         assert not mine.exists(), "our own legacy stage should still be cleaned up"
         assert someone_elses.is_file(), "an unattributable stage was deleted on a guess"
+
+
+class TestRecoveryNeverTreatsAConclusionAsProof:
+    def test_a_second_crash_does_not_turn_a_review_request_into_commit_proof(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Published, never journalled as committed, reviewed, then crashed again.
+
+        The first recovery asks for a person and records an action-level
+        ``terminal``. Losing power before the journal closes must not make the
+        next start read that entry as permission to delete the original.
+        """
+        root = tmp_path / "state"
+        source = tmp_path / "source.bin"
+        destination = tmp_path / "sorted" / "source.bin"
+        source.write_bytes(b"never committed on record")
+        destination.parent.mkdir(parents=True)
+        destination.write_bytes(source.read_bytes())
+        _interrupt(
+            root,
+            _manifest(_action("action-1", source, destination)),
+            {"action-1": ("staging", "staged", "committing")},
+        )
+
+        def power_loss(self: DurableActionJournal, _state: object) -> None:
+            raise KeyboardInterrupt("power loss before the journal closed")
+
+        with monkeypatch.context() as crash:
+            crash.setattr(DurableActionJournal, "finish", power_loss)
+            (report,) = reconcile_pending_operations(root)
+            with pytest.raises(KeyboardInterrupt):
+                apply_safe_recovery(root, report)
+
+        (report,) = reconcile_pending_operations(root)
+        outcome = apply_safe_recovery(root, report)
+
+        assert report.actions[0].last_journal_stage == "terminal"
+        assert source.read_bytes() == b"never committed on record"
+        assert outcome.removed_sources == []
+        assert outcome.unresolved_actions == ["action-1"]
+
+    def test_a_source_that_returned_after_its_removal_is_not_removed_again(
+        self, tmp_path: Path
+    ) -> None:
+        root = tmp_path / "state"
+        source = tmp_path / "source.bin"
+        destination = tmp_path / "sorted" / "source.bin"
+        source.write_bytes(b"restored by its owner")
+        destination.parent.mkdir(parents=True)
+        destination.write_bytes(source.read_bytes())
+        _interrupt(
+            root,
+            _manifest(_action("action-1", source, destination)),
+            {"action-1": (*_COMMITTED, "source_removing", "source_removed")},
+        )
+
+        (report,) = reconcile_pending_operations(root)
+        outcome = apply_safe_recovery(root, report)
+
+        assert source.read_bytes() == b"restored by its owner"
+        assert outcome.unresolved_actions == ["action-1"]
+
+
+class TestOnlyProvenStagesAreDiscarded:
+    def _published(self, tmp_path: Path, stage_bytes: bytes) -> tuple[Path, Path, Path]:
+        root = tmp_path / "state"
+        source = tmp_path / "a.bin"
+        source.write_bytes(b"action A content")
+        destination = tmp_path / "sorted" / "a.bin"
+        destination.parent.mkdir(parents=True)
+        destination.write_bytes(source.read_bytes())
+        stage = destination.parent / f".a.ms-stage-{stage_token('action-1')}-0000ffff.tmp"
+        stage.write_bytes(stage_bytes)
+        _interrupt(
+            root,
+            _manifest(_action("action-1", source, destination, source_effect="retained")),
+            {"action-1": _COMMITTED},
+        )
+        return root, destination, stage
+
+    def test_an_owned_stage_with_other_bytes_is_kept_for_review(self, tmp_path: Path) -> None:
+        root, _destination, stage = self._published(tmp_path, b"bytes found nowhere else")
+
+        (report,) = reconcile_pending_operations(root)
+        outcome = apply_safe_recovery(root, report)
+
+        assert stage.read_bytes() == b"bytes found nowhere else"
+        assert outcome.discarded_stages == []
+        assert outcome.kept_stages == [stage]
+        assert outcome.unresolved_actions == ["action-1"]
+
+    def test_a_stage_rewritten_after_the_report_is_kept(self, tmp_path: Path) -> None:
+        root, _destination, stage = self._published(tmp_path, b"action A content")
+        (report,) = reconcile_pending_operations(root)
+        assert report.actions[0].verified_stages == (stage,)
+
+        stage.write_bytes(b"something new")
+        outcome = apply_safe_recovery(root, report)
+
+        assert stage.read_bytes() == b"something new"
+        assert outcome.unresolved_actions == ["action-1"]
+
+
+class TestACompletedCopyMustStillExist:
+    @pytest.mark.parametrize("drift", ["deleted", "rewritten"])
+    def test_a_destination_lost_before_the_second_check_stays_unresolved(
+        self, tmp_path: Path, drift: str
+    ) -> None:
+        root = tmp_path / "state"
+        source = tmp_path / "a.bin"
+        source.write_bytes(b"copied")
+        destination = tmp_path / "sorted" / "a.bin"
+        destination.parent.mkdir(parents=True)
+        destination.write_bytes(source.read_bytes())
+        _interrupt(
+            root,
+            _manifest(_action("action-1", source, destination, source_effect="retained")),
+            {"action-1": _COMMITTED},
+        )
+        (report,) = reconcile_pending_operations(root)
+        assert report.actions[0].recommended == "none"
+
+        if drift == "deleted":
+            destination.unlink()
+        else:
+            destination.write_bytes(b"other content")
+        outcome = apply_safe_recovery(root, report)
+
+        assert outcome.unresolved_actions == ["action-1"]
+        assert outcome.journal_state == "reconciliation_required"
+        assert outcome.actions[0].destination_verified is False
+        assert source.read_bytes() == b"copied"
+
+    def test_a_published_copy_missing_at_startup_is_not_called_untouched(
+        self, tmp_path: Path
+    ) -> None:
+        root = tmp_path / "state"
+        source = tmp_path / "a.bin"
+        source.write_bytes(b"copied")
+        destination = tmp_path / "sorted" / "a.bin"
+        _interrupt(
+            root,
+            _manifest(_action("action-1", source, destination, source_effect="retained")),
+            {"action-1": _COMMITTED},
+        )
+
+        (report,) = reconcile_pending_operations(root)
+
+        assert apply_safe_recovery(root, report).unresolved_actions == ["action-1"]
+
+
+class TestAnUntouchedOriginalNeedsNoDecision:
+    def test_an_interrupted_copy_resolves_itself_and_keeps_the_partial_stage(
+        self, tmp_path: Path
+    ) -> None:
+        root = tmp_path / "state"
+        source = tmp_path / "a.bin"
+        source.write_bytes(b"intact original")
+        destination = tmp_path / "sorted" / "a.bin"
+        destination.parent.mkdir(parents=True)
+        stage = destination.parent / f".a.ms-stage-{stage_token('action-1')}-0000ffff.tmp"
+        stage.write_bytes(b"intact ori")
+        _interrupt(
+            root,
+            _manifest(_action("action-1", source, destination)),
+            {"action-1": ("authorized", "staging")},
+        )
+
+        (report,) = reconcile_pending_operations(root)
+        outcome = apply_safe_recovery(root, report)
+
+        assert outcome.unresolved_actions == []
+        assert outcome.journal_state == "cancelled", "the run did not complete"
+        assert outcome.kept_stages == [stage]
+        assert stage.exists()
+        assert source.read_bytes() == b"intact original"
+
+    def test_a_disconnected_destination_is_not_proof_that_nothing_was_published(
+        self, tmp_path: Path
+    ) -> None:
+        root = tmp_path / "state"
+        source = tmp_path / "a.bin"
+        source.write_bytes(b"intact original")
+        _interrupt(
+            root,
+            _manifest(_action("action-1", source, tmp_path / "offline" / "a.bin")),
+            {"action-1": ("staging", "staged", "committing")},
+        )
+
+        (report,) = reconcile_pending_operations(root)
+
+        assert apply_safe_recovery(root, report).unresolved_actions == ["action-1"]
+
+
+def test_a_failure_while_recovering_leaves_the_operation_open(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Closing the journal on an error would forget an operation nobody settled."""
+    root = tmp_path / "state"
+    source = tmp_path / "a.bin"
+    source.write_bytes(b"content")
+    _interrupt(
+        root,
+        _manifest(_action("action-1", source, tmp_path / "sorted" / "a.bin")),
+        {"action-1": ("staging",)},
+    )
+    (report,) = reconcile_pending_operations(root)
+
+    def explode(*_args: object, **_kwargs: object) -> None:
+        raise RuntimeError("unexpected")
+
+    with monkeypatch.context() as broken:
+        broken.setattr(reconciliation, "_recover_action", explode)
+        with pytest.raises(RuntimeError):
+            apply_safe_recovery(root, report)
+
+    assert len(reconcile_pending_operations(root)) == 1

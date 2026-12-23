@@ -556,8 +556,13 @@ class PreviewService:
         self._outcomes.replace(items)
         # C-04: stamp the plan with the catalog generation it was computed
         # against, so `/sorting/start` can tell that the destination moved on.
-        plan = build_frozen_sort_plan(
-            items, config, catalog_generation=_catalog_generation_for(config)
+        # Off the event loop: it reads the whole destination for its evidence.
+        plan = await asyncio.to_thread(
+            build_frozen_sort_plan,
+            items,
+            config,
+            catalog_generation=_catalog_generation_for(config),
+            is_cancelled=task.cancel_event.is_set if task is not None else None,
         )
         # Only the current reviewed plan remains executable in memory. A stale
         # identifier can therefore never silently select an older set of
