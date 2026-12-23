@@ -31,13 +31,16 @@ use native_dialog::{DialogBuilder, MessageLevel};
 use rand::{distr::Alphanumeric, RngExt};
 use serde::Serialize;
 use tauri::{Manager, State};
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
 mod backend_state;
+mod close_guard;
 mod lifecycle;
 mod owned_backend;
 #[cfg(windows)]
 mod windows_icon;
 use backend_state::BackendStartup;
+use close_guard::{CloseGuard, Decision, EngineWork, Question};
 use owned_backend::OwnedBackend;
 
 // ── Launcher log ──────────────────────────────────────────────────────────────
@@ -258,6 +261,7 @@ fn show_fatal_startup_dialog(error: &StartupError) {
 struct BackendState {
     startup: Arc<BackendStartup>,
     exit_code: Arc<AtomicI32>,
+    close_guard: CloseGuard,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -804,6 +808,101 @@ fn spawn_backend(
     }
 }
 
+// ── Closing while the engine works ────────────────────────────────────────────
+
+/// Whether the window may close now. If not, the user is being asked.
+fn may_close(window: &tauri::Window) -> bool {
+    let state = window.state::<BackendState>();
+    let Some(session) = state.startup.running_session() else {
+        return true;
+    };
+    let work = close_guard::engine_work(&session);
+    let question = match state.close_guard.request(&work) {
+        Decision::Close => return true,
+        Decision::Wait => return false,
+        Decision::Ask(question) => question,
+    };
+    lifecycle::stage("close_question", &format!("{question:?}"));
+    let (message, confirm, decline) = question.text();
+    let buttons = MessageDialogButtons::OkCancelCustom(confirm.into(), decline.into());
+    let target = window.clone();
+    window
+        .dialog()
+        .message(message)
+        .title("MediaSorter")
+        .kind(MessageDialogKind::Warning)
+        .parent(window)
+        .buttons(buttons)
+        // The answer arrives on its own thread, so waiting never blocks the UI.
+        .show(move |quit| finish_close(&target, &session, question, quit));
+    false
+}
+
+fn finish_close(window: &tauri::Window, session: &ApiSession, question: Question, quit: bool) {
+    let state = window.state::<BackendState>();
+    state.close_guard.answer(question, quit);
+    lifecycle::stage("close_answer", &format!("quit={quit}"));
+    if !quit {
+        return;
+    }
+    if question == Question::StopTask {
+        loop {
+            match close_guard::engine_work(session) {
+                EngineWork::Idle => break,
+                EngineWork::Busy { task_id } => close_guard::request_cancel(session, &task_id),
+                EngineWork::Unknown => {}
+            }
+            // Closed meanwhile: the user chose to quit now, or the engine died.
+            if state.startup.wait_or_closed(Duration::from_millis(500)) {
+                return;
+            }
+        }
+    }
+    if let Err(error) = window.destroy() {
+        log_error!("window_destroy_failed error={}", error);
+    }
+}
+
+/// Make Cmd-Q ask like the close button does.
+///
+/// The predefined Quit item terminates the process without a preventable event.
+/// Quitting from the Dock and logging out still do; the engine is then stopped
+/// cooperatively as before, and its journal covers what was interrupted.
+#[cfg(target_os = "macos")]
+fn route_quit_through_window(app: &tauri::App) -> tauri::Result<()> {
+    const QUIT_ID: &str = "quit-through-window";
+    let Some(menu) = app.menu() else {
+        return Ok(());
+    };
+    // Tauri's default menu starts with the application submenu, which ends with Quit.
+    let items = menu.items()?;
+    let Some(submenu) = items.first().and_then(|item| item.as_submenu()) else {
+        return Ok(());
+    };
+    if let Some(last) = submenu.items()?.len().checked_sub(1) {
+        submenu.remove_at(last)?;
+    }
+    let quit = tauri::menu::MenuItem::with_id(
+        app,
+        QUIT_ID,
+        "Quit MediaSorter",
+        true,
+        Some("CmdOrCtrl+Q"),
+    )?;
+    submenu.append(&quit)?;
+    app.on_menu_event(|handle, event| {
+        if event.id() == QUIT_ID {
+            match handle.get_webview_window("main") {
+                Some(window) => {
+                    let _ = window.close();
+                }
+                None => handle.exit(0),
+            }
+        }
+    });
+    Ok(())
+}
+
 // ── Entry point ───────────────────────────────────────────────────────────────
 
 fn launch(log_path: &std::path::Path) -> Result<i32, StartupError> {
@@ -828,11 +927,19 @@ fn launch(log_path: &std::path::Path) -> Result<i32, StartupError> {
         .manage(BackendState {
             startup: Arc::clone(&startup),
             exit_code: Arc::clone(&exit_code),
+            close_guard: CloseGuard::default(),
         })
-        .setup(|_app| Ok(()))
+        .setup(|_app| {
+            #[cfg(target_os = "macos")]
+            route_quit_through_window(_app)?;
+            Ok(())
+        })
         .on_window_event(|window, event| match event {
-            tauri::WindowEvent::CloseRequested { .. } => {
+            tauri::WindowEvent::CloseRequested { api, .. } => {
                 lifecycle::stage("close_requested", &format!("window={}", window.label()));
+                if !may_close(window) {
+                    api.prevent_close();
+                }
             }
             tauri::WindowEvent::Destroyed => {
                 lifecycle::stage("window_destroyed", &format!("window={}", window.label()));

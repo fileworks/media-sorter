@@ -88,6 +88,12 @@ No-action/reference rows retain their source and never invent a placement.
 
 ## Desktop shutdown
 
+`GET /health/active-task` returns the running task's identity or `null`, from memory.
+Before its window closes, the shell asks this route. If a task runs or the answer is
+missing, the user decides. After "Stop and quit" the shell cancels the task through
+`POST /sorting/{task_id}/cancel`, which accepts every operation kind, waits until no
+task is active, and only then starts the shutdown below.
+
 `POST /health/shutdown` has the normal capability and exact-origin protections.
 Only a shell-owned uvicorn server installs a shutdown callback; a shared/external
 server returns 409 instead of being stopped. An authorized request signals both

@@ -104,8 +104,8 @@ app not start, or why did it stop?" without a debugger.
   milliseconds, the level, the launch's random `run=` ID and `+<ms>` since the
   process started. Stages are logged as `stage=<name>`: `logger_ready`,
   `window_build`, `window_created`, `backend_spawn`, `backend_ready`, `ui_mounted`,
-  `ui_ready`, `close_requested`, `window_destroyed`, `backend_stop`,
-  `backend_stopped`, `exit`.
+  `ui_ready`, `close_requested`, `close_question`, `close_answer`,
+  `window_destroyed`, `backend_stop`, `backend_stopped`, `exit`.
 - **Bounded.** The launcher log rotates at 2 MB and keeps five backups (about
   12 MB). The engine log rotates at 5 MB with three backups. Neither can fill a disk.
 - **Why startup failed.** Each readiness probe records its reason (connection

@@ -74,6 +74,30 @@ class ActiveTaskResponse(BaseModel):
     started_at: str | None
 
 
+def _active_task(container: ContainerDep) -> ActiveTaskResponse | None:
+    active = container.task_manager.active_task()
+    if active is None:
+        return None
+    return ActiveTaskResponse(
+        task_id=active.id,
+        operation_kind=active.operation_kind,
+        # ``TaskManager.active_task`` only returns non-terminal tasks;
+        # reflect that runtime invariant in the narrower response type.
+        status=cast(Literal["pending", "running"], active.status),
+        started_at=active.started_at.isoformat() if active.started_at else None,
+    )
+
+
+@router.get("/health/active-task", response_model=ActiveTaskResponse | None)
+async def active_task(container: ContainerDep) -> ActiveTaskResponse | None:
+    """The running task, or null. The shell asks this before it lets its window close.
+
+    Answered from memory: diagnostics also measures caches on disk, which is too
+    slow for a window that is waiting to close.
+    """
+    return _active_task(container)
+
+
 class DiagnosticsResponse(BaseModel):
     """Where diagnostics go and what has degraded, without exposing content."""
 
@@ -96,7 +120,6 @@ async def diagnostics(request: Request, container: ContainerDep) -> DiagnosticsR
     logging degraded or that an operation needs review, never what was logged.
     """
     health_snapshot = await asyncio.to_thread(logging_health)
-    active = container.task_manager.active_task()
     return DiagnosticsResponse(
         version=__version__,
         logging=health_snapshot,
@@ -107,18 +130,7 @@ async def diagnostics(request: Request, container: ContainerDep) -> DiagnosticsR
         ),
         recovery_operations=list(getattr(request.app.state, "recovery_operations", []) or []),
         thumbnail_cache=await asyncio.to_thread(container.thumbnail_cache.diagnostics),
-        active_task=(
-            None
-            if active is None
-            else ActiveTaskResponse(
-                task_id=active.id,
-                operation_kind=active.operation_kind,
-                # ``TaskManager.active_task`` only returns non-terminal tasks;
-                # reflect that runtime invariant in the narrower response type.
-                status=cast(Literal["pending", "running"], active.status),
-                started_at=active.started_at.isoformat() if active.started_at else None,
-            )
-        ),
+        active_task=_active_task(container),
     )
 
 

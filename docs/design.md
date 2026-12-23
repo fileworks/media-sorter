@@ -52,6 +52,11 @@ its loading state first; API-dependent screens await the exact ready session. It
 up to five times if another process grabs the released port. Closing during startup
 atomically prevents further spawns and stops any child already acquired.
 
+Closing the window (or Cmd-Q) while a task is active asks first. A confirmed close
+cancels the task and waits for the file in progress; closing again meanwhile offers to
+quit at once. Quitting from the macOS Dock, logging out or ending the process cannot be
+asked about and goes straight to the shutdown below.
+
 On close, the shell requests authenticated `POST /api/health/shutdown`. The backend
 signals thread-safe worker cancellation, drains task results for a bounded grace period,
 and stops uvicorn before closing services. The shell then terminates any remaining owned
