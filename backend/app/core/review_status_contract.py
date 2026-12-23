@@ -56,8 +56,7 @@ PREVIEW_STATUSES: Final = PLANNED_QUARANTINE_STATUSES | NON_QUARANTINING_PREVIEW
 #: contract at all. The report screen filters on these strings, so a status the
 #: executor writes and the filter does not know about simply vanishes from every
 #: tab while still being counted in "All". That is how `companion_left_in_place`
-#: and `kept_in_place` came to be invisible, and how `unmatched_companion` came
-#: to be filtered for despite never being written.
+#: and `kept_in_place` came to be invisible.
 #:
 #: `test_review_status_contract` pins this against the literals in
 #: :mod:`app.services.sorting_service`, so adding one there without adding it
@@ -82,8 +81,20 @@ OPERATION_RECORD_STATUSES: Final = frozenset(
         "cancelled",
         "failed",
         "incomplete_unit",
+        # A sidecar whose photo was not found; it stays where it is.
+        "unmatched_companion",
     }
 )
+
+#: What each record counts as, wherever a run is summed up: the live counters,
+#: the report and the history. The interface's filter tabs are pinned to it.
+RECORD_STATUS_GROUPS: Final[dict[str, tuple[str, ...]]] = {
+    "sorted": ("success",),
+    "duplicates": ("already_in_destination", "duplicate"),
+    "quarantined": ("corrupted", "future_date", "junk", "unknown_date"),
+    "skipped": ("companion_left_in_place", "kept_in_place"),
+    "attention": ("blocked", "cancelled", "failed", "incomplete_unit", "unmatched_companion"),
+}
 
 
 class ReviewStatusContract(TypedDict):
@@ -96,6 +107,7 @@ class ReviewStatusContract(TypedDict):
     non_quarantining_preview_statuses: list[str]
     preview_statuses: list[str]
     operation_record_statuses: list[str]
+    operation_record_groups: dict[str, list[str]]
 
 
 def contract_payload() -> ReviewStatusContract:
@@ -108,4 +120,7 @@ def contract_payload() -> ReviewStatusContract:
         non_quarantining_preview_statuses=sorted(NON_QUARANTINING_PREVIEW_STATUSES),
         preview_statuses=sorted(PREVIEW_STATUSES),
         operation_record_statuses=sorted(OPERATION_RECORD_STATUSES),
+        operation_record_groups={
+            group: sorted(statuses) for group, statuses in RECORD_STATUS_GROUPS.items()
+        },
     )

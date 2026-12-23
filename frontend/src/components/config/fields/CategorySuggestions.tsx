@@ -7,7 +7,7 @@
  */
 
 import { useMutation } from "@tanstack/react-query";
-import { FiLoader, FiPlus, FiZap } from "react-icons/fi";
+import { FiLoader, FiZap } from "react-icons/fi";
 
 import { Button } from "@/components/ui/button";
 import { useI18n } from "@/i18n/I18nContext";
@@ -72,7 +72,6 @@ export function CategorySuggestions({ categories, hasSource, onAdd }: CategorySu
                 onClick={() => onAdd(suggestion)}
                 aria-label={t("config.folder.suggestAdd", { name: suggestion })}
               >
-                <FiPlus className="h-3.5 w-3.5" aria-hidden />
                 {suggestion}
               </Button>
             </li>

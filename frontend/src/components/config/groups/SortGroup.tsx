@@ -5,7 +5,7 @@ import type { SectionProps } from "@/components/config/constants";
 import { FolderTreePreview } from "@/components/config/fields/FolderTreePreview";
 import { RenameBuilder } from "@/components/config/fields/RenameBuilder";
 import { Select, SelectItem } from "@/components/ui/select";
-import { Segmented, SettingGroup, SettingRow } from "@/components/ui/setting-row";
+import { Segmented, SettingGroup, SettingRow, SettingSection } from "@/components/ui/setting-row";
 import { Toggle } from "@/components/ui/toggle";
 import { useDiskSpace } from "@/hooks/useDiskSpace";
 import { useI18n } from "@/i18n/I18nContext";
@@ -68,6 +68,7 @@ export function SortGroup({ config, updateConfig, samples, onReset }: SectionPro
         onReset={onReset}
         resetLabel={t("config.rail.resetGroup")}
       >
+        <SettingSection title={t("config.rail.transfer")} />
         <SettingRow
           id="setting-run-mode"
           field="run_mode"
@@ -167,28 +168,25 @@ export function SortGroup({ config, updateConfig, samples, onReset }: SectionPro
           </Select>
         </SettingRow>
 
+        <SettingSection title={t("config.rail.structure")} />
         <SettingRow
           id="setting-structure"
           field={["sort", "sort_criteria"]}
           label={t("config.folder.structure")}
           description={t("config.folder.structureHelp")}
         >
-          <Toggle
-            label={t("config.field.sortEnabled")}
-            checked={config.sort}
-            onChange={(value) => updateConfig({ sort: value })}
-          />
           <Select
             id="folder-structure"
             aria-label={t("config.organizeDate")}
-            value={structureKey(config.sort_criteria)}
-            disabled={!config.sort}
+            value={config.sort ? structureKey(config.sort_criteria) : "none"}
             onValueChange={(value) => {
+              if (value === "none") updateConfig({ sort: false });
               const structure = STRUCTURES.find((candidate) => candidate.value === value);
-              if (structure) updateConfig({ sort_criteria: structure.criteria });
+              if (structure) updateConfig({ sort: true, sort_criteria: structure.criteria });
             }}
-            className="w-44"
+            className="w-52"
           >
+            <SelectItem value="none">{t("config.date.none")}</SelectItem>
             {STRUCTURES.map((structure) => (
               <SelectItem key={structure.value} value={structure.value}>
                 {t(`config.date.${structure.value}`)}
@@ -230,6 +228,7 @@ export function SortGroup({ config, updateConfig, samples, onReset }: SectionPro
           />
         </SettingRow>
 
+        <SettingSection title={t("config.rail.naming")} />
         <SettingRow
           id="setting-naming"
           field={["rename", "rename_pattern"]}

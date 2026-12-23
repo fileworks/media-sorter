@@ -39,7 +39,7 @@ const CHANGED_CONFIG: Config = {
 const FROM_DEFAULTS = translate("en", "config.baseline.defaults");
 
 function markerName(value: string, baseline: string = FROM_DEFAULTS): string {
-  return translate("en", "config.changed.revert", { value, baseline });
+  return `${translate("en", "config.changed.short")}: ${translate("en", "config.changed.revert", { value, baseline })}`;
 }
 
 function renderConfigure(overrides: Partial<Parameters<typeof ConfigureScreen>[0]> = {}) {
@@ -102,7 +102,7 @@ describe("per-row changed markers", () => {
     // One marker per deviation and no more: a row at its default is unmarked.
     const markers = screen
       .getAllByRole("button")
-      .filter((button) => button.getAttribute("aria-label")?.startsWith("Changed from"));
+      .filter((button) => button.getAttribute("aria-label")?.startsWith("Changed: "));
     expect(markers).toHaveLength(3);
 
     const copyControl = screen.getByRole("radio", { name: translate("en", "config.copy") });
@@ -127,7 +127,7 @@ describe("per-row changed markers", () => {
     expect(
       within(row as HTMLElement)
         .queryAllByRole("button")
-        .some((button) => button.getAttribute("aria-label")?.startsWith("Changed from")),
+        .some((button) => button.getAttribute("aria-label")?.startsWith("Changed: ")),
     ).toBe(false);
   });
 
@@ -159,13 +159,16 @@ describe("per-row changed markers", () => {
         name: plural("en", "config.reset.confirm", 1),
       }),
     );
-    expect(onSaveConfig).toHaveBeenCalledWith({
-      preservation_profile: {
-        ...TEST_CONFIG.preservation_profile,
-        mode: "explicit_mutation",
-        preserve_filesystem_timestamps: true,
-      },
-    });
+    // Nothing rewrites contents here, so the permission to do so goes with it.
+    expect(onSaveConfig).toHaveBeenCalledWith(
+      expect.objectContaining({
+        preservation_profile: {
+          ...TEST_CONFIG.preservation_profile,
+          mode: "organize_only",
+          preserve_filesystem_timestamps: true,
+        },
+      }),
+    );
   });
 
   it("keeps the timestamp baseline stable when the configuration matches another recipe", async () => {
@@ -189,7 +192,7 @@ describe("per-row changed markers", () => {
     expect(row).not.toBeNull();
     expect(
       within(row as HTMLElement).getByRole("button", {
-        name: markerName("On", "recipe Clean up a library"),
+        name: markerName("On", "preset Only remove duplicates"),
       }),
     ).toBeTruthy();
   });
@@ -221,9 +224,7 @@ describe("per-row changed markers", () => {
 
     expect(screen.queryByRole("button", { name: markerName("Off") })).toBeNull();
     expect(
-      screen.getAllByLabelText(
-        translate("en", "config.changed.marker", { baseline: FROM_DEFAULTS }),
-      ).length,
+      screen.getAllByText(translate("en", "config.changed.short"), { selector: "span" }).length,
     ).toBeGreaterThan(0);
   });
 });
@@ -246,7 +247,7 @@ describe("the baseline is the recipe in force", () => {
     // full of recipe-set values is a screen with nothing to report.
     const markers = screen
       .getAllByRole("button")
-      .filter((button) => button.getAttribute("aria-label")?.startsWith("Changed from"));
+      .filter((button) => button.getAttribute("aria-label")?.startsWith("Changed: "));
     expect(markers).toEqual([]);
   });
 
@@ -270,7 +271,7 @@ describe("the baseline is the recipe in force", () => {
     const fromRecipe = translate("en", "config.baseline.recipe", { name: recipeLabel });
     const markers = screen
       .getAllByRole("button")
-      .filter((button) => button.getAttribute("aria-label")?.startsWith("Changed from"));
+      .filter((button) => button.getAttribute("aria-label")?.startsWith("Changed: "));
     expect(markers).toHaveLength(1);
     expect(markers[0].getAttribute("aria-label")).toContain(fromRecipe);
   });
@@ -298,7 +299,9 @@ describe("the baseline is the recipe in force", () => {
     // Both destinations are columns in the same comparison, exactly as the
     // Recipe stage draws them.
     expect(
-      within(dialog).getByRole("columnheader", { name: /organize or import media/i }),
+      within(dialog).getByRole("columnheader", {
+        name: new RegExp(translate("en", consolidate?.labelKey ?? ""), "i"),
+      }),
     ).toBeTruthy();
     expect(
       within(dialog).getByRole("columnheader", {

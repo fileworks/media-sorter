@@ -173,7 +173,7 @@ function renderShell(locale: Locale, planExists = false) {
         planVersion: 1,
         taskId: null,
       }}
-      titleBar={<div />}
+      titleBar={(steps) => <header>{steps}</header>}
       planExists={planExists}
       onUnlock={() => undefined}
     >
@@ -193,6 +193,7 @@ function renderShell(locale: Locale, planExists = false) {
 
 /** A dry run with one ordinary file, one duplicate stack and one warning. */
 const PREVIEW_RESULT = {
+  issues: [],
   config_fingerprint: "fp",
   plan_id: "plan-1",
   impact: {
@@ -350,6 +351,35 @@ const DIALOG_CASES: ReadonlyArray<readonly [string, () => ReactElement]> = [
       />
     ),
   ],
+  [
+    "comparison of three copies",
+    () => {
+      const members = ["a", "b", "c"].map((name) => ({
+        file: comparableFromMember(COMPARE_MEMBER(name, `${name}.jpg`)),
+        letter: name.toUpperCase(),
+      }));
+      return (
+        <CompareModal
+          a={members[0].file}
+          b={members[2].file}
+          letterA="A"
+          letterB="C"
+          keeperId={null}
+          setId="set-1"
+          setMemberCount={3}
+          onKeep={() => undefined}
+          onKeepBoth={() => undefined}
+          onClose={() => undefined}
+          contest={{
+            members,
+            compared: new Set([members[1].file.path]),
+            onBetter: () => undefined,
+            onShow: () => undefined,
+          }}
+        />
+      );
+    },
+  ],
 ];
 
 const PANEL_CASES: ReadonlyArray<readonly [string, () => ReactElement]> = [
@@ -389,9 +419,9 @@ const PANEL_CASES: ReadonlyArray<readonly [string, () => ReactElement]> = [
           percentage: 64,
           phase: "sorting",
           estimated_time_remaining_seconds: 540,
-          outcomes: { sorted: 7172, duplicate: 964, junk: 312, name_collision: 3 },
+          outcomes: { success: 7172, duplicate: 964, junk: 312, name_collision: 3 },
         }}
-        outcomes={{ sorted: 7172, duplicate: 964, junk: 312, name_collision: 3 }}
+        outcomes={{ success: 7172, duplicate: 964, junk: 312, name_collision: 3 }}
         error={null}
         config={ACCESSIBILITY_CONFIG}
         onCancel={() => undefined}
@@ -433,7 +463,6 @@ const PANEL_CASES: ReadonlyArray<readonly [string, () => ReactElement]> = [
           embeddedTagCount: 0,
         }}
         onAcknowledge={() => undefined}
-        onExecute={() => undefined}
       />
     ),
   ],
@@ -452,7 +481,7 @@ describe.each(["light", "dark"] as const)("in the %s theme", (theme) => {
     });
   });
 
-  it("covers the Review surface, the one screen every dialog is opened from", async () => {
+  it("covers both halves of Review, the one screen every dialog is opened from", async () => {
     const rendered = renderWithProviders(
       <ReviewScreen
         result={PREVIEW_RESULT}
@@ -463,10 +492,17 @@ describe.each(["light", "dark"] as const)("in the %s theme", (theme) => {
       "en",
     );
 
-    await within(rendered.container).findByRole("group", {
-      name: translate("en", "review.items"),
-    });
-    await expectNoViolations(rendered.container);
+    for (const mode of ["resolve", "browse"] as const) {
+      fireEvent.click(
+        await within(rendered.container).findByRole("tab", {
+          name: new RegExp(`^${translate("en", `review.mode.${mode}`)}`),
+        }),
+      );
+      await expectNoViolations(rendered.container);
+    }
+    expect(
+      within(rendered.container).getByRole("group", { name: translate("en", "review.items") }),
+    ).toBeTruthy();
   });
 
   it("gives every screen at most one primary action", async () => {
@@ -496,12 +532,12 @@ describe.each(["light", "dark"] as const)("in the %s theme", (theme) => {
 });
 
 describe.each(["en", "de"] as const)("WCAG structure in %s", (locale) => {
-  it("offers source and inline-baseline entry points without a separate section", () => {
+  it("offers one entry point for sources and one for the destination", () => {
     const rendered = renderWithProviders(<SourcesScreen {...SOURCES_PROPS} />, locale);
 
-    // Source and baseline actions share one section; destination remains its
-    // own write boundary.
-    for (const role of ["input", "reference", "destination"] as const) {
+    // Every folder that is read shares one section; its role is chosen on the
+    // folder. The destination remains its own write boundary.
+    for (const role of ["input", "destination"] as const) {
       expect(
         within(rendered.container).getAllByText(translate(locale, `sources.empty.${role}`)),
       ).toHaveLength(1);
@@ -545,6 +581,7 @@ describe.each(["en", "de"] as const)("WCAG structure in %s", (locale) => {
         savedRecipes={[]}
         onApply={() => undefined}
         onDelete={() => undefined}
+        onOpenSetting={() => undefined}
       />,
       locale,
     );

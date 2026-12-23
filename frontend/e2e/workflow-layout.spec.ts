@@ -2,24 +2,29 @@ import { expect, test } from "@playwright/test";
 import {
   stubBackend,
   openSurface,
+  openFiles,
   E2E_PREVIEW_RESULT,
   E2E_ANALYSIS,
   tabStops,
   focusObscuredBy,
+  chooseLanguage,
 } from "./support";
 
-test("Setup names the active settings and makes detailed adjustments explicitly optional", async ({
+test("Rules says what will happen, and choosing a preset changes it with a way back", async ({
   page,
 }) => {
   await stubBackend(page);
   await page.goto("/");
   await openSurface(page, "recipe");
-  await expect(page.locator("[data-current-settings]")).toContainText("Currently using:");
-  await expect(page.locator("[data-optional-settings]")).toContainText("Optional:");
-  const current = await page.locator("[data-current-settings]").textContent();
-  await page.getByRole("button", { name: /clean up a library/i }).click();
-  await expect(page.locator("[data-current-settings]")).toHaveText(current ?? "");
-  await expect(page.getByRole("heading", { name: /Preview:/ })).toBeVisible();
+  const summary = page.getByRole("region", { name: "What will happen" });
+  await expect(summary).toContainText("Originals");
+  await page.getByRole("radio", { name: /only remove duplicates/i }).click();
+  // This one changes what a run does to files, so it asks first.
+  await page.getByRole("button", { name: "Use this preset" }).click();
+  const undo = page.getByRole("button", { name: "Undo", exact: true });
+  await expect(undo).toBeVisible();
+  await undo.click();
+  await expect(undo).toHaveCount(0);
 });
 
 test("Browse retains readable dates and status at compact widths in both languages", async ({
@@ -40,7 +45,7 @@ test("Browse retains readable dates and status at compact widths in both languag
     { result: E2E_PREVIEW_RESULT, analysis: E2E_ANALYSIS },
   );
   await page.goto("/");
-  await openSurface(page, "review");
+  await openFiles(page);
   await page.locator("[data-file-row]").first().waitFor({ state: "visible" });
   const configWrites: string[] = [];
   page.on("request", (request) => {
@@ -49,7 +54,7 @@ test("Browse retains readable dates and status at compact widths in both languag
     }
   });
   for (const language of ["en", "de"]) {
-    await page.getByRole("combobox", { name: /language|sprache/i }).selectOption(language);
+    await chooseLanguage(page, language);
     // Changing interface language preserves the live plan; no config POST
     // can stale its fingerprint or clear the scan/preview/decisions.
     await expect(page.locator("[data-file-row]").first()).toBeVisible();
@@ -57,7 +62,7 @@ test("Browse retains readable dates and status at compact widths in both languag
     await expect(page.locator("html")).toHaveAttribute("lang", language);
     await page.reload();
     await expect(page.locator("html")).toHaveAttribute("lang", language);
-    await openSurface(page, "review");
+    await openFiles(page);
     await page.locator("[data-file-row]").first().waitFor({ state: "visible" });
     for (const width of [360, 768, 1280, 1920]) {
       await page.setViewportSize({ width, height: 900 });
@@ -87,12 +92,6 @@ test("Browse retains readable dates and status at compact widths in both languag
     (await destination.getAttribute("aria-label")) ?? "",
   );
   await page.keyboard.press("Escape");
-  await page.locator("[data-open-plan]").click();
-  await page
-    .locator("main")
-    .getByRole("button", { name: /weiter.*prüf/i })
-    .click();
-  await expect(page.locator("[data-file-row]").first()).toBeVisible();
 });
 
 test("companion badge glyphs stay inside their box at Windows-style scaling", async ({ page }) => {
@@ -127,11 +126,11 @@ test("companion badge glyphs stay inside their box at Windows-style scaling", as
     { result, analysis: E2E_ANALYSIS },
   );
   await page.goto("/");
-  await openSurface(page, "review");
+  await openFiles(page);
   const badge = page.locator("[data-file-status]").getByText("with XMP + MOV", { exact: true });
   await expect(badge).toBeVisible();
   await page.evaluate(() => document.fonts.ready);
-  await expect(badge).toHaveCSS("font-size", "11px");
+  await expect(badge).toHaveCSS("font-size", "13px");
   await expect(badge).toHaveCSS("font-family", /Segoe UI/);
   for (const scale of [1, 1.25, 1.5, 2]) {
     await page.evaluate((scale) => {
@@ -172,7 +171,6 @@ test("workspace rails are symmetric and sticky settings meet the scrollport", as
     await page.setViewportSize({ width, height: 900 });
     const boxes = await Promise.all([
       page.locator("main > div").boundingBox(),
-      page.locator("nav ol").boundingBox(),
       page.locator("footer > div").boundingBox(),
     ]);
     for (const box of boxes) {
@@ -180,7 +178,7 @@ test("workspace rails are symmetric and sticky settings meet the scrollport", as
       expect(Math.abs((box?.x ?? 0) + (box?.width ?? 0) / 2 - width / 2)).toBeLessThan(1);
     }
     if (width === 1920) {
-      expect(boxes.map((box) => box?.x)).toEqual([220, 220, 220]);
+      expect(boxes.map((box) => box?.x)).toEqual([220, 220]);
       await page.locator("main").evaluate((el) => (el.scrollTop = 600));
       const top = (await page.locator("main").boundingBox())?.y;
       await expect
@@ -216,12 +214,7 @@ for (const width of [640, 960]) {
         },
       );
       await page.goto("/");
-      const language = page.getByRole("combobox", { name: /language|sprache/i });
-      if ((await language.inputValue()) !== locale) {
-        await language.selectOption(locale);
-
-        await page.reload();
-      }
+      await chooseLanguage(page, locale);
       await expect(page.locator("html")).toHaveAttribute("lang", locale);
       await openSurface(page, "recipe");
       await expect(page.locator("[data-open-settings]")).toBeVisible();
@@ -273,12 +266,7 @@ for (const locked of [false, true]) {
         );
       }
       await page.goto("/");
-      const language = page.getByRole("combobox", { name: /language|sprache/i });
-      if ((await language.inputValue()) !== locale) {
-        await language.selectOption(locale);
-
-        await page.reload();
-      }
+      await chooseLanguage(page, locale);
       await openSurface(page, "recipe");
       await expect(page.locator("[data-open-settings]")).toBeVisible();
       await openSurface(page, "configure");
@@ -396,11 +384,11 @@ for (const locale of ["en", "de"] as const) {
     // A reviewed plan first, so Review and Execute are reachable rather than skipped.
     await openSurface(page, "plan");
     await page.locator('[data-stage-id="review"]').click();
-    await page.getByRole("tab", { name: /decide the duplicates/i }).click();
-    await page.getByRole("button", { name: /these are not duplicates/i }).click();
-    await page.getByRole("button", { name: /to execute/i }).click();
+    await page.getByRole("tab", { name: /^duplicates/i }).click();
+    await page.getByRole("button", { name: /^keep all copies$/i }).click();
+    await page.getByRole("button", { name: "Continue", exact: true }).click();
     await openSurface(page, "configure");
-    await page.getByRole("combobox", { name: "Language", exact: true }).selectOption(locale);
+    await chooseLanguage(page, locale);
     await expect(page.locator("html")).toHaveAttribute("lang", locale);
 
     // The window can be shrunk on any stage, so each is reached wide and then

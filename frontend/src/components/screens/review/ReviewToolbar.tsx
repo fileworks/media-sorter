@@ -10,9 +10,11 @@
  * you can do here.
  */
 
-import { FiGrid, FiList, FiSearch } from "react-icons/fi";
+import type { ReactNode } from "react";
+import { FiGrid, FiList } from "react-icons/fi";
 
 import { Button } from "@/components/ui/button";
+import { SearchField } from "@/components/ui/search-field";
 
 import { SortControl } from "@/components/screens/review/SortControl";
 import { Tooltip } from "@/components/ui/tooltip";
@@ -25,6 +27,8 @@ export type ViewMode = "grid" | "list";
 interface ReviewToolbarProps {
   search: string;
   onSearch: (search: string) => void;
+  /** The dropdowns that narrow the pane beside the text search. */
+  filters?: ReactNode;
   view: ViewMode;
   onView: (view: ViewMode) => void;
   /** Shared with Resolve, so one order governs the whole screen. */
@@ -46,6 +50,7 @@ interface ReviewToolbarProps {
 export function ReviewToolbar({
   search,
   onSearch,
+  filters,
   view,
   onView,
   sort,
@@ -74,31 +79,17 @@ export function ReviewToolbar({
   );
 
   const searchInput = (
-    <label className="relative min-w-[11rem] flex-1 sm:max-w-sm">
-      <span className="sr-only">{t("review.search")}</span>
-      <FiSearch
-        className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-faint"
-        aria-hidden
-      />
-      <input
-        type="search"
-        value={search}
-        onChange={(event) => onSearch(event.target.value)}
-        onKeyDown={(event) => {
-          if (event.key !== "Escape" || search === "") return;
-          event.preventDefault();
-          event.stopPropagation();
-          onSearch("");
-        }}
-        placeholder={t("review.search")}
-        className="h-8 w-full rounded-control border border-input bg-card py-1 pl-8 pr-3 text-xs text-foreground transition-colors placeholder:text-faint hover:border-border-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-      />
-    </label>
+    <SearchField
+      value={search}
+      onChange={onSearch}
+      label={t("review.search")}
+      className="min-w-[10rem] flex-1 lg:max-w-sm"
+    />
   );
 
   if (selectedCount > 0) {
     return (
-      <div className="flex min-w-0 flex-1 flex-wrap items-center justify-end gap-2">
+      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2 lg:flex-[6] lg:justify-end">
         {searchInput}
         {announcement}
         {selectionActions.map((action) => (
@@ -127,13 +118,14 @@ export function ReviewToolbar({
 
   return (
     // Let search grow but wrap before its label becomes unreadable.
-    <div className="flex min-w-0 flex-1 flex-wrap items-center justify-end gap-2">
+    <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2 lg:flex-[6] lg:justify-end">
       {announcement}
       <p className="sr-only" role="status">
         {scopeLabel}
       </p>
 
       {searchInput}
+      {filters}
 
       <SortControl id="review-browse-sort" value={sort} onChange={onSort} />
 

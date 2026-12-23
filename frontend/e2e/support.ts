@@ -1,4 +1,4 @@
-import { type Page, type Locator } from "@playwright/test";
+import { expect, type Page, type Locator } from "@playwright/test";
 import { createRequire } from "node:module";
 import { readFileSync } from "node:fs";
 import type { HardwareInfo, OperationReport, PreviewResult } from "../src/types/api";
@@ -6,7 +6,7 @@ import type { PlanRecoveryResponse, PlanReviewState } from "../src/services/api"
 
 const require = createRequire(import.meta.url);
 
-/** Optional adjustments and the plan summary remain covered inside four steps. */
+/** Presets and all settings share one step; the plan is Review itself. */
 export async function openSurface(page: Page, surface: string) {
   const stage = surface === "recipe" ? "configure" : surface === "plan" ? "review" : surface;
   await page.locator(`[data-stage-id="${stage}"]`).click();
@@ -16,9 +16,30 @@ export async function openSurface(page: Page, surface: string) {
   } else if (surface === "recipe") {
     const recipes = page.locator("[data-open-recipes]");
     if (await recipes.isVisible()) await recipes.click();
-  } else if (surface === "plan") {
-    await page.locator("[data-open-plan]").click();
   }
+}
+
+/** Review opens on the duplicates while any is undecided; this shows every file. */
+export async function openFiles(page: Page) {
+  await openSurface(page, "review");
+  const tab = page.getByRole("tab", { name: /^(All files|Alle Dateien)/ });
+  await tab.click();
+  await expect(tab).toHaveAttribute("aria-selected", "true");
+}
+
+/** Language and theme live in the one menu at the top right. */
+export async function chooseLanguage(page: Page, locale: string) {
+  const menu = page.getByRole("button", {
+    name: /^(Language and appearance|Sprache und Darstellung)$/,
+  });
+  // Startup may replace the first screen, and an open menu with it.
+  await expect(page.locator('[data-stage-id][aria-current="step"]')).toBeVisible();
+  const choice = page.getByRole("radio", { name: locale === "de" ? "Deutsch" : "English" });
+  await expect(async () => {
+    if (!(await choice.isVisible())) await menu.click();
+    await choice.check({ force: true, timeout: 1_000 });
+  }).toPass();
+  await page.keyboard.press("Escape");
 }
 const DEFAULT_CONFIG = (
   JSON.parse(
@@ -30,8 +51,9 @@ const DEFAULT_CONFIG = (
 const AXE_SOURCE = readFileSync(require.resolve("axe-core/axe.min.js"), "utf-8");
 
 /** A valid one-pixel PNG served by the authenticated thumbnail endpoint. */
+/** A drawn landscape, 160 by 120, so pictures of the interface show a picture. */
 const SYNTHETIC_PNG = Buffer.from(
-  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+  "iVBORw0KGgoAAAANSUhEUgAAAKAAAAB4CAMAAABCfAldAAAAkFBMVEX/8MjKy9XAx9e6xdi2w9izwtixwdmvwNmtv9mrv9qpvtqovdqmvdqlvNqkvNuju9uhutugutufutueuducudybuNyZt9yYt9yXttyVtt2Utd2StN2QtN2Ps92Os96Mst6Ksd6Jsd6IsN6GsN+Er9+Drt+Crt+Brd+AreB+rOB8q+B7q+B5quB4quE6eFhKaHpFnyphAAACYUlEQVR42u3T6XLbMAyF0es4dvaldZruS9K9aYX3f7t6mmQi26QIAhCI6ej7rSseyTL+BA/hgb+Dh7vgxQf+Ch5+Bi8+8Efw4gO/Bw/fgoevwYsP/BK8+MDPwcNt8OIDb4KHTw3Cfbxrm/GYRHz0Dv0Yl7fkcYj44NsOsDho7CsK8d4zpCpM3nmWBBYmbx1DuuFNeOAbxzLA4U144GvHMsDhzSvHMsDhTXjgS8+SvsLk2rMksDC5bi0sLV74tuMrDsIDr7zb4DEuX7nX83GuXq2aEXnXPg8engUPlzXRpXu4qIiILrxDnc9fiHN2dN+5b6j1eQtxxoyeOvMMp7yo36ljEPhchTjhRNuduIVjRrTbsVeQ+RyBR8Uo2ZFTOCxFmQ59gtQnE9aPcDAcDXRQnWAEua/+MMkKCl/lWbIVlgNRsSU/2WoJla/iLOmDYZGNWC14CWeLBZQ+3lHyB8sDieyEmneP/XRU0X4h6e5f0PtKJykeLQskMhPqXv4aOE9E1c1ziYePwcSXPUjzbFkgkZlQ9/YzQDIDqr+PJJDISmjxCe8CiayENn+yOfY2Ik2aO+3lgp2vf4r28TJAIiOh/gdIAomMhBafSAJIZCQ0+oq3gWST4f9sE0gxygIpTGmg7F6dgxBiX/fQyELM1sl1IyFnT0Hg65KNJEStrxvMnoiZnc4W+Qg01hki64BdfTZEjKSzQbKAnTadECPr1Ep46DRIeOmkSHjqJEh462qRaKGrQaKVjqtEUx0Diea6AhIhdANIdMEKD9xGhgT2lXGBD8jYwHUTcAJOwAk4ASfgfw78C38zdpSYxX/jAAAAAElFTkSuQmCC",
   "base64",
 );
 

@@ -1,9 +1,12 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 import { api } from "@/services/api";
+import { isReadable } from "@/lib/runLog";
 import type { LogEntry } from "@/types/api";
 
 const MAX_LOGS = 1000;
 const RECONNECT_DELAY_MS = 3000;
+/** A fast run writes hundreds of lines a second; the screen follows in steps. */
+const FLUSH_MS = 150;
 
 export interface UseLogsReturn {
   logs: LogEntry[];
@@ -17,6 +20,15 @@ export function useLogs(): UseLogsReturn {
   const wsRef = useRef<WebSocket | null>(null);
   const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const unmountedRef = useRef(false);
+  const waitingRef = useRef<LogEntry[]>([]);
+  const flushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const flush = useCallback(() => {
+    flushTimerRef.current = null;
+    const arrived = waitingRef.current;
+    waitingRef.current = [];
+    setLogs((prev) => [...prev, ...arrived].slice(-MAX_LOGS));
+  }, []);
 
   const connect = useCallback(() => {
     if (unmountedRef.current) return;
@@ -44,11 +56,9 @@ export function useLogs(): UseLogsReturn {
       try {
         const entry = JSON.parse(event.data as string) as LogEntry;
         // Filter ping/heartbeat messages — never displayed
-        if (entry.type === "ping") return;
-        setLogs((prev) => {
-          const next = [...prev, entry];
-          return next.length > MAX_LOGS ? next.slice(next.length - MAX_LOGS) : next;
-        });
+        if (entry.type === "ping" || !isReadable(entry)) return;
+        waitingRef.current.push(entry);
+        flushTimerRef.current ??= setTimeout(flush, FLUSH_MS);
       } catch {
         // Ignore malformed messages
       }
@@ -66,7 +76,7 @@ export function useLogs(): UseLogsReturn {
       // onclose fires right after onerror — close triggers the reconnect
       ws.close();
     };
-  }, []);
+  }, [flush]);
 
   useEffect(() => {
     unmountedRef.current = false;
@@ -90,12 +100,17 @@ export function useLogs(): UseLogsReturn {
       active = false;
       unmountedRef.current = true;
       if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
+      if (flushTimerRef.current) clearTimeout(flushTimerRef.current);
+      flushTimerRef.current = null;
       wsRef.current?.close();
       wsRef.current = null;
     };
   }, [connect]);
 
-  const clear = useCallback(() => setLogs([]), []);
+  const clear = useCallback(() => {
+    waitingRef.current = [];
+    setLogs([]);
+  }, []);
 
   return { logs, isConnected, clear };
 }

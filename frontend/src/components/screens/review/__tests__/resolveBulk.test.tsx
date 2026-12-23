@@ -97,7 +97,8 @@ function queue(
   return (
     <I18nProvider initialLocale="en">
       <ResolveQueue
-        queue={current === null ? [] : [current]}
+        sizeOf={() => null}
+        queue={allSets}
         allSets={allSets}
         current={current}
         index={0}
@@ -130,7 +131,7 @@ afterEach(cleanup);
 
 /** Open the bulk dialog for the current selection and return its panel. */
 function openBulk(): HTMLElement {
-  fireEvent.click(screen.getByRole("button", { name: "Decide these sets…" }));
+  fireEvent.click(screen.getByRole("button", { name: "Decide…" }));
   return screen.getByRole("dialog", { name: "Decide the selected sets" });
 }
 
@@ -150,21 +151,18 @@ function impactOf(action: HTMLElement): string {
 }
 
 describe("selection-scoped duplicate decisions", () => {
-  it("offers keeping, comparing and opening on each copy of the set", () => {
+  it("offers keeping on each copy and comparing once for the set", () => {
     render(queue([setEntry("one")]));
 
-    // The three things a person does with a copy, all on the copy: no separate
-    // command control acts on the set without naming which copy it chooses.
     const copy = document.querySelector<HTMLElement>('[data-copy-row="/source-a/one.jpg"]');
     expect(copy).not.toBeNull();
     expect(
       within(copy as HTMLElement).getByRole("button", {
-        name: "Keep this: Keep one.jpg — press 1",
+        name: "Keep this one 1: Keep one.jpg — press 1",
       }),
     ).toBeTruthy();
-    expect(
-      within(copy as HTMLElement).getByRole("button", { name: /^Compare one\.jpg with / }),
-    ).toBeTruthy();
+    // Comparing concerns the whole set, so it is offered once, above the copies.
+    expect(screen.getAllByRole("button", { name: "Compare closely" })).toHaveLength(1);
   });
 
   it("marks the rule's candidate as proposed rather than as a kept copy", () => {
@@ -175,7 +173,7 @@ describe("selection-scoped duplicate decisions", () => {
 
     const copy = document.querySelector<HTMLElement>('[data-copy-row="/source-a/proposed.jpg"]');
     expect(copy?.getAttribute("data-copy-state")).toBe("proposed");
-    expect(within(copy as HTMLElement).getByText("Recommended")).toBeTruthy();
+    expect(within(copy as HTMLElement).getByText("Suggested")).toBeTruthy();
     // A proposal binds nothing, so nothing here claims the copy is kept.
     expect(within(copy as HTMLElement).queryByText("kept")).toBeNull();
   });
@@ -211,7 +209,7 @@ describe("selection-scoped duplicate decisions", () => {
     render(<Harness />);
     fireEvent.click(screen.getByRole("button", { name: "Select all 200" }));
     expect(screen.getByText("200 sets selected")).toBeTruthy();
-    const distinct = within(openBulk()).getByRole("button", { name: "Mark as not duplicates" });
+    const distinct = within(openBulk()).getByRole("button", { name: "Keep all copies" });
     expect(impactOf(distinct)).toContain(
       "Decides 200 of the selected sets and leaves 0 of them unchanged.",
     );
@@ -307,7 +305,7 @@ describe("selection-scoped duplicate decisions", () => {
     fireEvent.keyDown(window, { key: "9" });
     fireEvent.keyDown(window, { key: "ArrowLeft" });
     fireEvent.keyDown(window, { key: "ArrowRight" });
-    fireEvent.keyDown(screen.getByRole("combobox", { name: "Keep rule" }), { key: "1" });
+    fireEvent.keyDown(screen.getByRole("combobox", { name: "Suggest" }), { key: "1" });
 
     expect(onKeep).not.toHaveBeenCalled();
     expect(onOpenSet).not.toHaveBeenCalled();

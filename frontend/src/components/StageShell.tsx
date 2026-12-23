@@ -48,8 +48,8 @@ export interface StageNav {
 interface StageShellProps {
   inputs: StageInputs;
   stageKey: StageKey;
-  /** The title row. Rendered above the stepper, on every stage. */
-  titleBar: ReactNode;
+  /** The header row, which carries the steps. */
+  titleBar: (steps: ReactNode) => ReactNode;
   /** App-wide banners (recovery, update, backend loss) above the screen body. */
   banners?: ReactNode;
   /**
@@ -61,7 +61,6 @@ interface StageShellProps {
   complete?: (stage: Stage) => boolean;
   /** An explicit lifecycle action such as “start a new run” may request a stage. */
   requestedStage?: Stage | null;
-  onReviewViewChange?: (view: "plan" | "review") => void;
   /** Discard the plan, which is the one way out of the lock. */
   onUnlock?: () => void;
   /** Rendered for the current stage and view. `locked` is read-only-ness. */
@@ -87,7 +86,6 @@ export function StageShell({
   planExists = false,
   complete = () => false,
   requestedStage = null,
-  onReviewViewChange,
   onUnlock,
   children,
   footer,
@@ -175,17 +173,16 @@ export function StageShell({
 
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-background">
-      {titleBar}
-
-      <StageStepper
-        current={state.stage}
-        gate={(stage) => readiness(stage, inputs)}
-        complete={complete}
-        onSelect={(stage, nextReviewView) => {
-          if (nextReviewView) onReviewViewChange?.(nextReviewView);
-          requestMove(stage);
-        }}
-      />
+      {titleBar(
+        <StageStepper
+          current={state.stage}
+          gate={(stage) => readiness(stage, inputs)}
+          complete={complete}
+          onSelect={(stage) => {
+            requestMove(stage);
+          }}
+        />,
+      )}
 
       {/* `relative` is not decoration. `sr-only` is `position: absolute`, so
           without a positioned ancestor every visually-hidden label and radio in
@@ -209,9 +206,14 @@ export function StageShell({
             display sat half empty. The bound stays: prose inside a settings row
             still has to be readable, and an unbounded column would set a line
             length nobody can track back to the next line. */}
-        <div className="workspace-frame py-4">
+        <div
+          className={cn(
+            "workspace-frame py-4",
+            state.stage === "review" && "workspace-fill md:py-4",
+          )}
+        >
           {(banners || invalidated.length > 0) && (
-            <div className="mb-4 space-y-3">
+            <div className="mb-4 space-y-3 empty:hidden">
               {banners}
               {invalidated.length > 0 && (
                 <div
@@ -246,20 +248,13 @@ export function StageShell({
               is the only reason it stays usable. */}
           {locked && (
             <div
-              className="mb-4 flex flex-wrap items-start gap-3 rounded-window border border-border bg-surface-muted p-4"
+              className="mb-5 flex flex-wrap items-center gap-3 border-b border-border pb-4"
               role="status"
             >
-              <FiLock className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" aria-hidden />
-              <div className="min-w-0 flex-1">
-                <p className="text-xs font-semibold text-foreground">{t("stage.locked.title")}</p>
-                <p className="mt-0.5 text-xs text-muted-foreground">
-                  {t("stage.locked.description")}
-                </p>
-                {/* Said once, where the lock is explained: the one interaction
-                    that survives a lock is selecting text, and a reader who
-                    assumes otherwise never tries. */}
-                <p className="mt-0.5 text-3xs text-faint">{t("stage.locked.selectable")}</p>
-              </div>
+              <FiLock className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden />
+              <p className="min-w-0 flex-1 text-xs text-muted-foreground">
+                {t("stage.locked.description")}
+              </p>
               <Button variant="outline" onClick={() => setUnlockAsked(true)}>
                 <FiEdit2 className="h-3.5 w-3.5" aria-hidden />
                 {t("stage.locked.action")}

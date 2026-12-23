@@ -33,7 +33,7 @@ export function SelectedSetActions({
         className="mr-auto text-xs font-semibold text-foreground"
       >
         {tCount("review.setSelection.count", sets.length)}
-        <span className="ml-2 font-normal text-muted-foreground">
+        <span className="ml-2 hidden font-normal text-muted-foreground md:inline">
           {tCount("review.setSelection.decided", decided.length)}
         </span>
       </span>

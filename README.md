@@ -2,13 +2,13 @@
 
 <img src=".github/icon.svg" alt="" width="72" height="72" align="left">
 
-# 📸 MediaSorter
+# MediaSorter
 
 **Review first. Organize photos and videos with confidence.**
 
 [![CI](https://github.com/fileworks/media-sorter/actions/workflows/ci.yml/badge.svg)](https://github.com/fileworks/media-sorter/actions/workflows/ci.yml)
 [![Latest release](https://img.shields.io/github/v/release/fileworks/media-sorter?display_name=tag&sort=semver)](https://github.com/fileworks/media-sorter/releases/latest)
-[![License: MIT](https://img.shields.io/badge/License-MIT-orange.svg)](LICENSE)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 ![Platforms](https://img.shields.io/badge/platforms-macOS%20%7C%20Windows-blue)
 
 ![MediaSorter desktop application](docs/assets/screenshot.png)
@@ -64,14 +64,14 @@ and execute only after reviewing the frozen impact summary.
 
 The application makes every mutation wait behind one reviewed plan:
 
-1. **Sources** — assign input, reference, and destination folders. A whole root
+1. **Folders** — assign input, reference, and destination folders. A whole root
    can be skipped for one run without changing the saved profile.
-2. **Setup** — choose a recipe, then adjust movement, structure, cleanup, metadata
+2. **Rules** — choose a preset, then adjust movement, structure, cleanup, metadata
    and optional AI settings. Calculate the read-only plan from these settings.
 3. **Review** — inspect the impact summary and planned destinations, verify the
    destination and space, and resolve every duplicate or similar-media set.
    Preview and scanning remain read-only.
-4. **Execute** — confirm the frozen impact summary, follow progress, and inspect
+4. **Run** — confirm the frozen impact summary, follow progress, and inspect
    the final report.
 
 Returning to folders or settings invalidates the dependent plan instead of

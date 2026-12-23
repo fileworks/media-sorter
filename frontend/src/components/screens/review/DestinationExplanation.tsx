@@ -36,7 +36,7 @@ interface DestinationExplanationProps {
 function EvidenceRow({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <>
-      <dt className="text-3xs font-semibold uppercase tracking-[0.06em] text-faint">{label}</dt>
+      <dt className="text-3xs font-semibold text-faint">{label}</dt>
       <dd className="m-0 min-w-0 text-xs text-muted-foreground">{children}</dd>
     </>
   );
@@ -76,9 +76,7 @@ export function DestinationExplanation({ provenance, onOpenSetting }: Destinatio
 
   return (
     <div data-testid="destination-explanation" className="space-y-2">
-      <h3 className="text-3xs font-semibold uppercase tracking-[0.08em] text-faint">
-        {t("review.detail.destinationWorking")}
-      </h3>
+      <h3 className="text-3xs font-semibold text-faint">{t("review.detail.destinationWorking")}</h3>
 
       {segments.length === 0 ? (
         <p className="text-xs text-faint">{t("review.detail.noDestinationSegments")}</p>
@@ -136,7 +134,7 @@ export function DestinationExplanation({ provenance, onOpenSetting }: Destinatio
             ) : (
               <div className="flex min-w-0 flex-wrap items-start gap-x-3 gap-y-1">
                 <div className="min-w-0 flex-1">
-                  <p className="text-3xs font-semibold uppercase tracking-[0.06em] text-primary">
+                  <p className="text-3xs font-semibold text-primary">
                     {t(`review.detail.decision.${selected.decision}`)}
                   </p>
                   <p className="mt-0.5 text-xs text-muted-foreground">{selected.detail}</p>

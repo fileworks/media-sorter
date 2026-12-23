@@ -39,12 +39,7 @@ function source(endsWith: string): string {
 }
 
 /** Every surface whose rows sit under a sticky header. */
-const LIST_SURFACES = [
-  "screens/review/BrowsePane.tsx",
-  "screens/review/DestinationTree.tsx",
-  "ReportPanel.tsx",
-  "ui/setting-row.tsx",
-];
+const LIST_SURFACES = ["screens/review/BrowsePane.tsx", "ui/setting-row.tsx"];
 
 describe("the scroller reserves the floating action zone", () => {
   it("gives <main> a scroll padding at the bottom", () => {

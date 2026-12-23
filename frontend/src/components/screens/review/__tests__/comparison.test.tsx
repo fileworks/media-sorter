@@ -18,13 +18,6 @@ vi.mock("@/components/ui/media-image", () => ({
   MediaImage: ({ alt }: { alt: string }) => <div role="img" aria-label={alt} />,
 }));
 
-/** Three copies make three pairings: A·B, A·C, B·C. */
-const THREE_COPY_PAIRS = [
-  { index: 0, a: "A", b: "B", nameA: "portraits/a.jpg", nameB: "portraits/b.jpg" },
-  { index: 1, a: "A", b: "C", nameA: "portraits/a.jpg", nameB: "portraits/c.jpg" },
-  { index: 2, a: "B", b: "C", nameA: "portraits/b.jpg", nameB: "portraits/c.jpg" },
-] as const;
-
 const known = (value: unknown): FactValue => ({ known: true, value, issue: null });
 const unknown = (issue = "not recorded"): FactValue => ({ known: false, value: null, issue });
 
@@ -101,8 +94,6 @@ describe("duplicate comparison", () => {
           keeperId={null}
           setId="set-1"
           recommendedId="a"
-          recommendedLabel="a.jpg"
-          recommendationReason="Suggested by quality; it is not selected automatically."
           onKeep={onKeep}
           onKeepBoth={() => undefined}
           onClose={() => undefined}
@@ -110,16 +101,12 @@ describe("duplicate comparison", () => {
       </I18nProvider>,
     );
 
-    // The recommendation is stated once, above the pair, and marked on the
-    // side it points at — never as a selection.
-    expect(screen.getByText(/Recommended: a\.jpg/)).toBeTruthy();
-    expect(
-      screen.getByText(/Suggested by quality; it is not selected automatically\./),
-    ).toBeTruthy();
+    // The suggestion is marked on the side it points at, never as a selection.
+    expect(screen.getAllByText("Suggested")).toHaveLength(1);
     expect(screen.getByRole("radio", { name: /A.*a\.jpg/ }).getAttribute("checked")).toBeNull();
     fireEvent.click(screen.getByRole("radio", { name: /B.*b\.jpg/ }));
     expect(onKeep).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: "Confirm selection" }));
+    fireEvent.click(screen.getByRole("button", { name: "Keep selected" }));
     expect(onKeep).toHaveBeenCalledWith("b");
   });
 
@@ -168,15 +155,17 @@ describe("duplicate comparison", () => {
     );
   });
 
-  it("steps through every pair of a set without leaving comparison", () => {
-    const onPrevious = vi.fn();
-    const onNext = vi.fn();
-    const onSelect = vi.fn();
-    render(
+  it("holds three copies against the best so far, each under its own letter", () => {
+    const onBetter = vi.fn();
+    const onShow = vi.fn();
+    const a = file("a", facts({ width: 2000, height: 3000 }));
+    const b = file("b", facts({ width: 1000, height: 1500 }));
+    const c = file("c", facts({ width: 500, height: 750 }));
+    const contest = (blocked: ComparableFile[] = []) => (
       <I18nProvider initialLocale="en">
         <CompareModal
-          a={file("a", facts({ width: 2000, height: 3000 }))}
-          b={file("b", facts({ width: 1000, height: 1500 }))}
+          a={a}
+          b={blocked.length > 0 ? blocked[1] : c}
           keeperId={null}
           setId="set-1"
           letterA="A"
@@ -184,63 +173,32 @@ describe("duplicate comparison", () => {
           onKeep={() => undefined}
           onKeepBoth={() => undefined}
           onClose={() => undefined}
-          comparisonPosition={{
-            index: 1,
-            total: 3,
-            pairs: THREE_COPY_PAIRS,
-            onPrevious,
-            onNext,
-            onSelect,
+          contest={{
+            members: [a, ...(blocked.length > 0 ? blocked : [b, c])].map((entry, index) => ({
+              file: entry,
+              letter: "ABC"[index],
+            })),
+            compared: new Set([b.path]),
+            onBetter,
+            onShow,
           }}
         />
-      </I18nProvider>,
+      </I18nProvider>
     );
+    const { rerender } = render(contest());
 
-    // Three copies make three pairs, and the stepper walks all of them —
-    // including the one that does not involve the first copy.
-    expect(screen.getAllByText("Pair 2 of 3").length).toBeGreaterThan(0);
-    fireEvent.click(screen.getByRole("button", { name: "Previous pair" }));
-    fireEvent.click(screen.getByRole("button", { name: "Next pair" }));
-    expect(onPrevious).toHaveBeenCalledOnce();
-    expect(onNext).toHaveBeenCalledOnce();
-  });
-
-  it("names each copy by its set letter and offers every pairing directly", () => {
-    const onSelect = vi.fn();
-    render(
-      <I18nProvider initialLocale="en">
-        <CompareModal
-          a={file("a", facts({ width: 2000, height: 3000 }))}
-          b={file("b", facts({ width: 1000, height: 1500 }))}
-          keeperId={null}
-          setId="set-1"
-          letterA="A"
-          letterB="C"
-          onKeep={() => undefined}
-          onKeepBoth={() => undefined}
-          onClose={() => undefined}
-          comparisonPosition={{
-            index: 1,
-            total: 3,
-            pairs: THREE_COPY_PAIRS,
-            onPrevious: () => undefined,
-            onNext: () => undefined,
-            onSelect,
-          }}
-        />
-      </I18nProvider>,
-    );
-
-    // The side on screen is C, not "whatever is on the right", so the fact
-    // column and the keeper card agree with the chip that selected this pair.
-    expect(screen.getByText("C — b.jpg")).toBeTruthy();
+    expect(screen.getByText("Comparison 2 of 2")).toBeTruthy();
     expect(screen.getByText("A — a.jpg")).toBeTruthy();
+    expect(screen.getByText("C — c.jpg")).toBeTruthy();
 
-    const current = screen.getByRole("button", { name: "Compare a.jpg with c.jpg" });
-    expect(current.getAttribute("aria-current")).toBe("true");
+    fireEvent.click(screen.getAllByRole("button", { name: /This one is better/ })[1]);
+    expect(onBetter).toHaveBeenCalledWith(c.path);
+    fireEvent.click(screen.getByRole("button", { name: /B · Compared/ }));
+    expect(onShow).toHaveBeenCalledWith(b.path);
 
-    fireEvent.click(screen.getByRole("button", { name: "Compare b.jpg with c.jpg" }));
-    expect(onSelect).toHaveBeenCalledWith(2);
+    // With only one copy that can be kept there is no question to ask.
+    rerender(contest([b, c].map((entry) => ({ ...entry, cannotKeep: true }))));
+    expect(screen.queryByRole("button", { name: /This one is better/ })).toBeNull();
   });
 
   it("keeps the comparison mode when the pair changes", () => {
@@ -291,7 +249,7 @@ describe("duplicate comparison", () => {
     );
 
     expect(screen.getByTestId("comparison-frame").getAttribute("data-aspect-ratio")).toBe("1.3333");
-    expect(screen.getByTestId("comparison-frame").parentElement?.className).toContain("44dvh");
+    expect(screen.getByTestId("comparison-frame").parentElement?.className).toContain("40dvh");
     expect(screen.getByTestId("thumbnail:/source/a.jpg")).not.toBeNull();
     expect(screen.getByTestId("thumbnail:/source/b.jpg")).not.toBeNull();
 
@@ -323,16 +281,17 @@ describe("duplicate comparison", () => {
     expect(screen.getByText("Zoom").className).toContain("w-full");
   });
 
-  it("shows resolution, megapixels and dated provenance and marks a real winner accessibly", () => {
+  it("shows resolution and dated provenance and marks a real winner accessibly", () => {
     renderComparison(
       file("a", facts({ width: 4000, height: 6000, size: 9_000_000 })),
       file("b", facts({ width: 1000, height: 1500, size: 2_000_000 })),
     );
 
-    expect(screen.getByText("4000 × 6000").className).toContain("font-semibold");
-    expect(screen.getByText("4000 × 6000").className).toContain("text-success");
-    expect(screen.getByText("4000 × 6000").textContent).toMatch(/more detail/i);
-    expect(screen.getByText("24 MP").textContent).toMatch(/more detail/i);
+    const winner = screen.getByText("4000 × 6000", { selector: "span.min-w-0" });
+    expect(winner.className).toContain("font-semibold");
+    expect(winner.className).toContain("text-success");
+    expect(winner.textContent).toMatch(/16× the pixels/i);
+    // Equal on both sides, so it is folded away with the other matches.
     expect(screen.getAllByText(/2024-01-02T03:04:05Z, from EXIF/)).toHaveLength(2);
   });
 
@@ -417,7 +376,7 @@ describe("duplicate comparison", () => {
 
     expect(
       screen.getByRole("button", {
-        name: "Keep all 3 as separate files — these are not duplicates",
+        name: "Keep all copies",
       }),
     ).toBeTruthy();
   });
@@ -502,14 +461,19 @@ describe("one fact order everywhere", () => {
       file("b", facts({ width: 1000, height: 1500 })),
     );
 
-    // The row labels, in the order the table renders them.
-    const shown = screen
-      .getAllByTestId("fact-row-label")
-      .map((element) => element.textContent?.trim() ?? "");
-    const canonical = REVIEW_FACT_ORDER.map((id) => translate("en", REVIEW_FACT_LABELS[id])).filter(
-      (label) => shown.includes(label),
-    );
-
-    expect(shown).toEqual(canonical);
+    // Differences come first and equal facts are folded below them; both parts
+    // keep the one order.
+    const inOrder = (rows: Element[]) => {
+      const shown = rows.map((element) => element.textContent?.trim() ?? "");
+      expect(shown).toEqual(
+        REVIEW_FACT_ORDER.map((id) => translate("en", REVIEW_FACT_LABELS[id])).filter((label) =>
+          shown.includes(label),
+        ),
+      );
+      return shown.length;
+    };
+    const rows = screen.getAllByTestId("fact-row-label");
+    expect(inOrder(rows.filter((row) => row.closest("details") === null))).toBeGreaterThan(0);
+    expect(inOrder(rows.filter((row) => row.closest("details") !== null))).toBeGreaterThan(0);
   });
 });

@@ -4,8 +4,11 @@ from __future__ import annotations
 
 from typing import Any
 
+from app.services.run_log import publish_phase
+
 
 def transition_task(task: Any, phase: str, *, total: int = 0) -> None:
+    publish_phase(phase, total or None)
     transition = getattr(task, "transition", None)
     if callable(transition):
         transition(phase, total=total)

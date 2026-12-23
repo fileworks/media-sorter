@@ -8,6 +8,7 @@ push to ``get_queue()`` continue to work.
 
 import asyncio
 import contextlib
+from datetime import datetime, timezone
 from typing import Any
 
 # Per-connection subscriber queues. Mutated only from the main event loop.
@@ -65,6 +66,23 @@ def subscribe(maxsize: int = 1000) -> "asyncio.Queue[dict[str, Any]]":
 def unsubscribe(q: "asyncio.Queue[dict[str, Any]]") -> None:
     """Detach a subscriber queue."""
     _subscribers.discard(q)
+
+
+def publish_live(message: str, *, level: str = "info", **context: Any) -> None:
+    """Show *message* in the live log without writing it to the log file.
+
+    For lines that name the user's own files: they belong on the screen of the
+    person who started the run, not in a file that gets attached to a bug report.
+    Call it on the event loop.
+    """
+    _BUS.put_nowait(
+        {
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "level": level,
+            "message": message,
+            "context": context,
+        }
+    )
 
 
 def subscriber_count() -> int:

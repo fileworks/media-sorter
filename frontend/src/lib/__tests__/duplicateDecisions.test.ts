@@ -75,12 +75,9 @@ describe("keeper proposal rationale", () => {
     const rationale = keeperRationale(
       group(member("winner", { size: 200 }), member("other", { size: 100 })),
       "largest",
-      "winner",
     );
 
     expect(rationale.winningRung.key).toBe("review.resolve.rationale.rung.largestSize");
-    expect(rationale.primaryRung.key).toBe("review.resolve.rationale.rung.largestSize");
-    expect(rationale.tieBreak).toBeNull();
   });
 
   it("reports the real secondary rung without pretending identity broke the tie", () => {
@@ -90,43 +87,29 @@ describe("keeper proposal rationale", () => {
         member("other", { size: 100, modified: 1000 }),
       ),
       "largest",
-      "winner",
     );
 
-    expect(rationale.primaryRung.key).toBe("review.resolve.rationale.rung.largestSize");
     expect(rationale.winningRung.key).toBe("review.resolve.rationale.rung.newestDate");
-    expect(rationale.tieBreak?.key).toBe("review.resolve.rationale.rung.newestDate");
-    expect(rationale.comparisons).toEqual([
-      expect.objectContaining({ member: "winner.jpg", selected: true }),
-      expect.objectContaining({ member: "other.jpg", selected: false }),
-    ]);
   });
 
   it("discloses stable identity only when it was the decisive tie-break", () => {
     const first = member("a", { path: "same.jpg", size: 100, modified: 1000 });
     const second = { ...member("b", { path: "same.jpg", size: 100, modified: 1000 }) };
     second.root_id = "z";
-    const rationale = keeperRationale(group(first, second), "largest", "a");
+    const rationale = keeperRationale(group(first, second), "largest");
 
     expect(rationale.winningRung.key).toBe("review.resolve.rationale.rung.stableIdentity");
-    expect(rationale.primaryRung.key).toBe("review.resolve.rationale.rung.largestSize");
-    expect(rationale.tieBreak?.key).toBe("review.resolve.rationale.tie.stableIdentity");
   });
 
-  it("shows the exact unknown members and the policy limitation", () => {
+  it("says what the rule could not know", () => {
     const rationale = keeperRationale(
       group(
         member("winner", { path: "winner.jpg", dimensions: [400, 300] }),
         member("unknown", { path: "unreadable.raw", dimensions: null }),
       ),
       "best_quality",
-      "winner",
     );
 
-    expect(rationale.unknownFacts).toContainEqual({
-      key: "review.resolve.rationale.unknown.dimensions",
-      params: { members: "unreadable.raw" },
-    });
     expect(rationale.limitation?.key).toBe("review.resolve.rationale.limitation.unmeasuredQuality");
   });
 
@@ -137,11 +120,9 @@ describe("keeper proposal rationale", () => {
         member("copy", { path: "IMG_0001 copy.jpg" }),
       ),
       "smart",
-      "winner",
     );
 
     expect(rationale.winningRung.key).toBe("review.resolve.rationale.rung.copyMarkers");
-    expect(rationale.tieBreak).toBeNull();
   });
 });
 

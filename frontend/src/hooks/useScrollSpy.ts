@@ -26,6 +26,10 @@ function scrollParentOf(element: Element): Element | null {
  * bar and a stepper — measuring from the viewport marked a row as "not reached
  * yet" while it sat pinned at the top of its own container.
  *
+ * Over the last screenful the reading line moves down to the bottom edge. The
+ * final sections can never reach the top, and without this they would never be
+ * marked, or the page would have to end in half a window of nothing.
+ *
  * The listener is registered in the capture phase so it also sees scrolls
  * inside nested containers, which do not bubble.
  */
@@ -38,6 +42,7 @@ export function useScrollSpy(ids: string[], offset = 96): string | null {
     let baseline: number | null = null;
     let current: string | null = null;
     let first: string | null = null;
+    let line = offset;
 
     for (const id of list) {
       const element = document.getElementById(id);
@@ -45,9 +50,15 @@ export function useScrollSpy(ids: string[], offset = 96): string | null {
       if (baseline === null) {
         const container = scrollParentOf(element);
         baseline = container ? container.getBoundingClientRect().top : 0;
+        const scroller = container ?? document.documentElement;
+        const height = scroller.clientHeight;
+        const left = scroller.scrollHeight - height - scroller.scrollTop;
+        if (scroller.scrollTop > 0 && left < height) {
+          line += (1 - Math.max(0, left) / height) * Math.max(0, height - offset);
+        }
       }
       if (!first) first = id;
-      if (element.getBoundingClientRect().top - baseline <= offset) current = id;
+      if (element.getBoundingClientRect().top - baseline <= line) current = id;
     }
     setActive(current ?? first);
   }, [key, offset]);

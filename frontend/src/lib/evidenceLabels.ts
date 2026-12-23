@@ -44,6 +44,39 @@ export function companionStatusLabel(status: string | null | undefined, t: Trans
   return key ? t(key) : t("companion.status.unknownValue", { value: status });
 }
 
+/**
+ * Where a file ends up. A file without a destination is not going anywhere, and
+ * the plan knows why, so that is what stands there instead of "unknown".
+ */
+export function destinationText(
+  file: {
+    destination?: string | null;
+    destinationPending?: boolean;
+    status?: string | null;
+    coveredBy?: "reference" | "destination" | null;
+    coveredPath?: string | null;
+  },
+  t: Translate,
+): string {
+  if (file.destination) return file.destination;
+  if (file.destinationPending) return t("review.destination.pending");
+  switch (file.status) {
+    case "already_there":
+    case "already_in_destination":
+      return file.coveredPath
+        ? t("review.destination.coveredAt", { path: file.coveredPath })
+        : t("review.destination.covered");
+    case "keep_in_place":
+    case "review_only":
+    case "baseline":
+    case "unreadable":
+    case "failed":
+      return t("review.destination.stays");
+    default:
+      return t("review.destination.none");
+  }
+}
+
 export function plannedStatusLabel(
   status: string | null | undefined,
   t: Translate,

@@ -29,13 +29,18 @@ async def list_reports(
     limit: int = Query(default=20, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
     search: str | None = Query(default=None, max_length=4096),
+    result: Literal["success", "attention", "cancelled"] | None = None,
+    days: int | None = Query(default=None, ge=1, le=36_500),
 ) -> dict[str, Any]:
     """List past sorting operations, newest first.
 
-    ``search`` matches source and destination folders across the whole history;
-    ``total`` then counts the matches, so paging stays correct.
+    ``search`` matches source and destination folders across the whole history,
+    ``result`` narrows by how a run ended and ``days`` by how long ago it was.
+    ``total`` and ``totals`` cover every match, not only the returned page.
     """
-    return await container.report_service.list_operations(limit=limit, offset=offset, search=search)
+    return await container.report_service.list_operations(
+        limit=limit, offset=offset, search=search, result=result, days=days
+    )
 
 
 @router.get("/reports/{operation_id}")

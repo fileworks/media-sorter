@@ -1,5 +1,10 @@
 import { useI18n } from "@/i18n/I18nContext";
-import { companionRoleLabel, companionStatusLabel, plannedStatusLabel } from "@/lib/evidenceLabels";
+import {
+  companionRoleLabel,
+  companionStatusLabel,
+  destinationText,
+  plannedStatusLabel,
+} from "@/lib/evidenceLabels";
 import { getBasename } from "@/lib/pathUtils";
 import type { PreviewItem } from "@/types/api";
 
@@ -51,7 +56,7 @@ export function CompanionEvidencePanel({
               <p className="break-all text-3xs text-muted-foreground">
                 {t("companionEvidence.primaryOutcome", {
                   status: plannedStatusLabel(item.status, t),
-                  destination: item.destination ?? t("review.destination.none"),
+                  destination: destinationText({ ...item, coveredPath: item.duplicate_of }, t),
                 })}
               </p>
               {(item.companions ?? []).map((companion) => (
@@ -63,7 +68,7 @@ export function CompanionEvidencePanel({
                     file: getBasename(companion.source),
                     role: companionRoleLabel(companion.role, t),
                     status: companionStatusLabel(companion.status, t),
-                    destination: companion.destination ?? t("review.destination.none"),
+                    destination: companion.destination ?? t("review.destination.stays"),
                     warning: companion.warning ?? t("companionEvidence.noWarning"),
                   })}
                 </p>

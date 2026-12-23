@@ -73,6 +73,10 @@ _BAND_INDEXES = tuple(
 )
 
 
+def _index_name(statement: str) -> str:
+    return statement.removeprefix("CREATE INDEX IF NOT EXISTS ").split(" ", 1)[0]
+
+
 def _band_index_statements(width: int) -> tuple[str, ...]:
     if width == 4:
         return _BAND_INDEXES
@@ -142,22 +146,39 @@ class CatalogDuplicateIndex:
         self._indexed_widths: set[int] = set()
         self._ensure_indexes()
 
-    def _ensure_indexes(self) -> None:
-        with self.catalog.transaction() as connection:
-            for statement in _BAND_INDEXES:
-                connection.execute(statement)
-            connection.execute(
-                "CREATE INDEX IF NOT EXISTS idx_signatures_kind ON signatures(kind, file_id)"
+    def _create_missing(self, statements: Sequence[str]) -> None:
+        """Create the indexes that do not exist yet.
+
+        Looking first matters: a page of groups is a read, and taking the write
+        lock for it made it wait for, or fail against, a running scan.
+        """
+        present = {
+            str(row[0])
+            for row in self.catalog._connection.execute(  # noqa: SLF001 - same package boundary
+                "SELECT name FROM sqlite_master WHERE type = 'index'"
             )
+        }
+        missing = [text for text in statements if _index_name(text) not in present]
+        if not missing:
+            return
+        with self.catalog.transaction() as connection:
+            for statement in missing:
+                connection.execute(statement)
+
+    def _ensure_indexes(self) -> None:
+        self._create_missing(
+            [
+                *_BAND_INDEXES,
+                "CREATE INDEX IF NOT EXISTS idx_signatures_kind ON signatures(kind, file_id)",
+            ]
+        )
         self._indexed_widths.add(4)
 
     def _ensure_band_width(self, width: int) -> None:
         """Index this band width, so the lookup below is a seek and not a scan."""
         if width in self._indexed_widths:
             return
-        with self.catalog.transaction() as connection:
-            for statement in _band_index_statements(width):
-                connection.execute(statement)
+        self._create_missing(_band_index_statements(width))
         self._indexed_widths.add(width)
 
     # ------------------------------------------------------------------ #

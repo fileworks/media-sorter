@@ -26,6 +26,8 @@ import {
 } from "@/lib/reviewRows";
 import { REVIEW_FOLDER_NAMES, type TreeNode } from "@/lib/reviewPlan";
 import {
+  withKeepers,
+  type DuplicateDecision,
   isOutstandingState,
   isProposedState,
   isUndecidedState,
@@ -481,23 +483,49 @@ export function isOpenSet(entry: SetEntry): boolean {
 export function decisionImpact(
   sets: readonly SetEntry[],
   keeperFor: (entry: SetEntry) => string | null,
+  /** Every set of the plan: an answer given elsewhere can rule one of these out. */
+  all: readonly SetEntry[] = sets,
 ): { decided: number; setAside: number; bytes: number | null } {
-  let decided = 0;
-  let setAside = 0;
-  let bytes = 0;
-  let measured = true;
-  for (const entry of sets) {
+  // One photo can be in an exact and a similar set: decide them as the action
+  // will, which leaves a contradicting set open, and count each file once.
+  const choices = sets.flatMap((entry) => {
     const keeper = keeperFor(entry);
-    if (keeper === null) continue;
-    decided += 1;
-    for (const row of entry.rows) {
-      if (row.source === keeper) continue;
-      setAside += 1;
-      if (row.sizeBytes === null) measured = false;
-      else bytes += row.sizeBytes;
+    return keeper === null ? [] : [{ groupId: entry.id, memberId: keeper }];
+  });
+  const chosen = new Set(choices.map((choice) => choice.groupId));
+  const known = new Map([...all, ...sets].map((entry) => [entry.id, entry]));
+  const given = new Map<string, DuplicateDecision>();
+  for (const { id, decisionKind, keeper } of known.values()) {
+    if (decisionKind === "keeper" && keeper !== null) {
+      given.set(id, { kind: "keeper", memberId: keeper.source });
     }
   }
-  return { decided, setAside, bytes: measured ? bytes : null };
+  const decisions = withKeepers(
+    given,
+    new Map(
+      [...known.values()].map((entry) => [
+        entry.id,
+        { id: entry.id, members: new Map(entry.rows.map((row) => [row.source, row.source])) },
+      ]),
+    ),
+    choices,
+  );
+  const aside = new Map<string, number | null>();
+  const already = new Set<string>();
+  let decided = 0;
+  for (const [id, decision] of decisions) {
+    if (decision.kind !== "keeper") continue;
+    if (chosen.has(id)) decided += 1;
+    for (const row of known.get(id)!.rows) {
+      if (row.source === decision.memberId) continue;
+      if (chosen.has(id)) aside.set(row.source, row.sizeBytes);
+      else already.add(row.source);
+    }
+  }
+  for (const source of already) aside.delete(source);
+  let bytes: number | null = 0;
+  for (const size of aside.values()) bytes = bytes === null || size === null ? null : bytes + size;
+  return { decided, setAside: aside.size, bytes };
 }
 
 /**

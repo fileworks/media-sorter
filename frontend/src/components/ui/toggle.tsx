@@ -29,7 +29,7 @@ export function Toggle({ checked, onChange, disabled = false, label, id }: Toggl
       {/* `peer-disabled:` as well as the prop. A read-only stage wraps its
           screen in a disabled fieldset, which disables the input below without
           any prop reaching this component — and a switch still drawn in solid
-          brand orange is the clearest possible statement that it is live. */}
+          primary blue is the clearest possible statement that it is live. */}
       <span
         className={cn(
           "pointer-events-none absolute inset-0 rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out",

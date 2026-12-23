@@ -111,8 +111,8 @@ describe.each<Locale>(["en", "de"])("folder card stability (%s)", (locale) => {
 
     expect(cardShape()).toBe(before);
     const chip = within(inputCard()).getByText(translate(locale, "sources.excludedThisRun"));
-    expect(chip.tagName).toBe("SPAN");
-    expect(chip.parentElement?.parentElement?.querySelector("p")?.textContent).toContain("Camera");
+    // It takes the place of the figures instead of adding a line.
+    expect(chip.tagName).toBe("P");
   });
 
   it("keeps the card's line count when an input becomes a baseline", () => {
@@ -148,7 +148,7 @@ describe.each<Locale>(["en", "de"])("folder card stability (%s)", (locale) => {
       </I18nProvider>,
     );
 
-    fireEvent.click(within(inputCard()).getByRole("checkbox"));
+    fireEvent.change(within(inputCard()).getByRole("combobox"), { target: { value: "reference" } });
     rendered.rerender(
       <I18nProvider initialLocale={locale}>
         <SourcesScreen
@@ -222,7 +222,7 @@ describe.each<Locale>(["en", "de"])("folder card stability (%s)", (locale) => {
     renderSources(locale, [INPUT, { ...DESTINATION, path: `${INPUT.path}/Sorted` }]);
 
     const card = inputCard();
-    expect(within(card).getByText(translate(locale, "sources.conflictChip"))).toBeTruthy();
+    expect(within(card).getByRole("alert")).toBeTruthy();
     expect(paragraphCount(card)).toBeGreaterThan(ordinary);
   });
 });
@@ -234,7 +234,7 @@ describe("a conflicting role change explains itself under its own card", () => {
     const nested: RootCard = { ...DESTINATION, path: `${INPUT.path}/Sorted` };
     renderSources("en", [INPUT, nested]);
 
-    fireEvent.click(screen.getByRole("checkbox", { name: /baseline/i }));
+    fireEvent.change(screen.getByRole("combobox"), { target: { value: "reference" } });
 
     const panel = screen
       .getAllByRole("alert")

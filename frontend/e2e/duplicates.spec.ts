@@ -1,6 +1,13 @@
 import { expect, test, type Page } from "@playwright/test";
 
-import { E2E_ANALYSIS, duplicatePlan, stubBackend, openSurface } from "./support";
+import {
+  E2E_ANALYSIS,
+  duplicatePlan,
+  stubBackend,
+  openSurface,
+  openFiles,
+  chooseLanguage,
+} from "./support";
 import { translate } from "../src/i18n/I18nContext";
 import type { PlanReviewState } from "../src/services/api";
 
@@ -20,7 +27,7 @@ async function openResolve(page: Page) {
   await openSurface(page, "plan");
   await page.locator('[data-stage-id="review"]').click();
   // Review opens on Browse; the decision queue is reached deliberately.
-  await page.getByRole("tab", { name: /decide the duplicates/i }).click();
+  await page.getByRole("tab", { name: /^duplicates/i }).click();
   await expect(page.getByRole("button", { name: /^keep .*press 1$/i })).toBeVisible();
 }
 
@@ -61,21 +68,21 @@ test.beforeEach(async ({ page }) => {
 
 test("keeping a copy decides the set and the queue moves on by itself", async ({ page }) => {
   await openResolve(page);
-  await expect(page.getByText(/Set 1 of 4/)).toBeVisible();
+  await expect(page.getByText(/^1 of 4$/)).toBeVisible();
 
   // A real click: the copy sits under the pinned decision band's shadow, and
   // keeping it is the whole decision — there is no second control to press.
   await page.getByRole("button", { name: /^keep .*press 2$/i }).click();
 
-  await expect(page.getByText(/Set 2 of 4/)).toBeVisible();
+  await expect(page.getByText(/^2 of 4$/)).toBeVisible();
   await expect(page.getByText(/1 of 4 decided/)).toBeVisible();
 });
 
 test("collapsed Browse sets offer Compare next to Decide this set in list and grid", async ({
   page,
 }) => {
-  await openSurface(page, "review");
-  await page.getByRole("searchbox", { name: "Filter by filename…" }).fill("DSC_1001");
+  await openFiles(page);
+  await page.getByRole("searchbox", { name: "Search name or folder…" }).fill("DSC_1001");
   for (const view of ["List", "Grid"]) {
     await page.getByRole("button", { name: new RegExp(`^${view}`, "i") }).click();
     const header = page.locator('[data-browse-set="dup-set-1"]');
@@ -96,8 +103,8 @@ test("collapsed Browse sets offer Compare next to Decide this set in list and gr
 test("Browse accepts a suggestion directly and Details shows the extra copy under _copies", async ({
   page,
 }) => {
-  await openSurface(page, "review");
-  await page.getByRole("searchbox", { name: "Filter by filename…" }).fill("DSC_1001");
+  await openFiles(page);
+  await page.getByRole("searchbox", { name: "Search name or folder…" }).fill("DSC_1001");
   const header = page.locator('[data-browse-set="dup-set-1"]');
   await expect(
     header.getByRole("button", { name: "Accept suggestion", exact: true }),
@@ -105,7 +112,7 @@ test("Browse accepts a suggestion directly and Details shows the extra copy unde
   const placements = page.waitForResponse("**/api/sorting/placements");
   await header.getByRole("button", { name: "Accept suggestion", exact: true }).click();
   await placements;
-  await expect(page.getByRole("tab", { name: "Browse the result" })).toHaveAttribute(
+  await expect(page.getByRole("tab", { name: /^All files/ })).toHaveAttribute(
     "aria-selected",
     "true",
   );
@@ -132,9 +139,9 @@ for (const locale of ["en", "de"] as const) {
         saved = request.postDataJSON() as PlanReviewState;
       }
     });
-    await page.getByRole("combobox", { name: /language|sprache/i }).selectOption(locale);
+    await chooseLanguage(page, locale);
     await page.emulateMedia({ colorScheme: locale === "de" ? "dark" : "light" });
-    await openSurface(page, "review");
+    await openFiles(page);
     const firstSet = page.locator('[data-browse-set="dup-set-1"]');
     await firstSet.getByRole("checkbox").check();
     await firstSet
@@ -202,8 +209,8 @@ for (const locale of ["en", "de"] as const) {
 test("closing a pointer-opened preview resets tooltip and zoom overlay while restoring focus", async ({
   page,
 }) => {
-  await openSurface(page, "review");
-  await page.getByRole("searchbox", { name: "Filter by filename…" }).fill("DSC_1001");
+  await openFiles(page);
+  await page.getByRole("searchbox", { name: "Search name or folder…" }).fill("DSC_1001");
   const header = page.locator('[data-browse-set="dup-set-1"]');
   await header.getByRole("button", { expanded: false }).click();
   const trigger = page
@@ -239,22 +246,21 @@ test("bulk actions apply through the docked strip without moving the workspace",
   expect((await heading.boundingBox())?.y).toBe(headingBefore?.y);
   expect((await page.locator('[data-stage-id="review"]').boundingBox())?.y).toBe(before?.y);
 
-  await page.getByRole("button", { name: "Decide these sets…" }).click();
+  await page.getByRole("button", { name: "Decide…" }).click();
   const bulk = page.getByRole("dialog", { name: /decide the selected sets/i });
   await expect(bulk).toBeVisible();
   // Stated on the control, not on hover: this is a decision over four sets.
-  await expect(bulk.getByRole("button", { name: "Mark as not duplicates" })).toContainText(
-    "4 of 4",
-  );
-  await bulk.getByRole("button", { name: "Mark as not duplicates" }).click();
-  await expect(page.getByText(/4 of 4 decided/)).toBeVisible();
-  await expect(page.getByText(/every set has been decided/i)).toBeVisible();
+  await expect(bulk.getByRole("button", { name: "Keep all copies" })).toContainText("4 of 4");
+  await bulk.getByRole("button", { name: "Keep all copies" }).click();
+  await expect(page.getByText(/all duplicates are decided/i)).toBeVisible();
 });
 
 test("the control strip is the same height in both its states, at both widths", async ({
   page,
 }) => {
   await openResolve(page);
+  // German has the longer labels, so it is the one that would wrap.
+  await chooseLanguage(page, "de");
   const strip = page.locator("[data-resolve-toolbar]");
   const heightOf = async () => Math.round((await strip.boundingBox())?.height ?? -1);
 
@@ -263,17 +269,17 @@ test("the control strip is the same height in both its states, at both widths", 
   // state wrapped to five rows and the selection state to three — so ticking a
   // checkbox pulled the list the checkbox was in up the page. jsdom cannot see
   // this: every element there is 0x0.
-  for (const width of [1440, 360]) {
+  for (const width of [1440, 1024, 800, 640]) {
     await page.setViewportSize({ width, height: 900 });
     await expect(strip).toHaveAttribute("data-resolve-toolbar", "default");
     const before = await heightOf();
     expect(before).toBeGreaterThan(0);
 
-    await page.getByRole("button", { name: /^select all/i }).click();
+    await page.getByRole("button", { name: /^alle .* auswählen/i }).click();
     await expect(strip).toHaveAttribute("data-resolve-toolbar", "selection");
     expect(await heightOf(), `strip resized at ${width}px`).toBe(before);
 
-    await page.getByRole("button", { name: /clear set selection/i }).click();
+    await page.getByRole("button", { name: "Auswahl aufheben" }).click();
     await expect(strip).toHaveAttribute("data-resolve-toolbar", "default");
     expect(await heightOf(), `strip resized returning to default at ${width}px`).toBe(before);
   }
@@ -281,11 +287,7 @@ test("the control strip is the same height in both its states, at both widths", 
 
 test("comparing two copies keeps one, and the decision survives a restart", async ({ page }) => {
   await openResolve(page);
-  // Comparing is one press from the copy being compared, and names its partner.
-  await page
-    .getByRole("button", { name: /^compare .* with /i })
-    .first()
-    .click();
+  await page.getByRole("button", { name: "Compare closely" }).click();
 
   const dialog = page.getByRole("dialog");
   await expect(dialog).toBeVisible();
@@ -299,7 +301,7 @@ test("comparing two copies keeps one, and the decision survives a restart", asyn
       response.url().includes("/api/sorting/plans/e2e-plan/review-state") &&
       response.request().method() === "PUT",
   );
-  await dialog.getByRole("button", { name: "Confirm selection" }).click();
+  await dialog.getByRole("button", { name: "Keep selected" }).click();
 
   await expect(page.getByText(/1 of 4 decided/)).toBeVisible();
   await decisionSaved;
@@ -324,8 +326,8 @@ test("the pinned decision band is never painted over by the copies behind it", a
   // band, leaving the state unreadable under a filename. jsdom cannot see
   // this: nothing there is ever composited.
   const painted = await page.evaluate(() => {
-    const status = [...document.querySelectorAll("strong")].find((element) =>
-      /no copy chosen/i.test(element.textContent ?? ""),
+    const status = [...document.querySelectorAll("p[aria-live]")].find((element) =>
+      /the other copies go to _copies/i.test(element.textContent ?? ""),
     );
     if (!status) return { found: false, covering: null };
     const box = status.getBoundingClientRect();
@@ -350,8 +352,8 @@ test("Browse projects decided copies into their folders, preserves recommendatio
   page,
 }) => {
   await openResolve(page);
-  await page.getByRole("tab", { name: /browse the result/i }).click();
-  const search = page.getByRole("searchbox", { name: "Filter by filename…" });
+  await page.getByRole("tab", { name: /^all files/i }).click();
+  const search = page.getByRole("searchbox", { name: "Search name or folder…" });
   await search.fill("DSC_1001");
   const header = page.locator('[data-browse-set="dup-set-1"]');
   await header.getByRole("button", { expanded: false }).click();
@@ -359,7 +361,7 @@ test("Browse projects decided copies into their folders, preserves recommendatio
   await expect(card.locator("[data-copy-recommended]")).toBeVisible();
   await card.getByRole("button", { name: "Keep this one", exact: true }).scrollIntoViewIfNeeded();
   await card.getByRole("button", { name: "Keep this one", exact: true }).click();
-  await expect(card.getByRole("button", { name: "kept", exact: true })).toBeDisabled();
+  await expect(card.getByRole("button", { name: "Keeping", exact: true })).toBeDisabled();
   await expect(card.locator("[data-copy-recommended]")).toBeVisible();
   const extra = page.locator('[data-copy-card="/tmp/e2e-input/DSC_1001-copy.jpg"]');
   await expect(extra.locator("[data-copy-destination]")).toContainText("/_copies/");
@@ -374,13 +376,13 @@ test("Browse projects decided copies into their folders, preserves recommendatio
 
 test("keeping every copy immediately shows the files in their own folders", async ({ page }) => {
   await openResolve(page);
-  await page.getByRole("tab", { name: /browse the result/i }).click();
-  await page.getByRole("searchbox", { name: "Filter by filename…" }).fill("DSC_1001");
+  await page.getByRole("tab", { name: /^all files/i }).click();
+  await page.getByRole("searchbox", { name: "Search name or folder…" }).fill("DSC_1001");
   await page
     .locator('[data-browse-set="dup-set-1"]')
     .getByRole("button", { expanded: false })
     .click();
-  await page.getByRole("button", { name: "These are not duplicates", exact: true }).click();
+  await page.getByRole("button", { name: "Keep all copies", exact: true }).click();
   await expect(page.locator('[data-browse-set="dup-set-1"]')).toHaveCount(0);
   await expect(page.locator("[data-copy-card]")).toHaveCount(0);
   await expect(page.locator("[data-file-row]")).toHaveCount(2);

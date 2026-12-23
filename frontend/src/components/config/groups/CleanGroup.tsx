@@ -12,6 +12,7 @@ import {
   SettingGroup,
   SettingRow,
   SubSetting,
+  SettingSection,
 } from "@/components/ui/setting-row";
 import { Toggle } from "@/components/ui/toggle";
 import { useI18n } from "@/i18n/I18nContext";
@@ -37,6 +38,7 @@ export function CleanGroup({ config, updateConfig, onReset }: SectionProps) {
       onReset={onReset}
       resetLabel={t("config.rail.resetGroup")}
     >
+      <SettingSection title={t("config.rail.duplicates")} />
       <SettingRow
         id="setting-duplicates"
         field="remove_duplicates"
@@ -127,6 +129,7 @@ export function CleanGroup({ config, updateConfig, onReset }: SectionProps) {
         </>
       )}
 
+      <SettingSection title={t("config.rail.junk")} />
       <SettingRow
         id="setting-junk"
         field="junk_filter_enabled"
@@ -276,6 +279,7 @@ export function CleanGroup({ config, updateConfig, onReset }: SectionProps) {
         </SettingRow>
       )}
 
+      <SettingSection title={t("config.rail.scan")} />
       <SettingRow
         id="setting-scan"
         field="recursive_scan"

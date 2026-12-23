@@ -13,7 +13,12 @@ import { Tooltip } from "@/components/ui/tooltip";
 import { useMediaInfo, useReviewOutcome } from "@/hooks/useMediaInfo";
 import { useI18n } from "@/i18n/I18nContext";
 import { extractErrorMessage } from "@/lib/errorUtils";
-import { companionRoleLabel, companionStatusLabel, plannedStatusLabel } from "@/lib/evidenceLabels";
+import {
+  companionRoleLabel,
+  companionStatusLabel,
+  destinationText,
+  plannedStatusLabel,
+} from "@/lib/evidenceLabels";
 import { formatDate } from "@/lib/dateFormatters";
 import { formatBytes } from "@/lib/formatters";
 import { formatMetadataSource } from "@/lib/metadataSource";
@@ -239,14 +244,7 @@ export function DetailView({
                 },
                 {
                   id: "destination",
-                  value:
-                    row.destination ??
-                    t(
-                      row.destinationPending
-                        ? "review.destination.pending"
-                        : "review.destination.none",
-                    ),
-                  unknown: row.destination === null,
+                  value: destinationText(row, t),
                   path: row.destination !== null,
                 },
                 { id: "result", value: plannedStatusLabel(row.status, t, row.coveredBy) },
@@ -280,7 +278,7 @@ export function DetailView({
                               file: getBasename(companion.source),
                               role: companionRoleLabel(companion.role, t),
                               status: companionStatusLabel(companion.status, t),
-                              destination: companion.destination ?? t("review.destination.none"),
+                              destination: companion.destination ?? t("review.destination.stays"),
                               warning: companion.warning ?? t("review.detail.companionNoWarning"),
                             }),
                           )

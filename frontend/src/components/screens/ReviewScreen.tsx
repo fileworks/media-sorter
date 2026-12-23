@@ -1,6 +1,6 @@
 /** Review the dry run and resolve duplicates before execution. */
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { FiAlertTriangle, FiChevronRight } from "react-icons/fi";
 
 import { MediaViewer } from "@/components/screens/review/MediaViewer";
@@ -10,17 +10,25 @@ import { BrowseDecisionBar } from "@/components/screens/review/BrowseDecisionBar
 import { BrowsePane } from "@/components/screens/review/BrowsePane";
 import { DetailView } from "@/components/screens/review/DetailView";
 import { ResolveQueue } from "@/components/screens/review/ResolveQueue";
+import {
+  PaneFilters,
+  RecalculateDialog,
+  SetFilters,
+} from "@/components/screens/review/ReviewFilters";
 import { ReviewToolbar } from "@/components/screens/review/ReviewToolbar";
+import { UnscannedPaths } from "@/components/screens/review/UnscannedPaths";
 import { ScreenHeader } from "@/components/screens/ScreenHeader";
 import { StateView } from "@/components/StateView";
 import { Button } from "@/components/ui/button";
+import { useToast } from "@/context/toast-context";
 import { useDelayedFlag } from "@/hooks/useDelayedFlag";
 import { useReviewGroups } from "@/hooks/useReviewGroups";
-import { useReviewSurface, type ReviewMode } from "@/hooks/useReviewSurface";
+import { useReviewSurface, type ReviewCarry, type ReviewMode } from "@/hooks/useReviewSurface";
 import { useI18n } from "@/i18n/I18nContext";
 import { extractErrorMessage } from "@/lib/errorUtils";
 import { isUndecidedState } from "@/lib/duplicateDecisions";
 import { cn } from "@/lib/utils";
+import { answerContest, showInContest, startContest, type CopyContest } from "@/lib/copyContest";
 import {
   browseEntries,
   browseTree,
@@ -34,7 +42,16 @@ import {
   STAYS_PATH,
   type SetEntry,
 } from "@/lib/reviewBrowse";
+import {
+  filterEntries,
+  filterSets,
+  type MediaFilter,
+  type SetKind,
+  type SetState,
+  type ShowFilter,
+} from "@/lib/reviewFilters";
 import { sortEntries, sortRows, sortSets } from "@/lib/reviewSort";
+import { formatBytes } from "@/lib/formatters";
 import { editableAiTags } from "@/lib/reviewTags";
 import {
   catalogGroupsForRun,
@@ -55,9 +72,9 @@ const REVIEW_FOLDER_LABEL_KEYS: Readonly<Record<string, string>> = {
 import {
   comparableFromMember,
   comparableFromRow,
+  dimensions,
   keeperByPolicy as applyKeeperPolicy,
   memberLetter,
-  pairsOf,
   type ComparableFile,
   type DuplicateGroup,
 } from "@/lib/reviewWorkbench";
@@ -72,7 +89,10 @@ interface ReviewScreenProps {
   onOpenSetting: (anchorId: string) => void;
   onRerunPreview: () => void;
   onOpenSources?: () => void;
-  onOpenPlan?: () => void;
+  /** `reset` drops the decisions made so far instead of carrying them over. */
+  onRecalculate?: (reset: boolean) => void;
+  /** Keeps those decisions while the plan they were made on is replaced. */
+  carry?: ReviewCarry;
   recoveredState?: PlanReviewState | null;
   recoveredStateSaved?: boolean;
   planPersistenceState?: PlanPersistenceState;
@@ -94,13 +114,10 @@ interface ReviewScreenProps {
 interface Comparison {
   /** Every copy the comparison can draw from, in the set's own order. */
   members: ComparableFile[];
-  /** Which of `pairsOf(members)` is on screen. */
-  pairIndex: number;
-  keeperId: string | null;
+  /** Which two are on screen once there are more than two. */
+  contest: CopyContest | null;
   setId: string | null;
   recommendedId: string | null;
-  recommendedLabel: string | null;
-  recommendationReason: string | null;
   decisionLocked: boolean;
 }
 
@@ -110,7 +127,8 @@ export function ReviewScreen({
   onOpenSetting,
   onRerunPreview,
   onOpenSources,
-  onOpenPlan,
+  onRecalculate,
+  carry,
   recoveredState = null,
   recoveredStateSaved = true,
   planPersistenceState = "saved",
@@ -123,6 +141,7 @@ export function ReviewScreen({
   const [compareRefusal, setCompareRefusal] = useState<string | null>(null);
   const [expandedSets, setExpandedSets] = useState<ReadonlySet<string>>(new Set());
   const [treeSearch, setTreeSearch] = useState("");
+  const [askRecalculate, setAskRecalculate] = useState(false);
 
   const inScope = useMemo(() => new Set(result.items.map((item) => item.source)), [result.items]);
   // Plan-derived sets remain available while catalog rows load.
@@ -144,9 +163,53 @@ export function ReviewScreen({
     !groups.isLoading && !groups.isError,
     recoveredState,
     recoveredStateSaved,
+    carry,
   );
+  const [media, setMedia] = useState<MediaFilter>("all");
+  const [show, setShow] = useState<ShowFilter>("all");
+  const [setSearchText, setSetSearchText] = useState("");
+  const [setState, setSetState] = useState<SetState>("all");
+  const [setKind, setSetKind] = useState<SetKind>("all");
+
+  // Say what a new calculation did to earlier answers, once.
+  const { toast } = useToast();
+  const { carried } = surface;
+  useEffect(() => {
+    if (carried === null) return;
+    toast(
+      [
+        carried.kept > 0 ? tCount("review.carried.kept", carried.kept) : null,
+        carried.reopened > 0 ? tCount("review.carried.reopened", carried.reopened) : null,
+        carried.tagsDropped > 0 ? tCount("review.carried.tagsDropped", carried.tagsDropped) : null,
+      ]
+        .filter(Boolean)
+        .join(" "),
+      carried.reopened + carried.tagsDropped > 0 ? "warning" : "success",
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once per calculation
+  }, [carried]);
 
   useEffect(() => setDecidedSetIds(surface.decidedSetIds), [surface.decidedSetIds]);
+
+  /** What this plan does, in one line, instead of a separate summary screen. */
+  const issueCount = Math.max(result.issues?.length ?? 0, result.stats.issue_count ?? 0);
+  const summary = [
+    result.impact.copy_count > 0
+      ? tCount("review.summary.copy", result.impact.copy_count, {
+          count: result.impact.copy_count.toLocaleString(locale),
+          size: formatBytes(result.impact.required_bytes, { locale }),
+        })
+      : null,
+    result.impact.move_count > 0
+      ? tCount("review.summary.move", result.impact.move_count, {
+          count: result.impact.move_count.toLocaleString(locale),
+        })
+      : null,
+    issueCount > 0 ? tCount("review.summary.issues", issueCount) : null,
+    t("review.subtitle"),
+  ]
+    .filter((part) => part !== null)
+    .join(" · ");
 
   const slowSave = useDelayedFlag(
     planPersistenceState === "saving" || surface.persistenceState === "saving",
@@ -186,9 +249,19 @@ export function ReviewScreen({
         : browseTree([], t("review.tree.root")),
     [entries, surface.mode, t],
   );
+  // Start where the work is: a fresh plan with open sets opens on them. A plan
+  // the reader has been in before keeps the tab they left.
+  const landed = useRef(recoveredState !== null);
+  const { setMode, settled } = surface;
+  useEffect(() => {
+    if (landed.current || groups.isLoading || groups.isError || !settled) return;
+    landed.current = true;
+    if (stats.outstanding > 0) setMode("resolve");
+  }, [groups.isError, groups.isLoading, setMode, settled, stats.outstanding]);
+
   // Do not expose a transient zero while catalog-backed decisions load.
   useEffect(() => {
-    if (groups.isLoading || groups.isError) return;
+    if (groups.isLoading || groups.isError || !surface.settled) return;
     onDecisionsChange?.({
       reviewedSets: surface.reviewedSets,
       reviewedTags: surface.reviewedTags,
@@ -211,23 +284,41 @@ export function ReviewScreen({
     surface.reviewedSets,
     surface.reviewedTags,
     surface.durableState,
+    surface.settled,
   ]);
   // Every set the panel lists, in the order it lists them: "Set 3 of 15" names
   // the third row, and the total stops shrinking under the reader as decisions
   // land. Which sets are still open is a separate question, answered by the
   // open count and by "Next open".
-  const queue = allSets;
+  // The filters narrow the list and everything that walks or acts on it.
+  const setsFiltered = setSearchText.trim() !== "" || setState !== "all" || setKind !== "all";
+  const queue = useMemo(
+    () => filterSets(allSets, { search: setSearchText, state: setState, kind: setKind }),
+    [allSets, setKind, setSearchText, setState],
+  );
+  const resetSetFilters = useCallback(() => {
+    setSetSearchText("");
+    setSetState("all");
+    setSetKind("all");
+  }, []);
+  const openProposals = useMemo(
+    () =>
+      new Set(queue.filter((entry) => surface.proposals.has(entry.id)).map((entry) => entry.id)),
+    [queue, surface.proposals],
+  );
 
-  const needle = surface.search.trim().toLowerCase();
-  const paneEntries = useMemo(() => {
-    const scoped = entriesIn(entries, surface.treePath);
-    if (needle === "") return scoped;
-    const matches = (row: ReviewRow) =>
-      `${row.name}\n${row.folder}\n${row.destination ?? ""}`.toLowerCase().includes(needle);
-    return scoped.filter((entry) =>
-      entry.kind === "file" ? matches(entry.row) : entry.rows.some(matches),
-    );
-  }, [entries, needle, surface.treePath]);
+  const paneFiltered = surface.search.trim() !== "" || media !== "all" || show !== "all";
+  const paneEntries = useMemo(
+    () =>
+      filterEntries(entriesIn(entries, surface.treePath), { search: surface.search, media, show }),
+    [entries, media, show, surface.search, surface.treePath],
+  );
+  const { setSearch: setPaneSearch } = surface;
+  const resetPaneFilters = useCallback(() => {
+    setPaneSearch("");
+    setMedia("all");
+    setShow("all");
+  }, [setPaneSearch]);
 
   /**
    * Visible order for range selection and folder-scoped detail navigation.
@@ -357,6 +448,7 @@ export function ReviewScreen({
             destination: row.destination,
             plannedStatus: row.status,
             coveredBy: row.coveredBy,
+            coveredPath: row.coveredPath,
             cannotKeep: row.stack?.cannotKeep,
           }
         : { ...comparableFromRow(row), cannotKeep: row.stack?.cannotKeep };
@@ -365,14 +457,7 @@ export function ReviewScreen({
   );
 
   /**
-   * Every unordered pair of a set's copies, in a stable order.
-   *
-   * The comparison used to hold one fixed left-hand file and cycle the right,
-   * so in a set of three the second and third copies could never be put beside
-   * each other — the one comparison a person reaches for once they have ruled
-   * the first copy out. Walking pairs instead reaches all of them, and the
-   * position says how many are left rather than implying the first copy is
-   * special.
+   * Two copies stand side by side; three or more meet the best one in turn.
    *
    * The members are put in the screen's sort order first, because that order is
    * what the letters name. Taking them in the catalogue's own member order
@@ -394,15 +479,6 @@ export function ReviewScreen({
       const members = sharedEntry
         ? sortRows(sharedEntry.rows, surface.sort, locale).map((row) => comparableFor(row))
         : [comparableFor(left), comparableFor(right)];
-      const pairs = pairsOf(members.length);
-      const pairIndex = Math.max(
-        0,
-        pairs.findIndex(
-          ([first, second]) =>
-            (members[first].path === left.source && members[second].path === right.source) ||
-            (members[first].path === right.source && members[second].path === left.source),
-        ),
-      );
       const confirmedRow =
         sharedEntry?.hasBaseline === true || sharedEntry?.decisionKind === "keeper"
           ? sharedEntry.keeper
@@ -410,38 +486,27 @@ export function ReviewScreen({
       setCompareRefusal(null);
       setComparing({
         members,
-        pairIndex,
-        keeperId: confirmedRow ? comparableFor(confirmedRow).id : null,
+        contest:
+          members.length > 2
+            ? startContest(
+                [left.source, right.source],
+                confirmedRow?.source ?? proposedRow?.source ?? null,
+              )
+            : null,
         setId: sharedSet,
         recommendedId: proposedFile?.id ?? null,
-        recommendedLabel: proposedRow?.name ?? null,
-        recommendationReason:
-          proposedRow === null
-            ? null
-            : t("review.compare.recommendationReason", {
-                rule: t(`config.keeper.${sharedEntry?.proposalPolicy ?? "manual"}`),
-              }),
         decisionLocked: sharedEntry?.hasBaseline === true,
       });
     },
-    [allSets, comparableFor, locale, surface.sort, t],
+    [allSets, comparableFor, locale, surface.sort],
   );
-
-  const moveComparison = useCallback((delta: number) => {
-    setComparing((current) => {
-      if (current === null) return current;
-      const total = pairsOf(current.members.length).length;
-      if (total < 2) return current;
-      return { ...current, pairIndex: (current.pairIndex + delta + total) % total };
-    });
-  }, []);
 
   /** Compare a set's members independently of the current filter. */
   const compareSet = useCallback(
     (entry: SetEntry) => {
       const complete = allSets.find((set) => set.id === entry.id) ?? entry;
       const comparable = complete.rows.filter((row) => row.status !== "baseline");
-      const first = complete.keeper ?? comparable[0] ?? complete.rows[0];
+      const first = complete.keeper ?? complete.proposedKeeper ?? comparable[0] ?? complete.rows[0];
       const second = complete.rows.find((row) => row.source !== first?.source);
       if (first === undefined || second === undefined) {
         setCompareRefusal(t("review.compare.noPartner"));
@@ -452,52 +517,75 @@ export function ReviewScreen({
     [allSets, openCompare, t],
   );
 
-  /**
-   * The two copies currently on screen, and every pair they came from.
-   *
-   * The letters are carried out with them: a comparison of four copies is six
-   * comparisons, and "pair 4 of 6" says nothing about *which* four you have
-   * already looked at. `A ↔ C` does.
-   */
+  const updateContest = (
+    change: (contest: CopyContest, members: readonly string[]) => CopyContest,
+  ) =>
+    setComparing((current) =>
+      current?.contest
+        ? {
+            ...current,
+            contest: change(
+              current.contest,
+              current.members.map((member) => member.path),
+            ),
+          }
+        : current,
+    );
+
+  /** The two copies on screen, and what each is called within its set. */
   const comparedPair = useMemo(() => {
     if (comparing === null) return null;
-    // Keep the pair order and letters stable, but resolve outcomes from the
+    // Keep the order and letters stable, but resolve outcomes from the
     // current rows. A keeper decision must also update an already-open dialog.
-    const currentRows = new Map(surface.rows.map((row) => [row.source, row]));
+    // A file can be in two sets, so the open set's own rows come first: they
+    // say what this file may become *here*.
+    const openSet = allSets.find((entry) => entry.id === comparing.setId);
+    const currentRows = new Map(
+      [...surface.rows, ...(openSet?.rows ?? [])].map((row) => [row.source, row]),
+    );
     const members = comparing.members.map((member) => {
       const row = currentRows.get(member.path);
       return row ? comparableFor(row) : member;
     });
-    const pairs = pairsOf(comparing.members.length);
-    const index = Math.min(comparing.pairIndex, pairs.length - 1);
-    const [first, second] = pairs[index] ?? [0, 1];
+    const lettered = members.map((file, index) => ({ file, letter: memberLetter(index) }));
+    const at = (path: string | undefined, fallback: number) =>
+      lettered.find(({ file }) => file.path === path) ?? lettered[fallback];
+    const left = at(comparing.contest?.best, 0);
+    const right = at(comparing.contest?.challenger, 1);
     return {
-      a: members[first],
-      b: members[second] ?? members[first],
-      letterA: memberLetter(first),
-      letterB: memberLetter(second),
-      total: pairs.length,
-      pairs: pairs.map(([left, right], position) => ({
-        index: position,
-        a: memberLetter(left),
-        b: memberLetter(right),
-        nameA: comparing.members[left]?.label ?? "",
-        nameB: comparing.members[right]?.label ?? "",
-      })),
+      a: left.file,
+      b: right.file,
+      letterA: left.letter,
+      letterB: right.letter,
+      members: lettered,
     };
-  }, [comparing, comparableFor, surface.rows]);
+  }, [allSets, comparing, comparableFor, surface.rows]);
+  /** What the plan really holds for the open set, not what was last asked for. */
+  const comparedKeeperId = useMemo(() => {
+    if (comparing === null) return null;
+    const openSet = allSets.find((entry) => entry.id === comparing.setId);
+    const kept = openSet?.hasBaseline || openSet?.decisionKind === "keeper" ? openSet.keeper : null;
+    return kept ? comparableFor(kept).id : null;
+  }, [allSets, comparing, comparableFor]);
 
   const comparisonNavigation = useMemo(() => {
     if (comparing?.setId === null || comparing?.setId === undefined) {
       return { previous: null, next: null };
     }
-    const comparableSets = allSets.filter((entry) => entry.rows.length >= 2);
+    // From the duplicate list, walk what the list shows; the open set stays in
+    // even when answering it has just filtered it out.
+    const listed = surface.mode === "resolve" ? new Set(queue.map((entry) => entry.id)) : null;
+    const comparableSets = allSets.filter(
+      (entry) =>
+        entry.rows.length >= 2 &&
+        (listed === null || listed.has(entry.id) || entry.id === comparing.setId),
+    );
     const index = comparableSets.findIndex((entry) => entry.id === comparing.setId);
     return {
       previous: index > 0 ? comparableSets[index - 1] : null,
       next: index >= 0 && index < comparableSets.length - 1 ? comparableSets[index + 1] : null,
     };
-  }, [allSets, comparing]);
+  }, [allSets, comparing, queue, surface.mode]);
 
   const queueIndex = useMemo(() => {
     if (surface.queueSetId === null) return 0;
@@ -508,10 +596,12 @@ export function ReviewScreen({
 
   const openResolveAt = useCallback(
     (setId: string | null) => {
+      // A set asked for by name is shown, whatever the list was narrowed to.
+      if (setId !== null && !queue.some((entry) => entry.id === setId)) resetSetFilters();
       surface.setQueueSetId(setId);
       surface.setMode("resolve");
     },
-    [surface],
+    [queue, resetSetFilters, surface],
   );
 
   const detailRow = useMemo(
@@ -597,7 +687,6 @@ export function ReviewScreen({
     selectSets,
     selected,
     selectedSetIds,
-    setSearch,
   } = surface;
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -626,9 +715,9 @@ export function ReviewScreen({
           clearSetSelection();
           return;
         }
-        if (surface.search !== "" || treeSearch !== "") {
+        if (paneFiltered || treeSearch !== "") {
           event.preventDefault();
-          setSearch("");
+          resetPaneFilters();
           setTreeSearch("");
         }
         return;
@@ -645,15 +734,15 @@ export function ReviewScreen({
     clearSelection,
     clearSetSelection,
     expandedSets,
+    paneFiltered,
     paneOrder,
     paneSetOrder,
+    resetPaneFilters,
     selectAllVisible,
     selectSets,
     selected,
     selectedSetIds,
-    setSearch,
     surface.mode,
-    surface.search,
     treeSearch,
   ]);
 
@@ -661,11 +750,7 @@ export function ReviewScreen({
   if (groups.isLoading) {
     return (
       <div className="space-y-5">
-        <ScreenHeader
-          eyebrow={t("stage.position", { current: 3, total: 4 })}
-          title={t("review.title")}
-          subtitle={t("review.subtitle")}
-        />
+        <ScreenHeader title={t("review.title")} subtitle={t("review.subtitle")} />
         <StateView
           variant="loading"
           title={t("review.catalog.loading")}
@@ -679,11 +764,7 @@ export function ReviewScreen({
     const failure = extractErrorMessage(groups.error, t("review.stacksFailed"));
     return (
       <div className="space-y-5">
-        <ScreenHeader
-          eyebrow={t("stage.position", { current: 3, total: 4 })}
-          title={t("review.title")}
-          subtitle={t("review.subtitle")}
-        />
+        <ScreenHeader title={t("review.title")} subtitle={t("review.subtitle")} />
         <StateView
           variant="error"
           title={failure.message}
@@ -696,18 +777,41 @@ export function ReviewScreen({
   }
 
   return (
-    <div className="space-y-4">
-      <ScreenHeader
-        eyebrow={t("stage.position", { current: 3, total: 4 })}
-        title={t("review.title")}
-        subtitle={t("review.subtitle")}
-        actions={
-          onOpenPlan && (
-            <Button data-open-plan variant="outline" size="sm" onClick={onOpenPlan}>
-              {t("review.showPlanSummary")}
-            </Button>
-          )
-        }
+    <div className="fill-screen flex flex-col gap-3">
+      {/* One line: what this is, what it would do, and the way to redo it. */}
+      <header className="-mb-1 flex items-center gap-3">
+        <h1
+          id="current-stage-heading"
+          className="shrink-0 text-base font-semibold leading-tight text-foreground"
+        >
+          {t("review.title")}
+        </h1>
+        <p className="min-w-0 flex-1 truncate text-xs text-muted-foreground" title={summary}>
+          {summary}
+        </p>
+        {onRecalculate && (
+          <Button
+            variant="outline"
+            size="sm"
+            className="shrink-0"
+            onClick={() => {
+              if (surface.decisions.size > 0 || surface.tagEdits.size > 0) setAskRecalculate(true);
+              else onRecalculate(false);
+            }}
+          >
+            {t("plan.recalculate")}
+          </Button>
+        )}
+      </header>
+
+      <RecalculateDialog
+        open={askRecalculate}
+        decided={surface.decisions.size}
+        onClose={() => setAskRecalculate(false)}
+        onConfirm={(reset) => {
+          setAskRecalculate(false);
+          onRecalculate?.(reset);
+        }}
       />
 
       {(planPersistenceState === "error" || surface.persistenceState === "error") && (
@@ -751,70 +855,84 @@ export function ReviewScreen({
         />
       )}
 
-      <section className="overflow-hidden rounded-window border border-border bg-card">
-        <div
-          className="flex h-12 items-end gap-1 border-b border-border px-3"
-          role="tablist"
-          aria-label={t("review.mode")}
-        >
-          {(
-            [
-              ["browse", t("review.mode.browse")],
-              ["resolve", t("review.mode.resolve")],
-            ] as const
-          ).map(([mode, label]) => {
-            const selected = surface.mode === mode;
-            return (
-              <button
-                key={mode}
-                id={`review-tab-${mode}`}
-                type="button"
-                role="tab"
-                aria-selected={selected}
-                aria-controls="review-workbench-panel"
-                tabIndex={selected ? 0 : -1}
-                onClick={() => surface.setMode(mode as ReviewMode)}
-                onKeyDown={(event) => {
-                  if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
-                  event.preventDefault();
-                  const nextMode: ReviewMode = mode === "browse" ? "resolve" : "browse";
-                  surface.setMode(nextMode);
-                  window.requestAnimationFrame(() => {
-                    document.getElementById(`review-tab-${nextMode}`)?.focus();
-                  });
-                }}
-                className={cn(
-                  "relative flex h-[47px] items-center gap-2 px-3 text-xs font-semibold transition-colors",
-                  "after:absolute after:inset-x-2 after:bottom-[-1px] after:h-0.5 after:bg-transparent",
-                  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                  selected
-                    ? "text-foreground after:bg-primary"
-                    : "text-muted-foreground hover:text-foreground",
-                )}
-              >
-                {label}
-                {mode === "resolve" && (
-                  <span
-                    className={cn(
-                      "min-w-5 rounded-panel px-2 py-0.5 text-center text-3xs tabular-nums",
-                      stats.outstanding > 0
-                        ? "bg-tint-primary text-primary"
-                        : "bg-tint-success text-success",
-                    )}
-                  >
-                    {stats.outstanding}
-                  </span>
-                )}
-              </button>
-            );
-          })}
+      <UnscannedPaths result={result} />
+
+      <section className="fill-pane overflow-hidden rounded-window border border-border bg-card">
+        <div className="flex h-10 shrink-0 items-end border-b border-border px-3">
+          <div
+            className="flex h-10 shrink-0 items-end gap-1"
+            role="tablist"
+            aria-label={t("review.mode")}
+          >
+            {(
+              [
+                ["browse", t("review.mode.browse")],
+                ["resolve", t("review.mode.resolve")],
+              ] as const
+            ).map(([mode, label]) => {
+              const selected = surface.mode === mode;
+              return (
+                <button
+                  key={mode}
+                  id={`review-tab-${mode}`}
+                  type="button"
+                  role="tab"
+                  aria-selected={selected}
+                  aria-controls="review-workbench-panel"
+                  tabIndex={selected ? 0 : -1}
+                  onClick={() => {
+                    // Opening the queue moves the focus into it; pressing its tab
+                    // once more has to do the same, or the number keys go quiet.
+                    if (selected) {
+                      document
+                        .querySelector<HTMLElement>("[data-review-queue]")
+                        ?.focus({ preventScroll: true });
+                    } else surface.setMode(mode as ReviewMode);
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+                    event.preventDefault();
+                    const nextMode: ReviewMode = mode === "browse" ? "resolve" : "browse";
+                    surface.setMode(nextMode);
+                    window.requestAnimationFrame(() => {
+                      document.getElementById(`review-tab-${nextMode}`)?.focus();
+                    });
+                  }}
+                  className={cn(
+                    "relative flex h-[39px] items-center gap-2 px-3 text-xs font-semibold transition-colors",
+                    "after:absolute after:inset-x-2 after:bottom-[-1px] after:h-0.5 after:bg-transparent",
+                    "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                    selected
+                      ? "text-foreground after:bg-primary"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  {label}
+                  {mode === "resolve" && (
+                    <span
+                      className={cn(
+                        "min-w-5 rounded-control px-2 py-0.5 text-center text-3xs font-semibold tabular-nums",
+                        stats.outstanding > 0
+                          ? "bg-tint-warning text-warning"
+                          : "bg-tint-success text-success",
+                      )}
+                    >
+                      {stats.outstanding > 0
+                        ? t("review.mode.open", { count: stats.outstanding })
+                        : t("review.mode.allDecided")}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
         </div>
 
         <div
           id="review-workbench-panel"
           role="tabpanel"
           aria-labelledby={`review-tab-${surface.mode}`}
-          className="bg-background"
+          className="flex min-h-0 flex-1 flex-col bg-background"
         >
           {groups.partialIndex && (
             <StateView
@@ -851,6 +969,7 @@ export function ReviewScreen({
             />
           ) : surface.mode === "resolve" ? (
             <ResolveQueue
+              sizeOf={(row) => dimensions(comparableFor(row))}
               queue={queue}
               allSets={allSets}
               current={currentSet}
@@ -864,7 +983,7 @@ export function ReviewScreen({
               onResetMany={surface.clearDecisions}
               onResetAll={() =>
                 surface.clearDecisions(
-                  allSets.filter((entry) => !entry.hasBaseline).map((entry) => entry.id),
+                  queue.filter((entry) => !entry.hasBaseline).map((entry) => entry.id),
                 )
               }
               onComparePair={(a, b) => openCompare([a, b])}
@@ -873,8 +992,8 @@ export function ReviewScreen({
               onBackToBrowse={() => surface.setMode("browse")}
               rule={surface.keepPolicy}
               onRule={surface.setKeepPolicy}
-              proposalCount={surface.proposals.size}
-              onAcceptAllProposals={surface.acceptAllProposals}
+              proposalCount={openProposals.size}
+              onAcceptAllProposals={() => surface.acceptProposals(openProposals)}
               selectedSetIds={surface.selectedSetIds}
               onToggleSetSelection={surface.toggleSetSelection}
               onSelectSets={surface.selectSets}
@@ -884,10 +1003,24 @@ export function ReviewScreen({
               destinationRoot={config.target_directory}
               sort={surface.sort}
               onSort={surface.setSort}
+              onResetFilters={setsFiltered ? resetSetFilters : undefined}
+              filters={
+                <SetFilters
+                  search={setSearchText}
+                  onSearch={setSetSearchText}
+                  state={setState}
+                  onState={setSetState}
+                  kind={setKind}
+                  onKind={setSetKind}
+                  shown={queue.length}
+                  total={allSets.length}
+                  onReset={setsFiltered ? resetSetFilters : undefined}
+                />
+              }
             />
           ) : (
-            <div className="grid min-h-[32rem] min-w-0 lg:grid-cols-[17rem_minmax(0,1fr)]">
-              <div className="min-w-0 overflow-hidden border-b border-border bg-card lg:sticky lg:top-0 lg:self-start lg:border-b-0 lg:border-r">
+            <div className="grid min-h-0 min-w-0 flex-1 md:grid-cols-[13rem_minmax(0,1fr)] md:grid-rows-[minmax(0,1fr)] lg:grid-cols-[17rem_minmax(0,1fr)]">
+              <div className="min-h-0 min-w-0 border-b border-border bg-card md:border-b-0 md:border-r">
                 <DestinationTree
                   root={tree}
                   destinationRoot={config.target_directory}
@@ -905,9 +1038,9 @@ export function ReviewScreen({
                 />
               </div>
 
-              <div className="min-w-0">
+              <div className="flex min-h-0 min-w-0 flex-col">
                 {/* Breadcrumbs and tree selection share one path. */}
-                <div className="flex min-h-[3.25rem] flex-wrap items-center gap-2 border-b border-border bg-card px-3 py-2">
+                <div className="flex min-h-[3.25rem] shrink-0 flex-wrap items-center gap-2 border-b border-border bg-card px-3 py-2">
                   {/* Its own line below `sm`. The trail asked for 12rem and
                       the toolbar beside it for a search field and two selects
                       that will not shrink; on a 360px window the two claims
@@ -915,7 +1048,7 @@ export function ReviewScreen({
                       of the trail's first crumb. */}
                   <nav
                     aria-label={t("review.browse.trail")}
-                    className="flex min-w-0 basis-full items-center gap-1 overflow-hidden font-mono text-3xs sm:min-w-[12rem] sm:flex-1 sm:basis-auto"
+                    className="flex min-w-0 basis-full items-center gap-1 overflow-hidden text-xs lg:min-w-[8rem] lg:flex-1 lg:basis-0"
                   >
                     <button
                       type="button"
@@ -951,6 +1084,15 @@ export function ReviewScreen({
                   <ReviewToolbar
                     search={surface.search}
                     onSearch={surface.setSearch}
+                    filters={
+                      <PaneFilters
+                        media={media}
+                        onMedia={setMedia}
+                        show={show}
+                        onShow={setShow}
+                        onReset={paneFiltered ? resetPaneFilters : undefined}
+                      />
+                    }
                     view={surface.view}
                     onView={surface.setView}
                     sort={surface.sort}
@@ -982,16 +1124,9 @@ export function ReviewScreen({
                   />
                 </div>
 
-                <div className="space-y-2 p-2">
-                  <div
-                    className="flex flex-wrap items-center justify-between gap-2 px-1"
-                    data-browse-placement
-                  >
-                    <p className="min-w-0 flex-1 text-3xs text-muted-foreground">
-                      {t("review.browse.livePlacement")}
-                    </p>
-                  </div>
+                <div className="flex min-h-0 flex-1 flex-col">
                   <BrowseDecisionBar
+                    allSets={allSets}
                     openSets={openSets}
                     proposalCount={surface.proposals.size}
                     undecidedCount={stats.undecided}
@@ -999,7 +1134,7 @@ export function ReviewScreen({
                     ruleLabel={t(`config.keeper.${surface.keepPolicy}`)}
                     onRule={surface.setKeepPolicy}
                     onAcceptAll={() => {
-                      surface.acceptAllProposals();
+                      surface.acceptProposals();
                     }}
                     selectedSets={selectedSets}
                     keepSourceByRule={keepSourceByRule}
@@ -1008,6 +1143,7 @@ export function ReviewScreen({
                       surface.markManyNotDuplicates(ids);
                     }}
                     onReviewSelected={() => openResolveAt([...surface.selectedSetIds][0] ?? null)}
+                    onReviewSets={() => openResolveAt(null)}
                     onClearSelection={surface.clearSetSelection}
                     onClearDecisions={surface.clearDecisions}
                   />
@@ -1015,19 +1151,15 @@ export function ReviewScreen({
                   {paneEntries.length === 0 ? (
                     <StateView
                       variant="empty"
-                      title={
-                        needle === ""
-                          ? t("review.browse.folderEmpty")
-                          : t("review.browse.searchMatchesNothing", {
-                              query: surface.search.trim(),
-                            })
-                      }
+                      title={t(
+                        paneFiltered ? "review.browse.filterEmpty" : "review.browse.folderEmpty",
+                      )}
                       action={
-                        needle === "" ? undefined : (
-                          <Button variant="outline" size="sm" onClick={() => surface.setSearch("")}>
-                            {t("review.browse.clearSearch")}
+                        paneFiltered ? (
+                          <Button variant="outline" size="sm" onClick={resetPaneFilters}>
+                            {t("filter.reset")}
                           </Button>
-                        )
+                        ) : undefined
                       }
                     />
                   ) : (
@@ -1058,7 +1190,6 @@ export function ReviewScreen({
                       onKeepAll={keepAll}
                       onCompare={compareSet}
                       destinationRoot={config.target_directory}
-                      embedded
                     />
                   )}
                 </div>
@@ -1119,24 +1250,21 @@ export function ReviewScreen({
         <CompareModal
           a={comparedPair.a}
           b={comparedPair.b}
-          keeperId={comparing.keeperId}
+          keeperId={comparedKeeperId}
           setId={comparing.setId}
           setMemberCount={comparing.members.length}
           recommendedId={comparing.recommendedId}
-          recommendedLabel={comparing.recommendedLabel}
-          recommendationReason={comparing.recommendationReason}
           decisionLocked={comparing.decisionLocked}
           onClose={() => setComparing(null)}
           saving={surface.persistenceState === "saving"}
           saveError={surface.persistenceError}
           onRetrySave={surface.retryPersistence}
           onKeep={(memberId) => {
-            if (comparing.setId) surface.chooseKeeper(comparing.setId, memberId);
-            setComparing((current) => (current ? { ...current, keeperId: memberId } : null));
+            const path = comparedPair.members.find(({ file }) => file.id === memberId)?.file.path;
+            if (comparing.setId && path) chooseKeeperBySource(comparing.setId, path);
           }}
           onKeepBoth={() => {
             if (comparing.setId) keepAll(comparing.setId);
-            setComparing((current) => (current ? { ...current, keeperId: null } : null));
           }}
           onOpenDetail={(path) => {
             setComparing(null);
@@ -1151,18 +1279,14 @@ export function ReviewScreen({
           }
           letterA={comparedPair.letterA}
           letterB={comparedPair.letterB}
-          comparisonPosition={
-            comparedPair.total > 1
+          contest={
+            comparing.contest
               ? {
-                  index: Math.min(comparing.pairIndex, comparedPair.total - 1),
-                  total: comparedPair.total,
-                  pairs: comparedPair.pairs,
-                  onPrevious: () => moveComparison(-1),
-                  onNext: () => moveComparison(1),
-                  onSelect: (index: number) =>
-                    setComparing((current) =>
-                      current === null ? current : { ...current, pairIndex: index },
-                    ),
+                  members: comparedPair.members,
+                  compared: comparing.contest.compared,
+                  onBetter: (path) =>
+                    updateContest((contest, members) => answerContest(contest, members, path)),
+                  onShow: (path) => updateContest((contest) => showInContest(contest, path)),
                 }
               : null
           }

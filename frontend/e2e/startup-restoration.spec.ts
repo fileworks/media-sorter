@@ -56,9 +56,7 @@ for (const stop of ["plan", "review"] as const) {
         "aria-current",
         "step",
       );
-      await expect(page.locator("#current-stage-heading")).toHaveText(
-        stop === "plan" ? "Plan calculated" : "Check the plan",
-      );
+      await expect(page.locator("#current-stage-heading")).toHaveText("Review the result");
       const headings = await page.evaluate(
         () => (window as unknown as { initialHeadings: string[] }).initialHeadings,
       );

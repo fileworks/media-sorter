@@ -52,6 +52,16 @@ describe("report filter parity with the executor", () => {
     expect(phantom, "these can never match a row, so their tab silently under-counts").toEqual([]);
   });
 
+  it("groups the statuses exactly as the history counts them", () => {
+    const tabs = Object.fromEntries(
+      REPORT_FILTER_TABS.flatMap(({ id, statuses }) =>
+        statuses === null ? [] : [[id, [...statuses].sort()]],
+      ),
+    );
+    const { skipped, attention, ...same } = contract.operation_record_groups;
+    expect(tabs).toEqual({ ...same, kept: skipped, failed: attention });
+  });
+
   it("puts each status in at most one tab", () => {
     const seen = new Map<string, string>();
     for (const tab of REPORT_FILTER_TABS) {

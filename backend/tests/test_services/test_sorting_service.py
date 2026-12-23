@@ -98,6 +98,9 @@ def test_unmatched_companions_make_the_terminal_outcome_actionable() -> None:
 
     assert _operation_outcome(stats, cancelled=False) == "completed_with_warnings"
 
+    dates = {**stats, "unmatched_companions": 0, "uncorrected_dates": 1}
+    assert _operation_outcome(dates, cancelled=False) == "completed_with_warnings"
+
 
 @pytest.mark.asyncio
 async def test_review_only_configuration_plans_no_transfer_or_mutation(tmp_path: Path) -> None:

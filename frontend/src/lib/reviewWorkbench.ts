@@ -346,18 +346,8 @@ export type KeeperRankingRung =
 
 export interface KeeperRanking {
   memberId: string;
-  /** The rule the selected policy tries first, whether or not it breaks the tie. */
-  primaryRung: KeeperRankingRung;
   /** The first ordered criterion that left only the selected member. */
   decisiveRung: KeeperRankingRung;
-  /** Every criterion actually consulted, with each compared member's raw fact. */
-  trace: KeeperCriterionTrace[];
-}
-
-export interface KeeperCriterionTrace {
-  rung: KeeperRankingRung;
-  values: Record<string, number | string | null>;
-  contendersAfter: number;
 }
 
 /**
@@ -365,7 +355,7 @@ export interface KeeperCriterionTrace {
  *
  * The explanation must not independently reimplement the policy: if selection
  * and prose each sort the members, one can drift while both test green. This
- * trace is therefore the source for both the selected id and the UI rationale.
+ * ranking is therefore the source for both the selected id and the UI rationale.
  */
 export function keeperRanking(group: DuplicateGroup, policy: KeeperPolicyId): KeeperRanking | null {
   const keepable = group.keepable_member_ids;
@@ -440,7 +430,6 @@ export function keeperRanking(group: DuplicateGroup, policy: KeeperPolicyId): Ke
   interface Criterion {
     rung: KeeperRankingRung;
     value: (member: GroupMember) => number | string;
-    display: (member: GroupMember) => number | string | null;
   }
 
   const best = (
@@ -460,17 +449,9 @@ export function keeperRanking(group: DuplicateGroup, policy: KeeperPolicyId): Ke
     const winner = sorted[0];
     let contenders = [...pool];
     let decisiveRung = criteria[criteria.length - 1].rung;
-    const trace: KeeperCriterionTrace[] = [];
     for (const criterion of criteria) {
       const winningValue = criterion.value(winner);
       contenders = contenders.filter((member) => criterion.value(member) === winningValue);
-      trace.push({
-        rung: criterion.rung,
-        values: Object.fromEntries(
-          pool.map((member) => [member.member_id, criterion.display(member)]),
-        ),
-        contendersAfter: contenders.length,
-      });
       if (contenders.length === 1) {
         decisiveRung = criterion.rung;
         break;
@@ -478,9 +459,7 @@ export function keeperRanking(group: DuplicateGroup, policy: KeeperPolicyId): Ke
     }
     return {
       memberId: winner.member_id,
-      primaryRung: criteria[0].rung,
       decisiveRung,
-      trace,
     };
   };
 
@@ -491,15 +470,14 @@ export function keeperRanking(group: DuplicateGroup, policy: KeeperPolicyId): Ke
       // fewest copy marks, then shallowest path, then oldest, then largest, then
       // identity. An unknown mtime sorts last rather than reading as zero.
       return best(members, [
-        { rung: "copy_markers", value: copyMarks, display: copyMarks },
-        { rung: "path_depth", value: depth, display: depth },
+        { rung: "copy_markers", value: copyMarks },
+        { rung: "path_depth", value: depth },
         {
           rung: "oldest_modified",
           value: (m) => modified(m) ?? Number.POSITIVE_INFINITY,
-          display: modified,
         },
-        { rung: "largest_size", value: (m) => -size(m), display: size },
-        { rung: "stable_identity", value: identity, display: (m) => m.relative_path },
+        { rung: "largest_size", value: (m) => -size(m) },
+        { rung: "stable_identity", value: identity },
       ]);
     case "best_quality":
       // Most pixels, then most bytes. Unlike `highest_resolution` it does not
@@ -507,54 +485,49 @@ export function keeperRanking(group: DuplicateGroup, policy: KeeperPolicyId): Ke
       // full of files no parser handles, and refusing them all would leave the
       // common case undecided.
       return best(members, [
-        { rung: "pixel_count", value: (m) => -(pixels(m) ?? 0), display: pixels },
-        { rung: "largest_size", value: (m) => -size(m), display: size },
+        { rung: "pixel_count", value: (m) => -(pixels(m) ?? 0) },
+        { rung: "largest_size", value: (m) => -size(m) },
         {
           rung: "newest_modified",
           value: (m) => -(modified(m) ?? 0),
-          display: modified,
         },
-        { rung: "stable_identity", value: identity, display: (m) => m.relative_path },
+        { rung: "stable_identity", value: identity },
       ]);
     case "largest":
       return best(members, [
-        { rung: "largest_size", value: (m) => -size(m), display: size },
+        { rung: "largest_size", value: (m) => -size(m) },
         {
           rung: "newest_modified",
           value: (m) => -(modified(m) ?? 0),
-          display: modified,
         },
-        { rung: "stable_identity", value: identity, display: (m) => m.relative_path },
+        { rung: "stable_identity", value: identity },
       ]);
     case "smallest":
       return best(members, [
-        { rung: "smallest_size", value: size, display: size },
+        { rung: "smallest_size", value: size },
         {
           rung: "newest_modified",
           value: (m) => -(modified(m) ?? 0),
-          display: modified,
         },
-        { rung: "stable_identity", value: identity, display: (m) => m.relative_path },
+        { rung: "stable_identity", value: identity },
       ]);
     case "longest_filename":
       return best(members, [
         {
           rung: "longest_filename",
           value: (m) => -filename(m).length,
-          display: (m) => filename(m).length,
         },
-        { rung: "largest_size", value: (m) => -size(m), display: size },
-        { rung: "stable_identity", value: identity, display: (m) => m.relative_path },
+        { rung: "largest_size", value: (m) => -size(m) },
+        { rung: "stable_identity", value: identity },
       ]);
     case "shortest_filename":
       return best(members, [
         {
           rung: "shortest_filename",
           value: (m) => filename(m).length,
-          display: (m) => filename(m).length,
         },
-        { rung: "largest_size", value: (m) => -size(m), display: size },
-        { rung: "stable_identity", value: identity, display: (m) => m.relative_path },
+        { rung: "largest_size", value: (m) => -size(m) },
+        { rung: "stable_identity", value: identity },
       ]);
     case "newest":
     case "oldest": {
@@ -565,10 +538,9 @@ export function keeperRanking(group: DuplicateGroup, policy: KeeperPolicyId): Ke
         {
           rung: policy === "newest" ? "newest_modified" : "oldest_modified",
           value: (m) => sign * (modified(m) ?? 0),
-          display: modified,
         },
-        { rung: "largest_size", value: (m) => -size(m), display: size },
-        { rung: "stable_identity", value: identity, display: (m) => m.relative_path },
+        { rung: "largest_size", value: (m) => -size(m) },
+        { rung: "stable_identity", value: identity },
       ]);
     }
     case "highest_resolution": {
@@ -576,9 +548,9 @@ export function keeperRanking(group: DuplicateGroup, policy: KeeperPolicyId): Ke
       // Refuse rather than guess: one unreadable file must not be ranked last.
       if (measured.length !== members.length || measured.length === 0) return null;
       return best(measured, [
-        { rung: "pixel_count", value: (m) => -(pixels(m) ?? 0), display: pixels },
-        { rung: "largest_size", value: (m) => -size(m), display: size },
-        { rung: "stable_identity", value: identity, display: (m) => m.relative_path },
+        { rung: "pixel_count", value: (m) => -(pixels(m) ?? 0) },
+        { rung: "largest_size", value: (m) => -size(m) },
+        { rung: "stable_identity", value: identity },
       ]);
     }
     default:
@@ -626,6 +598,7 @@ export interface ComparableFile {
   destination?: string | null;
   plannedStatus?: string | null;
   coveredBy?: "reference" | "destination" | null;
+  coveredPath?: string | null;
   /** The run could not carry out a decision to keep this copy. */
   cannotKeep?: boolean;
 }
@@ -643,6 +616,17 @@ export function comparableFromMember(
     confidence: member.evidence.confidence,
     protected: member.role === "reference",
   };
+}
+
+/** Measured pixel dimensions, or null when either side is unknown. */
+export function dimensions(file: ComparableFile): { width: number; height: number } | null {
+  if (file.facts === null) return null;
+  const { width, height } = file.facts;
+  if (!width.known || !height.known) return null;
+  const values = { width: Number(width.value), height: Number(height.value) };
+  return values.width > 0 && values.height > 0 && Object.values(values).every(Number.isFinite)
+    ? values
+    : null;
 }
 
 /** A known fact, wrapped in the shape the fact table reads. */
@@ -674,6 +658,7 @@ export function comparableFromRow(row: {
   destination?: string | null;
   status?: string;
   coveredBy?: "reference" | "destination" | null;
+  coveredPath?: string | null;
 }): ComparableFile {
   return {
     id: row.source,
@@ -700,21 +685,8 @@ export function comparableFromRow(row: {
     destination: row.destination ?? null,
     plannedStatus: row.status ?? null,
     coveredBy: row.coveredBy ?? null,
+    coveredPath: row.coveredPath ?? null,
   };
-}
-
-/**
- * Every unordered pair of `count` items, as index pairs, in a stable order.
- *
- * `(0,1), (0,2), (1,2)` for three — the order a person would list them in, and
- * the order the pair stepper walks.
- */
-export function pairsOf(count: number): Array<[number, number]> {
-  const pairs: Array<[number, number]> = [];
-  for (let first = 0; first < count; first += 1) {
-    for (let second = first + 1; second < count; second += 1) pairs.push([first, second]);
-  }
-  return pairs;
 }
 
 /**
@@ -722,14 +694,8 @@ export function pairsOf(count: number): Array<[number, number]> {
  *
  * The comparison used to letter the *sides of the screen* — whatever was on the
  * left was "A". In a set of two that is harmless, because the left side is
- * always the same copy. Past two it is actively wrong: stepping from the first
- * pair to the second silently redefined "A", so the badge over the image, the
- * keep radio and the facts column all changed meaning while the reader was
- * mid-comparison and nothing said so.
- *
- * The letter belongs to the copy for as long as the set is open. "Pair 2 of 3"
- * is then also readable as "A ↔ C", and which two of the four you have already
- * looked at is a question the screen can answer.
+ * always the same copy. Past two, the same copy would be renamed whenever it
+ * changed sides, so the letter belongs to the copy while its set is open.
  */
 export function memberLetter(index: number): string {
   const letter = String.fromCharCode(65 + (index % 26));

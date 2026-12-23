@@ -55,11 +55,7 @@ export function ReviewPlanLifecycle({
 
   return (
     <div>
-      <ScreenHeader
-        eyebrow={t("stage.position", { current: 3, total: 4 })}
-        title={t("stage.plan.label")}
-        subtitle={t("stage.review.planHelp")}
-      />
+      <ScreenHeader title={t("review.title")} subtitle={t("stage.review.planHelp")} />
       {failure ? (
         <StateView
           variant="error"
@@ -71,13 +67,11 @@ export function ReviewPlanLifecycle({
         />
       ) : (
         <StateView
-          // A cancelled stage was not blocked: the user stopped it, and nothing
-          // is standing in the way of starting again. Swapping only the strings
-          // left it painted as a warning and announced as one.
-          variant={cancelled ? "cancelled" : "blocked"}
+          // Not calculated yet is where everybody starts, not a warning.
+          variant={cancelled ? "cancelled" : "empty"}
           layout="page"
           title={cancelled ? t("stage.review.cancelled") : t("stage.review.planNeeded")}
-          detail={cancelled ? t("stage.review.cancelledHelp") : t("stage.gate.plan")}
+          detail={cancelled ? t("stage.review.cancelledHelp") : undefined}
           action={
             <Button size="sm" onClick={onRetry}>
               {t("preview.action")}

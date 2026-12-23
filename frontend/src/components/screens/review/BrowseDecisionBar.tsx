@@ -13,7 +13,7 @@
  * there is one behaviour and two doors to it.
  */
 import { useState } from "react";
-import { FiCheckCircle } from "react-icons/fi";
+import { FiAlertCircle } from "react-icons/fi";
 
 import {
   AcceptRecommendationsDialog,
@@ -26,6 +26,7 @@ import type { SetEntry } from "@/lib/reviewBrowse";
 import type { KeeperPolicyId } from "@/types/api";
 
 export function BrowseDecisionBar({
+  allSets,
   openSets,
   proposalCount,
   undecidedCount,
@@ -38,9 +39,12 @@ export function BrowseDecisionBar({
   onKeepMany,
   onKeepAllMany,
   onReviewSelected,
+  onReviewSets,
   onClearSelection,
   onClearDecisions,
 }: {
+  /** Every set of the plan. */
+  allSets: readonly SetEntry[];
   /** Sets with no binding decision, whether or not the rule can rank them. */
   openSets: readonly SetEntry[];
   /** Of those, the ones the rule ranks — what accepting would decide. */
@@ -58,6 +62,7 @@ export function BrowseDecisionBar({
   onKeepMany: (choices: readonly { setId: string; source: string }[]) => void;
   onKeepAllMany: (setIds: readonly string[]) => void;
   onReviewSelected: () => void;
+  onReviewSets: () => void;
   onClearSelection: () => void;
   onClearDecisions: (ids: readonly string[]) => void;
 }) {
@@ -72,20 +77,16 @@ export function BrowseDecisionBar({
         <div
           role="group"
           aria-label={t("review.browse.decisions")}
-          className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-panel border border-suggest/40 bg-tint-suggest px-3 py-2"
+          className="flex flex-wrap items-center gap-2 border-b border-warning/40 bg-tint-warning px-4 py-2"
         >
-          <FiCheckCircle className="h-4 w-4 shrink-0 text-suggest" aria-hidden />
-          <div className="mr-auto min-w-0">
-            <p className="text-xs font-semibold text-foreground">
-              {tCount("review.browse.openSets", openCount)}
-            </p>
-            <p className="mt-0.5 text-3xs text-muted-foreground">
-              {proposalCount > 0
-                ? t("review.browse.recommendedBy", { count: proposalCount, rule: ruleLabel })
-                : t("review.browse.noRecommendations")}
-              {undecidedCount > 0 && ` · ${tCount("review.browse.needAPerson", undecidedCount)}`}
-            </p>
-          </div>
+          <FiAlertCircle className="h-4 w-4 shrink-0 text-warning" aria-hidden />
+          <p className="mr-auto min-w-0 text-xs font-medium text-foreground">
+            {tCount("review.browse.openSets", openCount)}
+            {undecidedCount > 0 && ` · ${tCount("review.browse.needAPerson", undecidedCount)}`}
+          </p>
+          <Button size="sm" onClick={onReviewSets}>
+            {t("review.browse.reviewSets")}
+          </Button>
           <Button
             size="sm"
             variant="suggest"
@@ -105,7 +106,7 @@ export function BrowseDecisionBar({
         <div
           role="group"
           aria-label={tCount("review.setSelection.count", selectedSets.length)}
-          className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-panel border border-primary/40 bg-tint-primary px-3 py-2"
+          className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-border bg-tint-primary px-4 py-2"
         >
           <SelectedSetActions
             sets={selectedSets}
@@ -119,8 +120,8 @@ export function BrowseDecisionBar({
 
       <AcceptRecommendationsDialog
         open={bulkScope === "recommendations"}
+        allSets={allSets}
         openSets={openSets}
-        proposalCount={proposalCount}
         rule={rule}
         ruleLabel={ruleLabel}
         onRule={onRule}
@@ -129,6 +130,7 @@ export function BrowseDecisionBar({
       />
       <SelectionDecisionsDialog
         open={bulkScope === "selection"}
+        allSets={allSets}
         sets={selectedSets}
         rule={rule}
         ruleLabel={ruleLabel}

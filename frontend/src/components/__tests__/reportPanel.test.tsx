@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { ReportPanel } from "@/components/ReportPanel";
@@ -148,15 +148,75 @@ describe("run scope in reports", () => {
 
     expect(screen.getByText(translate("en", "report.unit.primary"))).toBeTruthy();
     expect(
-      screen.getByText(
-        translate("en", "report.unit.companion", {
-          role: "Unknown companion role (xmp_sidecar)",
-        }),
-      ),
+      screen.getByText("Companion: Unknown companion role (xmp_sidecar) · Belongs to IMG_0001.jpg"),
     ).toBeTruthy();
-    expect(screen.getAllByText(/Main photo\/video: IMG_0001\.jpg/)).toHaveLength(2);
     expect(screen.getByText("The primary changed; this sidecar was retained.")).toBeTruthy();
-    expect(screen.getByText("/library/sorted/2026/IMG_0001.xmp")).toBeTruthy();
+    expect(screen.getAllByText("2026/")[0].title).toBe("/library/sorted/2026/IMG_0001.jpg");
     expect(screen.getByText(translate("en", "report.status.incompleteUnit"))).toBeTruthy();
+  });
+});
+
+describe("filtering a report", () => {
+  const file = (id: string, over: Partial<OperationReport["files"][number]>) =>
+    ({
+      id,
+      operation_id: "operation-1",
+      source_path: `/library/phone/${id}`,
+      dest_path: null,
+      extracted_date: "2024-01-01",
+      metadata_source: "exif",
+      action: "copy",
+      status: "success",
+      error_message: null,
+      file_size: 10,
+      file_type: "",
+      tags: [],
+      ...over,
+    }) as OperationReport["files"][number];
+
+  const renderFiles = () =>
+    render(
+      <I18nProvider initialLocale="en">
+        <ReportPanel
+          report={{
+            ...REPORT,
+            files: [
+              file("a.jpg", { camera_model: "Fuji" }),
+              file("b.JPG", { extracted_date: "2022-01-01", tags: ["beach"] }),
+              file("c.mp4", { status: "duplicate" }),
+              file("d.jpg", { status: "kept_in_place", camera_model: "unknown" }),
+            ],
+          }}
+        />
+      </I18nProvider>,
+    );
+  const listed = () =>
+    within(screen.getByRole("table"))
+      .getAllByRole("row")
+      .slice(1)
+      .map((row) => within(row).getAllByRole("cell")[0].firstElementChild?.textContent);
+
+  it("opens exactly the files a number counts", () => {
+    renderFiles();
+    expect(listed()).toHaveLength(4);
+    fireEvent.click(screen.getByRole("button", { name: /^Sorted\s*2$/ }));
+    expect(listed()).toEqual(["a.jpg", "b.JPG"]);
+    fireEvent.click(screen.getByRole("button", { name: /^Left in place\s*1$/ }));
+    expect(listed()).toEqual(["d.jpg"]);
+  });
+
+  it("combines charts, dropdowns and search, and resets them together", () => {
+    renderFiles();
+    fireEvent.click(screen.getByRole("button", { name: "2024: 3" }));
+    expect(listed()).toEqual(["a.jpg", "c.mp4", "d.jpg"]);
+    fireEvent.click(screen.getByRole("button", { name: "Filter: File" }));
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "JPEG" }));
+    expect(listed()).toEqual(["a.jpg", "d.jpg"]);
+    fireEvent.change(screen.getByRole("searchbox"), { target: { value: "FUJI" } });
+    expect(listed()).toEqual(["a.jpg"]);
+    fireEvent.click(screen.getByRole("button", { name: translate("en", "filter.reset") }));
+    expect(listed()).toHaveLength(4);
+    fireEvent.change(screen.getByRole("searchbox"), { target: { value: "beach" } });
+    expect(listed()).toEqual(["b.JPG"]);
   });
 });

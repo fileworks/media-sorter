@@ -13,14 +13,15 @@
  * the list is not one of them: a selection is decided in the strip, so both
  * halves of that gesture belong there.
  */
-import { FiArrowRight, FiCheck, FiFilter } from "react-icons/fi";
+import type { ReactNode } from "react";
+import { FiCheck, FiFilter } from "react-icons/fi";
 
-import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
+import { Menu } from "@/components/ui/menu";
 import { SortControl } from "@/components/screens/review/SortControl";
 import { useI18n } from "@/i18n/I18nContext";
+import type { useFocusedLine } from "@/hooks/useFocusedLine";
 import type { useVirtualWindow } from "@/hooks/useVirtualWindow";
-import { isDecidedState, isProposedState } from "@/lib/duplicateDecisions";
+import { isDecidedState } from "@/lib/duplicateDecisions";
 import { formatBytes } from "@/lib/formatters";
 import type { SetEntry } from "@/lib/reviewBrowse";
 import type { ReviewSort } from "@/lib/reviewSort";
@@ -46,7 +47,6 @@ function reclaimableBytes(entry: SetEntry): number | null {
 export function SetQueueList({
   sets,
   currentId,
-  openCount,
   decidedCount,
   selectedSetIds,
   onToggleSetSelection,
@@ -58,11 +58,14 @@ export function SetQueueList({
   onNextOpen,
   scopedCount,
   onClearScope,
+  filters,
   window,
+  trackFocus,
 }: {
   sets: readonly SetEntry[];
+  /** Search and filters for this list, above its order. */
+  filters?: ReactNode;
   currentId: string | null;
-  openCount: number;
   decidedCount: number;
   /** The bulk-action selection, so the list shows what a bulk action covers. */
   selectedSetIds: ReadonlySet<string>;
@@ -84,53 +87,39 @@ export function SetQueueList({
   scopedCount: number;
   onClearScope: () => void;
   window: ReturnType<typeof useVirtualWindow>;
+  trackFocus: ReturnType<typeof useFocusedLine>["trackFocus"];
 }) {
   const { t, tCount, locale } = useI18n();
   return (
-    <aside className="flex min-w-0 flex-col overflow-hidden border-b border-border bg-card lg:border-b-0 lg:border-r">
-      <div className="border-b border-border px-3 py-2">
-        <div className="flex items-center gap-2">
-          <strong className="text-xs text-foreground">{t("review.resolve.allSets")}</strong>
-          <Badge tone={openCount > 0 ? "primary" : "success"} className="ml-auto">
-            {t("review.resolve.openCount", { count: openCount })}
-          </Badge>
-        </div>
-        {/* One wrapping row, in reading order, with nothing pushed to an edge.
-            Three controls in a 17rem rail cannot all fit on one line, and an
-            `ml-auto` on the middle one made them break into a ragged stagger
-            with a lone button stranded on the right. They wrap as a group. */}
-        <div className="mt-2 flex flex-wrap items-center gap-2">
+    <aside className="flex min-h-0 min-w-0 flex-col overflow-hidden border-b border-border bg-card md:border-b-0 md:border-r">
+      <div className="space-y-2 border-b border-border px-3 py-2">
+        {filters}
+        <div className="flex items-center gap-1">
           <SortControl
             id="review-resolve-sort"
             value={sort}
             onChange={onSort}
-            className="min-w-0"
+            className="min-w-0 flex-1"
           />
-          <Button
-            size="sm"
-            variant="ghost"
-            disabled={!hasNextOpen}
-            aria-describedby={
-              hasNextOpen
-                ? undefined
-                : scopedCount > 0
-                  ? "review-nothing-open-in-selection"
-                  : "review-nothing-open"
-            }
-            onClick={onNextOpen}
-          >
-            {scopedCount > 0 ? t("review.resolve.nextInSelection") : t("review.resolve.nextOpen")}
-            <FiArrowRight className="h-3.5 w-3.5" aria-hidden />
-          </Button>
-          <Button
-            size="sm"
-            variant="ghost"
-            disabled={decidedCount === 0}
-            aria-describedby={decidedCount === 0 ? "review-nothing-decided" : undefined}
-            onClick={onResetAll}
-          >
-            {t("review.resolve.resetAll")}
-          </Button>
+          <Menu
+            label={t("review.resolve.listActions")}
+            actions={[
+              {
+                label:
+                  scopedCount > 0
+                    ? t("review.resolve.nextInSelection")
+                    : t("review.resolve.nextOpen"),
+                onSelect: onNextOpen,
+                disabled: !hasNextOpen,
+              },
+              {
+                label: t("review.resolve.resetAll"),
+                onSelect: () => onResetAll?.(),
+                disabled: decidedCount === 0 || onResetAll === undefined,
+                tone: "error",
+              },
+            ]}
+          />
         </div>
         {/* Says what the two controls above are walking, and undoes it in the
             same place. Without this the arrows silently skipping most of the
@@ -138,7 +127,7 @@ export function SetQueueList({
         {/* Stacked, not a row: at 18.5rem a sentence and a link beside it break
             into a three-line stagger. */}
         {scopedCount > 0 && (
-          <div className="mt-2 rounded-panel border border-primary/40 bg-tint-primary px-2 py-2">
+          <div className="rounded-panel border border-primary/40 bg-tint-primary px-2 py-2">
             <p className="flex items-start gap-2 text-3xs text-foreground">
               <FiFilter className="mt-px h-3 w-3 shrink-0 text-primary" aria-hidden />
               <span className="min-w-0">{tCount("review.resolve.scopeChip", scopedCount)}</span>
@@ -161,7 +150,8 @@ export function SetQueueList({
       <div
         ref={window.scrollRef}
         onScroll={window.onScroll}
-        className="max-h-[min(32rem,60dvh)] overflow-y-auto overscroll-contain lg:max-h-none lg:flex-1"
+        {...trackFocus}
+        className="max-h-[14rem] min-h-0 overflow-y-auto md:max-h-none md:flex-1"
       >
         <ul className="relative" style={{ height: window.totalSize }}>
           {window.virtualItems.map((virtual) => {
@@ -169,13 +159,13 @@ export function SetQueueList({
             if (entry === undefined) return null;
             const active = currentId === entry.id;
             const decided = entry.hasBaseline || isDecidedState(entry.decisionState);
-            const proposed = isProposedState(entry.decisionState);
             const selectable = !entry.hasBaseline;
             const selected = selectable && selectedSetIds.has(entry.id);
             const name = entry.keeper?.name ?? entry.rows[0]?.name ?? entry.id;
             return (
               <li
                 key={entry.id}
+                data-virtual-index={virtual.index}
                 className="absolute inset-x-0 h-16 p-2"
                 style={{ transform: `translateY(${virtual.start}px)` }}
               >
@@ -247,36 +237,15 @@ export function SetQueueList({
                         {t("review.stack.copies", { count: entry.rows.length })}
                         {" · "}
                         {formatBytes(reclaimableBytes(entry), { locale })}
-                        {" · "}
-                        {decided
-                          ? t("review.resolve.queueDecided")
-                          : proposed
-                            ? t("review.resolve.queueProposed")
-                            : entry.setKind === "exact"
-                              ? t("review.stack.match.exact")
-                              : entry.setKind === "similar" && entry.similarity !== null
-                                ? t("review.stack.match.similar", {
-                                    percent: entry.similarity,
-                                  })
-                                : t(`review.stack.kind.${entry.setKind}`)}
+                        {!decided && entry.setKind === "similar" && entry.similarity !== null
+                          ? ` · ${t("review.stack.match.similar", { percent: entry.similarity })}`
+                          : ""}
                       </span>
                     </span>
-                    {/* A dot is a claim on attention: this row still wants
-                      something from you. A decided set wants nothing, so it
-                      does not get one — it gets a check, which is the shape of
-                      "done" rather than a fourth colour of "look here". The two
-                      open states keep their own colours, the same two the set
-                      header and the tree use; a proposal wearing the decided
-                      green made a queue of untaken offers look finished. */}
-                    {decided ? (
-                      <FiCheck className="h-3.5 w-3.5 shrink-0 text-success/70" aria-hidden />
-                    ) : (
-                      <span
-                        aria-hidden
-                        className={cn(
-                          "h-2 w-2 rounded-full",
-                          proposed ? "bg-suggest" : "bg-primary",
-                        )}
+                    {decided && (
+                      <FiCheck
+                        className="h-3.5 w-3.5 shrink-0 text-success"
+                        aria-label={t("review.resolve.queueDecided")}
                       />
                     )}
                   </button>

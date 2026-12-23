@@ -20,8 +20,16 @@
  * set by hand. One press, no dialog, and an afternoon of choices was gone.
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { FiArrowLeft, FiArrowRight, FiCheck, FiChevronRight } from "react-icons/fi";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+import { FiArrowLeft, FiArrowRight } from "react-icons/fi";
 
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import {
@@ -33,74 +41,50 @@ import { ResolveToolbar } from "@/components/screens/review/ResolveToolbar";
 import { SetQueueList } from "@/components/screens/review/SetQueueList";
 import { Button } from "@/components/ui/button";
 import { Tooltip } from "@/components/ui/tooltip";
+import { useFocusedLine } from "@/hooks/useFocusedLine";
 import { useVirtualWindow } from "@/hooks/useVirtualWindow";
 import { useI18n } from "@/i18n/I18nContext";
-import { isDecidedState, type RationaleMessage } from "@/lib/duplicateDecisions";
-import { formatBytes, formatCount } from "@/lib/formatters";
+import { isDecidedState } from "@/lib/duplicateDecisions";
 import { isOpenSet, type SetEntry } from "@/lib/reviewBrowse";
-import type { ReviewRow } from "@/lib/reviewRows";
+import { folderTail, type ReviewRow } from "@/lib/reviewRows";
 import { sortRows, type ReviewSort } from "@/lib/reviewSort";
 import type { KeeperPolicyId } from "@/types/api";
 
-/** Derive one factual comparison note without inferring media quality. */
-function candidateNote(
-  row: ReviewRow,
-  rows: readonly ReviewRow[],
-  t: (key: string, params?: Record<string, string | number>) => string,
-  locale: string,
-): string | null {
-  const knownSizes = rows.flatMap((candidate) =>
-    candidate.sizeBytes === null ? [] : [candidate.sizeBytes],
-  );
-  const largest = knownSizes.length > 0 ? Math.max(...knownSizes) : null;
-  const dated = rows.filter((candidate) => candidate.date !== null);
-  const newest = dated.reduce<string | null>(
-    (latest, candidate) => (latest === null || candidate.date! > latest ? candidate.date : latest),
-    null,
-  );
-  const isNewest =
-    newest !== null && row.date === newest && dated.some((other) => other.date !== newest);
-
-  if (row.sizeBytes !== null && row.sizeBytes === largest && largest > 0) {
-    const smaller = knownSizes.some((size) => size < largest);
-    if (smaller) {
-      return isNewest
-        ? t("review.resolve.note.largestAndNewest")
-        : t("review.resolve.note.largest");
-    }
-  } else if (largest !== null && row.sizeBytes !== null && largest > row.sizeBytes) {
-    return t("review.resolve.note.smallerBy", {
-      amount: formatBytes(largest - row.sizeBytes, { locale }),
-    });
-  }
-  return isNewest ? t("review.resolve.note.newest") : null;
+export interface CopyStrengths {
+  /** "3024 × 4032", or null when it was never measured. */
+  resolution: string | null;
+  mostPixels: boolean;
+  largest: boolean;
+  newest: boolean;
 }
 
-/**
- * One line of the ranking, with every number written the reader's way.
- *
- * The rationale is built without a locale — it has to be, because the ranking
- * is a pure function of the facts — so its parameters arrive as raw numbers. A
- * pixel count printed as `784154` is not a number anybody reads; grouping is
- * applied here, where the locale is known. Pixel dimensions are the exception:
- * `3024 × 4032` is a pair of labels rather than a quantity, and grouping them
- * makes them harder to recognise.
- */
-function rationaleText(
-  message: RationaleMessage,
-  t: (key: string, params?: Record<string, string | number>) => string,
-  locale: string,
-): string {
-  if (message.params === undefined) return t(message.key);
-  const params = Object.fromEntries(
-    Object.entries(message.params).map(([name, value]) => {
-      if (typeof value !== "number") return [name, value];
-      if (name === "bytes") return [name, formatBytes(value, { locale })];
-      if (name === "width" || name === "height") return [name, String(value)];
-      return [name, formatCount(value, locale)];
-    }),
-  );
-  return t(message.key, params);
+/** Which measured facts this copy wins, against the others in its set. Never a verdict on quality. */
+function strengthsOf(
+  row: ReviewRow,
+  rows: readonly ReviewRow[],
+  sizeOf: (row: ReviewRow) => { width: number; height: number } | null,
+): CopyStrengths {
+  const wins = <T extends string | number>(value: T | null, all: readonly (T | null)[]) =>
+    value !== null &&
+    all.every((other) => other !== null && other <= value) &&
+    all.some((other) => other !== null && other < value);
+  const area = (candidate: ReviewRow) => {
+    const size = sizeOf(candidate);
+    return size && size.width * size.height;
+  };
+  const own = sizeOf(row);
+  return {
+    resolution: own && `${own.width} × ${own.height}`,
+    mostPixels: wins(area(row), rows.map(area)),
+    largest: wins(
+      row.sizeBytes,
+      rows.map((candidate) => candidate.sizeBytes),
+    ),
+    newest: wins(
+      row.date,
+      rows.map((candidate) => candidate.date),
+    ),
+  };
 }
 
 /**
@@ -120,7 +104,21 @@ function comparePartner(entry: SetEntry, row: ReviewRow): ReviewRow | null {
   return running !== null && running.source !== row.source ? running : others[0];
 }
 
+/** What has been decided about a set, in the shape Undo needs to restore it. */
+interface Decided {
+  keepAll: boolean;
+  source: string;
+}
+
+function decidedAs(entry: SetEntry): Decided | null {
+  if (entry.decisionKind === "keep_all") return { keepAll: true, source: "" };
+  if (entry.decisionKind !== "keeper" || !entry.keeper) return null;
+  return { keepAll: false, source: entry.keeper.source };
+}
+
 interface ResolveQueueProps {
+  /** Measured pixel dimensions of a copy, or null when unknown. */
+  sizeOf: (row: ReviewRow) => { width: number; height: number } | null;
   queue: SetEntry[];
   allSets: SetEntry[];
   current: SetEntry | null;
@@ -154,9 +152,14 @@ interface ResolveQueueProps {
   /** The screen-wide order, shared with Browse. */
   sort: ReviewSort;
   onSort: (sort: ReviewSort) => void;
+  /** The list's own search and filters, drawn at its top. */
+  filters?: ReactNode;
+  /** Present while they hide sets; `queue` is then shorter than `allSets`. */
+  onResetFilters?: () => void;
 }
 
 export function ResolveQueue({
+  sizeOf,
   queue,
   allSets,
   current,
@@ -186,11 +189,21 @@ export function ResolveQueue({
   destinationRoot,
   sort,
   onSort,
+  filters,
+  onResetFilters,
 }: ResolveQueueProps) {
   const { t, tCount, locale } = useI18n();
   const containerRef = useRef<HTMLDivElement>(null);
   const [bulkScope, setBulkScope] = useState<"selection" | "recommendations" | null>(null);
   const [resetAllAsked, setResetAllAsked] = useState(false);
+  /** The decision just taken from this pane, which one press takes back. */
+  const [lastDecision, setLastDecision] = useState<{
+    setId: string;
+    text: string;
+    /** What was decided: Undo is offered only while that is still so. */
+    made: Decided;
+    before: Decided | null;
+  } | null>(null);
 
   const currentResolved =
     current !== null && (current.hasBaseline || isDecidedState(current.decisionState));
@@ -201,10 +214,14 @@ export function ResolveQueue({
       ? (current.keeper?.source ?? null)
       : null;
 
-  // `allSets` arrives in the panel's one order — the list, the position
+  // `queue` arrives in the panel's one order — the list, the position
   // indicator and the arrow keys all read it, so it is not re-sorted here.
-  const orderedSets = allSets;
+  const orderedSets = queue;
+  const { pinnedIndex, trackFocus } = useFocusedLine(
+    useMemo(() => orderedSets.map((entry) => ({ key: entry.id })), [orderedSets]),
+  );
   const setWindow = useVirtualWindow({
+    pinnedIndex,
     count: orderedSets.length,
     estimateSize: 64,
     maxHeight: 512,
@@ -230,13 +247,21 @@ export function ResolveQueue({
     }
   }, [current, orderedSets, setWindow.scrollRef]);
 
+  // Another set starts at its first copy, not where the last one was left.
+  const copiesRef = useRef<HTMLDivElement>(null);
+  const currentId = current?.id;
+  useLayoutEffect(() => {
+    if (copiesRef.current) copiesRef.current.scrollTop = 0;
+  }, [currentId]);
+
   const selectableSetIds = useMemo(
-    () => allSets.filter((entry) => !entry.hasBaseline).map((entry) => entry.id),
-    [allSets],
+    () => queue.filter((entry) => !entry.hasBaseline).map((entry) => entry.id),
+    [queue],
   );
   const selectedSets = useMemo(
-    () => allSets.filter((entry) => selectedSetIds.has(entry.id) && !entry.hasBaseline),
-    [allSets, selectedSetIds],
+    // A set the filters hide is not acted on, ticked or not.
+    () => queue.filter((entry) => selectedSetIds.has(entry.id) && !entry.hasBaseline),
+    [queue, selectedSetIds],
   );
 
   const applyKeepers = useCallback(
@@ -256,9 +281,10 @@ export function ResolveQueue({
   );
 
   // Memoize the full-queue scan for bulk-action rerenders.
-  const openSets = useMemo(() => allSets.filter(isOpenSet), [allSets]);
-  const openCount = openSets.length;
+  const openSets = useMemo(() => queue.filter(isOpenSet), [queue]);
+  const openCount = useMemo(() => allSets.filter(isOpenSet).length, [allSets]);
   const decidedCount = allSets.length - openCount;
+  const resettable = queue.length - openSets.length;
 
   /**
    * The list stepping actually walks.
@@ -281,7 +307,7 @@ export function ResolveQueue({
 
   // Find the next open set in one pass, wrapping once, within the scope.
   const nextOpen = useMemo(() => {
-    const pool = scoped ? selectedSets : allSets;
+    const pool = scoped ? selectedSets : queue;
     const openInPool = pool.filter(isOpenSet);
     if (current === null) return openInPool[0];
     const from = pool.findIndex((entry) => entry.id === current.id);
@@ -289,7 +315,7 @@ export function ResolveQueue({
       if (isOpenSet(pool[i])) return pool[i];
     }
     return openInPool.find((entry) => entry.id !== current.id);
-  }, [allSets, current, scoped, selectedSets]);
+  }, [current, queue, scoped, selectedSets]);
 
   /**
    * Decide this set, then move to the next one still open.
@@ -318,11 +344,46 @@ export function ResolveQueue({
   const keepCopy = useCallback(
     (source: string) => {
       if (current === null) return;
+      // Choosing the kept copy again decides nothing, and must not cost Undo
+      // the choice before it.
+      const already = decidedAs(current);
+      if (already !== null && !already.keepAll && already.source === source) return;
+      const kept = current.rows.find((row) => row.source === source);
+      setLastDecision({
+        setId: current.id,
+        made: { keepAll: false, source },
+        before: decidedAs(current),
+        text: t("review.resolve.keptFrom", {
+          name: kept?.name ?? current.id,
+          folder: kept ? folderTail(kept.folder) : "",
+        }),
+      });
       if (isOpenSet(current)) decideAndAdvance(() => onKeep(current.id, source));
       else onKeep(current.id, source);
     },
-    [current, decideAndAdvance, onKeep],
+    [current, decideAndAdvance, onKeep, t],
   );
+
+  // Any later decision about that set, here or in bulk, ends the offer for good:
+  // coming back to the same copy by another way is a new decision.
+  const stands =
+    lastDecision !== null &&
+    allSets.some(
+      (entry) =>
+        entry.id === lastDecision.setId &&
+        JSON.stringify(decidedAs(entry)) === JSON.stringify(lastDecision.made),
+    );
+  const stoodRef = useRef<typeof lastDecision>(null);
+  useEffect(() => {
+    if (stands) stoodRef.current = lastDecision;
+    else if (lastDecision !== null && stoodRef.current === lastDecision) setLastDecision(null);
+  }, [lastDecision, stands]);
+  const undoable =
+    lastDecision !== null &&
+    stands &&
+    (lastDecision.setId === current?.id ? lastDecision.before !== null : !currentResolved)
+      ? lastDecision
+      : null;
 
   const candidates = useMemo(
     () => (current === null ? [] : sortRows(current.rows, sort, locale)),
@@ -346,6 +407,13 @@ export function ResolveQueue({
   useEffect(() => {
     containerRef.current?.focus({ preventScroll: true });
   }, []);
+
+  // Deciding by pointer removes the pressed button together with its set, and
+  // the focus would fall out of the page. It belongs to the queue.
+  useEffect(() => {
+    if (document.activeElement !== document.body) return;
+    containerRef.current?.focus({ preventScroll: true });
+  }, [current?.id, undoable]);
 
   // WCAG 2.1.4 (Character Key Shortcuts, Level A): a shortcut bound to a single
   // unmodified character must be switchable off, remappable, or **active only
@@ -375,6 +443,9 @@ export function ResolveQueue({
       }
       if (document.querySelector('[role="dialog"][aria-modal="true"]')) return;
       if (event.metaKey || event.ctrlKey || event.altKey) return;
+      // A held key repeats, and each decision opens the next set: one long press
+      // would decide sets nobody has looked at.
+      if (event.repeat && /^[1-9]$/.test(event.key)) return;
       // The same two steps the header's arrows take, so the keyboard and the
       // pointer cannot disagree about what "next set" means under a selection.
       if (event.key === "ArrowRight" && navNext !== null) {
@@ -391,13 +462,21 @@ export function ResolveQueue({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [chooseByNumber, navNext, navPrevious, onOpenSet]);
 
-  const proposedRow = current?.rows.find((row) => row.stack?.isProposedKeeper === true) ?? null;
-
   return (
     // `tabIndex={-1}` so the queue is a focus target in its own right: the
     // shortcuts above are scoped to focus-within, and a region the user cannot
     // focus is a region whose shortcuts they could never reach.
-    <div ref={containerRef} tabIndex={-1} className="outline-none">
+    <div
+      ref={containerRef}
+      data-review-queue
+      tabIndex={-1}
+      className="flex min-h-0 flex-1 flex-col outline-none"
+      onKeyDownCapture={(event) => {
+        // A held Enter presses the focused button again and again, and after a
+        // decision that button already belongs to the next set.
+        if (event.repeat && (event.key === "Enter" || event.key === " ")) event.preventDefault();
+      }}
+    >
       {/* Why a control that looks available is not. Referenced by the toolbar's
           disabled buttons, so the reason is read rather than merely implied by
           a paler colour. */}
@@ -414,7 +493,6 @@ export function ResolveQueue({
       <ResolveToolbar
         rule={rule}
         onRule={onRule}
-        openCount={openCount}
         decidedCount={decidedCount}
         totalSets={allSets.length}
         proposalCount={proposalCount}
@@ -429,8 +507,8 @@ export function ResolveQueue({
 
       <AcceptRecommendationsDialog
         open={bulkScope === "recommendations"}
+        allSets={allSets}
         openSets={openSets}
-        proposalCount={proposalCount}
         rule={rule}
         ruleLabel={t(`config.keeper.${rule}`)}
         onRule={onRule}
@@ -446,24 +524,17 @@ export function ResolveQueue({
           thing to scroll away — so the answer to "am I done?" was somewhere in
           a scroller rather than at the top of the screen. */}
       {openCount === 0 && allSets.length > 0 && (
-        <div
+        <p
           role="status"
-          className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-success/40 bg-tint-success px-3 py-2"
+          className="border-b border-border bg-card px-4 py-2 text-xs font-medium text-success"
         >
-          <FiCheck className="h-4 w-4 shrink-0 text-success" aria-hidden />
-          <div className="min-w-0 flex-1">
-            <p className="text-xs font-semibold text-foreground">{t("review.resolve.doneTitle")}</p>
-            <p className="mt-0.5 text-3xs text-muted-foreground">{t("review.resolve.doneHelp")}</p>
-          </div>
-          <Button size="sm" variant="outline" onClick={onBackToBrowse}>
-            <FiArrowLeft className="h-3.5 w-3.5" aria-hidden />
-            {t("review.resolve.backToBrowse")}
-          </Button>
-        </div>
+          {t("review.resolve.doneTitle")}
+        </p>
       )}
 
       <SelectionDecisionsDialog
         open={bulkScope === "selection"}
+        allSets={allSets}
         sets={selectedSets}
         rule={rule}
         ruleLabel={t(`config.keeper.${rule}`)}
@@ -479,7 +550,7 @@ export function ResolveQueue({
       <ConfirmDialog
         open={resetAllAsked}
         title={t("review.resolve.resetAll.title")}
-        description={tCount("review.resolve.resetAll.description", decidedCount)}
+        description={tCount("review.resolve.resetAll.description", resettable)}
         confirmLabel={t("review.resolve.resetAll.confirm")}
         cancelLabel={t("common.cancel")}
         variant="default"
@@ -500,12 +571,12 @@ export function ResolveQueue({
           checkbox as well as its stack, name and figures, and at the old width
           the last of those figures — "proposal waiting", the row's own state —
           was the one that got truncated away. */}
-      <div className="grid min-h-[32rem] min-w-0 lg:h-[calc(100dvh-theme(spacing.actionzone)-21rem)] lg:min-h-[26rem] lg:grid-cols-[18.5rem_minmax(0,1fr)]">
+      <div className="grid min-h-0 min-w-0 flex-1 md:grid-rows-[minmax(0,1fr)] md:grid-cols-[13rem_minmax(0,1fr)] lg:grid-cols-[16rem_minmax(0,1fr)]">
         <SetQueueList
           sets={orderedSets}
+          filters={filters}
           currentId={current?.id ?? null}
-          openCount={openCount}
-          decidedCount={decidedCount}
+          decidedCount={resettable}
           selectedSetIds={selectedSetIds}
           onToggleSetSelection={onToggleSetSelection}
           onOpenSet={onOpenSet}
@@ -519,269 +590,137 @@ export function ResolveQueue({
           scopedCount={scoped ? selectedSets.length : 0}
           onClearScope={onClearSetSelection}
           window={setWindow}
+          trackFocus={trackFocus}
         />
 
         {/* `scroll-pb-*` matches the pinned decision footer: without it the
             browser scrolls a focused copy to the bottom edge, where that
             footer covers it (WCAG 2.4.11). Same reason `main` carries
             `scroll-pb-actionzone`. */}
-        <div className="min-w-0 overflow-y-auto overscroll-contain lg:scroll-pb-28">
+        <div
+          ref={copiesRef}
+          className="min-w-0 md:overflow-y-auto md:scroll-pb-28 md:[container-type:size]"
+        >
           {current === null ? (
             <div className="grid min-h-80 place-items-center p-3 text-center">
               <div>
                 <p className="text-sm font-semibold text-foreground">
-                  {t("review.resolve.emptyTitle")}
+                  {t(onResetFilters ? "review.resolve.filterEmpty" : "review.resolve.emptyTitle")}
                 </p>
-                <p className="mt-1 text-xs text-muted-foreground">{t("review.resolve.doneHelp")}</p>
-                <Button size="sm" variant="outline" className="mt-4" onClick={onBackToBrowse}>
-                  <FiArrowLeft className="h-3.5 w-3.5" aria-hidden />
-                  {t("review.resolve.backToBrowse")}
-                </Button>
+                {onResetFilters ? (
+                  <Button size="sm" variant="outline" className="mt-4" onClick={onResetFilters}>
+                    {t("filter.reset")}
+                  </Button>
+                ) : (
+                  <>
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      {t("review.resolve.doneHelp")}
+                    </p>
+                    <Button size="sm" variant="outline" className="mt-4" onClick={onBackToBrowse}>
+                      <FiArrowLeft className="h-3.5 w-3.5" aria-hidden />
+                      {t("review.resolve.backToBrowse")}
+                    </Button>
+                  </>
+                )}
               </div>
             </div>
           ) : (
-            <div>
-              {/* A sticky band has to look like one: padded on every side, ruled
-                  at the bottom, and bled to the pane's edges with a negative
-                  margin so nothing passes beside it. */}
-              <header className="flex flex-wrap items-center gap-2 border-b border-border bg-card px-3 py-2 lg:sticky lg:top-0 lg:z-10 lg:shadow-[0_1px_0_hsl(var(--border))]">
-                {/* Two lines, not three. The match kind was its own eyebrow
-                    above the name and the position its own sentence below it,
-                    so identifying one set cost three stacked rows of a band
-                    that is on screen the whole time. */}
+            <div className="flex min-h-full flex-col">
+              <header className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border bg-card px-4 py-2 md:sticky md:top-0 md:z-10">
                 <div className="min-w-0 basis-full sm:flex-1 sm:basis-auto">
                   <h2
                     id="review-queue-position"
                     className="truncate text-sm font-semibold text-foreground"
                   >
-                    {current.keeper?.name ?? current.rows[0]?.name ?? current.id}
-                  </h2>
-                  <p className="mt-0.5 truncate text-3xs text-muted-foreground">
                     {current.setKind === "exact"
-                      ? t("review.stack.match.exact")
+                      ? t("review.resolve.exactTitle", { count: current.rows.length })
                       : current.setKind === "similar" && current.similarity !== null
-                        ? t("review.stack.match.similar", { percent: current.similarity })
+                        ? t("review.resolve.similarTitle", {
+                            count: current.rows.length,
+                            percent: current.similarity,
+                          })
                         : t(`review.stack.kind.${current.setKind}`)}
-                    {" · "}
-                    {/* Counted within whatever the arrows are walking. A set
-                        outside the current selection has no place in it, so it
-                        keeps its position in the full queue. */}
-                    {navIndex >= 0
-                      ? t("review.resolve.position", {
-                          index: navIndex + 1,
-                          total: navSets.length,
-                        })
-                      : t("review.resolve.position", { index: index + 1, total: queue.length })}
-                    {" · "}
-                    {t("review.stack.copies", { count: current.rows.length })}
-                  </p>
+                  </h2>
                 </div>
-                {/* This labelled selection feeds the bulk actions. */}
-                {/* `min-h-6` rather than `target-24`: this label carries visible
-                    text, so its own box is the target and only needed height
-                    (WCAG 2.2 SC 2.5.8). */}
-                <label className="mt-0.5 flex min-h-6 cursor-pointer items-center gap-2 whitespace-nowrap text-3xs text-muted-foreground">
-                  <input
-                    type="checkbox"
-                    checked={selectedSetIds.has(current.id)}
-                    aria-label={t("review.setSelection.toggle", {
-                      name: current.keeper?.name ?? current.id,
-                    })}
-                    onChange={() => onToggleSetSelection(current.id)}
-                    className="h-3.5 w-3.5 rounded-control border-border text-primary focus-visible:ring-2 focus-visible:ring-ring"
-                  />
-                  {t("review.setSelection.forBulk")}
-                </label>
-                <Tooltip label={t("review.resolve.previous")}>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    disabled={navPrevious === null}
-                    onClick={() => navPrevious && onOpenSet(navPrevious.id)}
-                    aria-label={t("review.resolve.previous")}
-                  >
-                    <FiArrowLeft className="h-3.5 w-3.5" aria-hidden />
-                  </Button>
-                </Tooltip>
-                <Tooltip label={t("review.resolve.next")}>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    disabled={navNext === null}
-                    onClick={() => navNext && onOpenSet(navNext.id)}
-                    aria-label={t("review.resolve.next")}
-                  >
-                    <FiArrowRight className="h-3.5 w-3.5" aria-hidden />
-                  </Button>
-                </Tooltip>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={current.rows.length < 2}
+                  onClick={() => {
+                    const first = current.keeper ?? candidates[0];
+                    const partner = first ? comparePartner(current, first) : null;
+                    if (first && partner) onComparePair(first, partner);
+                  }}
+                >
+                  {t("review.resolve.compareClosely")}
+                </Button>
+                <span className="text-xs tabular-nums text-muted-foreground">
+                  {navIndex >= 0
+                    ? t("review.resolve.positionShort", {
+                        index: navIndex + 1,
+                        total: navSets.length,
+                      })
+                    : t("review.resolve.positionShort", { index: index + 1, total: queue.length })}
+                </span>
+                <div className="flex">
+                  <Tooltip label={t("review.resolve.previous")}>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      disabled={navPrevious === null}
+                      onClick={() => navPrevious && onOpenSet(navPrevious.id)}
+                      aria-label={t("review.resolve.previous")}
+                    >
+                      <FiArrowLeft className="h-4 w-4" aria-hidden />
+                    </Button>
+                  </Tooltip>
+                  <Tooltip label={t("review.resolve.next")}>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      disabled={navNext === null}
+                      onClick={() => navNext && onOpenSet(navNext.id)}
+                      aria-label={t("review.resolve.next")}
+                    >
+                      <FiArrowRight className="h-4 w-4" aria-hidden />
+                    </Button>
+                  </Tooltip>
+                </div>
               </header>
 
-              <div className="p-3">
-                {/* The recommendation, said in one line, with its full ranking one
-                  press away. It used to be a six-field panel taller than two of
-                  the copies it was ranking. */}
-                {proposedRow && (
-                  <aside
-                    aria-label={t("review.resolve.recommendationLabel")}
-                    className="mb-3 rounded-panel border border-suggest/40 bg-tint-suggest px-3 py-2"
-                  >
-                    <p className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-xs text-foreground">
-                      <strong className="font-semibold">
-                        {t("review.resolve.recommended", { name: proposedRow.name })}
-                      </strong>
-                      <span className="text-3xs text-muted-foreground">
-                        {t("review.resolve.recommendationHelp", {
-                          rule: t(`config.keeper.${current.proposalPolicy ?? rule}`),
-                        })}
-                      </span>
-                    </p>
-                    {current.proposalRationale && (
-                      <details className="group mt-1">
-                        <summary className="inline-flex cursor-pointer list-none items-center gap-1 text-3xs font-semibold text-suggest underline decoration-dotted underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
-                          <FiChevronRight
-                            className="h-3 w-3 transition-transform group-open:rotate-90"
-                            aria-hidden
-                          />
-                          {t("review.resolve.rationale.show")}
-                        </summary>
-                        <dl className="mt-2 grid gap-1 text-3xs text-muted-foreground sm:grid-cols-2">
-                          <div>
-                            <dt className="font-semibold text-foreground">
-                              {t("review.resolve.rationale.primaryRung")}
-                            </dt>
-                            <dd>
-                              {rationaleText(current.proposalRationale.primaryRung, t, locale)}
-                            </dd>
-                          </div>
-                          <div>
-                            <dt className="font-semibold text-foreground">
-                              {t("review.resolve.rationale.winningRung")}
-                            </dt>
-                            <dd>
-                              {rationaleText(current.proposalRationale.winningRung, t, locale)}
-                            </dd>
-                          </div>
-                          <div>
-                            <dt className="font-semibold text-foreground">
-                              {t("review.resolve.rationale.knownFacts")}
-                            </dt>
-                            <dd>
-                              {current.proposalRationale.knownFacts
-                                .map((fact) => rationaleText(fact, t, locale))
-                                .join(", ")}
-                            </dd>
-                          </div>
-                          <div>
-                            <dt className="font-semibold text-foreground">
-                              {t("review.resolve.rationale.unknownFacts")}
-                            </dt>
-                            <dd>
-                              {current.proposalRationale.unknownFacts.length > 0
-                                ? current.proposalRationale.unknownFacts
-                                    .map((fact) => rationaleText(fact, t, locale))
-                                    .join(", ")
-                                : t("review.resolve.rationale.none")}
-                            </dd>
-                          </div>
-                          <div>
-                            <dt className="font-semibold text-foreground">
-                              {t("review.resolve.rationale.tieBreak")}
-                            </dt>
-                            <dd>
-                              {current.proposalRationale.tieBreak
-                                ? rationaleText(current.proposalRationale.tieBreak, t, locale)
-                                : t("review.resolve.rationale.none")}
-                            </dd>
-                          </div>
-                          {current.proposalRationale.limitation && (
-                            <div className="sm:col-span-2">
-                              <dt className="font-semibold text-foreground">
-                                {t("review.resolve.rationale.limitation")}
-                              </dt>
-                              <dd>
-                                {rationaleText(current.proposalRationale.limitation, t, locale)}
-                              </dd>
-                            </div>
-                          )}
-                          <div className="sm:col-span-2">
-                            <dt className="font-semibold text-foreground">
-                              {t("review.resolve.rationale.comparedFacts")}
-                            </dt>
-                            <dd>
-                              <ul className="mt-0.5 space-y-0.5">
-                                {current.proposalRationale.comparisons.map((comparison) => (
-                                  <li key={comparison.member}>
-                                    <span
-                                      className={
-                                        comparison.selected
-                                          ? "font-semibold text-suggest"
-                                          : undefined
-                                      }
-                                    >
-                                      {comparison.member}
-                                      {comparison.selected
-                                        ? ` (${t("review.resolve.rationale.selected")})`
-                                        : ""}
-                                    </span>
-                                    {": "}
-                                    {comparison.values
-                                      .map((fact) => {
-                                        // A pixel count is a number a person
-                                        // reads, so it is grouped the way their
-                                        // language groups numbers — 784,154 or
-                                        // 784.154, never a bare 784154.
-                                        const value =
-                                          fact.value === null
-                                            ? t("review.detail.unknown")
-                                            : typeof fact.value !== "number"
-                                              ? String(fact.value)
-                                              : fact.format === "bytes"
-                                                ? formatBytes(fact.value, { locale })
-                                                : fact.format === "number"
-                                                  ? formatCount(fact.value, locale)
-                                                  : String(fact.value);
-                                        return `${rationaleText(fact.rung, t, locale)}: ${value}`;
-                                      })
-                                      .join("; ")}
-                                  </li>
-                                ))}
-                              </ul>
-                            </dd>
-                          </div>
-                        </dl>
-                      </details>
-                    )}
-                  </aside>
-                )}
-
-                {/* Keep each duplicate set as one vertical comparison list. */}
-                <ul className="grid gap-2">
-                  {candidates.map((row, index) => {
-                    const partner = comparePartner(current, row);
-                    return (
-                      <li key={row.source}>
-                        <CopyRow
-                          row={row}
-                          // The number key picks from this order, so it is announced from it.
-                          position={index}
-                          kept={currentDistinct || soleKeeper === row.source}
-                          keepDisabled={soleKeeper === row.source}
-                          isProposed={row.stack?.isProposedKeeper === true}
-                          note={candidateNote(row, current.rows, t, locale)}
-                          compareWith={partner?.name ?? null}
-                          onKeep={() => keepCopy(row.source)}
-                          onCompare={() => {
-                            if (partner !== null) onComparePair(row, partner);
-                          }}
-                          onEnlarge={() => onEnlarge(row.source)}
-                          onOpenDetail={() => onOpenDetail(row.source)}
-                          destinationRoot={destinationRoot}
-                          locale={locale}
-                        />
-                      </li>
-                    );
-                  })}
+              <div className="flex-1 p-4">
+                <ul className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,15rem),1fr))] gap-4">
+                  {candidates.map((row, position) => (
+                    <li key={row.source} className="min-w-0 max-w-2xl">
+                      <CopyRow
+                        row={row}
+                        // The number on the button is the key that presses it.
+                        position={position}
+                        kept={currentDistinct || soleKeeper === row.source}
+                        setAside={currentResolved && !currentDistinct && soleKeeper !== row.source}
+                        keepDisabled={soleKeeper === row.source}
+                        isProposed={!currentResolved && row.stack?.isProposedKeeper === true}
+                        reason={
+                          current.proposalRationale
+                            ? t(current.proposalRationale.winningRung.key)
+                            : null
+                        }
+                        strengths={strengthsOf(row, current.rows, sizeOf)}
+                        onKeep={() => keepCopy(row.source)}
+                        onEnlarge={() => onEnlarge(row.source)}
+                        onOpenDetail={() => onOpenDetail(row.source)}
+                        destinationRoot={destinationRoot}
+                        locale={locale}
+                      />
+                    </li>
+                  ))}
                 </ul>
+
+                {!currentResolved && current.proposalRationale?.limitation && (
+                  <p className="mt-3 text-xs text-muted-foreground">
+                    {t(current.proposalRationale.limitation.key)}
+                  </p>
+                )}
 
                 {(individualOnly.perceptual > 0 || individualOnly.unmeasured > 0) && (
                   <div className="mt-2 space-y-1 text-3xs text-muted-foreground">
@@ -795,45 +734,46 @@ export function ResolveQueue({
                 )}
               </div>
 
-              {/* What the set has been decided to do, and the two decisions that
-                  are not about one copy. A band, like the header: both are
-                  direct children of the scroller, so `top` and `bottom` land on
-                  the scrollport instead of inside the pane's padding — which is
-                  what left a strip of rows sliding past above the header. */}
-              <div className="flex flex-wrap items-center gap-2 border-t border-border bg-card px-3 py-2 lg:sticky lg:bottom-0 lg:z-10 lg:shadow-[0_-1px_0_hsl(var(--border))]">
-                <div className="mr-auto min-w-0" aria-live="polite">
-                  <strong className="block text-xs text-foreground">
-                    {current.decisionKind === "keep_all"
-                      ? t("review.resolve.resolvedAll")
-                      : currentResolved
-                        ? t("review.resolve.resolvedKeeping", {
-                            name: current.keeper?.name ?? current.id,
-                          })
-                        : t("review.resolve.notConfirmed")}
-                  </strong>
-                  <span className="block text-3xs text-muted-foreground">
-                    {current.hasBaseline
-                      ? t("review.resolve.baselineWins")
-                      : current.decisionKind === "keep_all"
-                        ? t("review.resolve.resolvedAllHelp")
-                        : currentResolved
-                          ? tCount(
-                              "review.resolve.resolvedHelp",
-                              Math.max(0, current.rows.length - 1),
-                            )
-                          : t("review.resolve.chooseHelp")}
-                  </span>
-                  <span className="mt-0.5 hidden text-3xs text-faint lg:block">
-                    {t("review.resolve.keyboardHelp")}
-                  </span>
-                </div>
+              <div className="flex min-h-14 flex-wrap items-center gap-2 border-t border-border bg-card px-4 py-2 md:sticky md:bottom-0 md:z-10">
+                <p className="mr-auto min-w-0 text-xs text-muted-foreground" aria-live="polite">
+                  {undoable !== null ? (
+                    <span className="flex items-center gap-2">
+                      <span className="truncate">{undoable.text}</span>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        className="text-primary"
+                        onClick={() => {
+                          const { setId, before } = undoable;
+                          if (before === null) onReset?.(setId);
+                          else if (before.keepAll) onKeepAll(setId);
+                          else onKeep(setId, before.source);
+                          onOpenSet(undoable.setId);
+                          setLastDecision(null);
+                        }}
+                      >
+                        {t("common.undo")}
+                      </Button>
+                    </span>
+                  ) : current.hasBaseline ? (
+                    t("review.resolve.baselineWins")
+                  ) : current.decisionKind === "keep_all" ? (
+                    t("review.resolve.resolvedAll")
+                  ) : currentResolved ? (
+                    t("review.resolve.resolvedKeeping", {
+                      name: current.keeper?.name ?? current.id,
+                    })
+                  ) : (
+                    t("review.resolve.keyboardHelp")
+                  )}
+                </p>
                 {!current.hasBaseline && (
                   <>
-                    {currentResolved ? (
+                    {currentResolved && (
                       <Button size="sm" variant="ghost" onClick={() => onReset?.(current.id)}>
                         {t("review.resolve.resetOne")}
                       </Button>
-                    ) : null}
+                    )}
                     <Button
                       size="sm"
                       variant="outline"
@@ -844,6 +784,12 @@ export function ResolveQueue({
                           : undefined
                       }
                       onClick={() => {
+                        setLastDecision({
+                          setId: current.id,
+                          text: t("review.resolve.keptAll"),
+                          made: { keepAll: true, source: "" },
+                          before: decidedAs(current),
+                        });
                         if (isOpenSet(current)) decideAndAdvance(() => onKeepAll(current.id));
                         else onKeepAll(current.id);
                       }}
@@ -852,14 +798,8 @@ export function ResolveQueue({
                     </Button>
                   </>
                 )}
-                {currentResolved && (
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={nextOpen === undefined}
-                    aria-describedby={nextOpen === undefined ? "review-nothing-open" : undefined}
-                    onClick={() => nextOpen && onOpenSet(nextOpen.id)}
-                  >
+                {currentResolved && nextOpen !== undefined && (
+                  <Button size="sm" onClick={() => onOpenSet(nextOpen.id)}>
                     {t("review.resolve.nextOpen")}
                   </Button>
                 )}

@@ -128,6 +128,13 @@ CREATE TABLE IF NOT EXISTS file_operations (
 )
 """
 
+# The report and the history look records up by run and status. An index adds no
+# data and an older build ignores it, so it needs no schema version of its own.
+FILE_OPERATIONS_INDEX = """
+CREATE INDEX IF NOT EXISTS idx_file_operations_run
+ON file_operations (operation_id, status)
+"""
+
 
 class DatabaseMigrationError(RuntimeError):
     """Raised when history schema inspection or migration is unsafe."""
@@ -179,6 +186,7 @@ class DatabaseManager:
                 with conn:
                     conn.execute(OPERATIONS_TABLE)
                     conn.execute(FILE_OPERATIONS_TABLE)
+                    conn.execute(FILE_OPERATIONS_INDEX)
                     conn.execute(f"PRAGMA user_version = {CURRENT_DATABASE_SCHEMA}")
                 conn.execute("PRAGMA journal_mode=WAL")
                 return
@@ -187,6 +195,8 @@ class DatabaseManager:
             self._validate_version_shape(conn, version)
             baseline = version or 1
             if baseline == CURRENT_DATABASE_SCHEMA:
+                with conn:
+                    conn.execute(FILE_OPERATIONS_INDEX)
                 conn.execute("PRAGMA journal_mode=WAL")
                 return
 
@@ -194,6 +204,8 @@ class DatabaseManager:
             try:
                 for target_version in range(baseline + 1, CURRENT_DATABASE_SCHEMA + 1):
                     self._apply_migration(conn, target_version)
+                with conn:
+                    conn.execute(FILE_OPERATIONS_INDEX)
                 self._verify_database(conn)
                 conn.execute("PRAGMA journal_mode=WAL")
             except Exception as exc:

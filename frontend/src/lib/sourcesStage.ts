@@ -436,7 +436,7 @@ export function changeRole(cards: RootCard[], rootId: string, role: RootRole): R
  * How a source card reads at a glance: ready, worth a look, or wrong.
  *
  * Tone only. This used to return an English `label` and `detail` beside it,
- * which nothing rendered — the card states its facts through `factLines`, from
+ * which nothing rendered — the card states its facts through `folderFact`, from
  * the catalogue. Two descriptions of one card, one of them untranslated and
  * invisible, is a mistranslation waiting for whoever displays it.
  */

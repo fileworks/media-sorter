@@ -74,6 +74,33 @@ export function requestedCapabilities(config: Config): MutationCapability[] {
   return requested;
 }
 
+/** Every setting that is on and rewrites what is inside a file, one by one. */
+export function contentRewrites(config: Config): (keyof Config)[] {
+  const active: (keyof Config)[] = [];
+  if (config.convert_images) active.push("convert_images");
+  if (config.convert_videos) active.push("convert_videos");
+  if (config.override_metadata) active.push("override_metadata");
+  if (config.repair_enabled) active.push("repair_enabled");
+  if (config.ai_tagging_enabled && config.embed_tags_in_files) active.push("embed_tags_in_files");
+  return active;
+}
+
+/**
+ * Whether going from one configuration to the next needs the user's consent.
+ *
+ * Counted per setting and not per capability: image and video conversion share
+ * one, and agreeing to the first is not agreeing to the second. A profile that
+ * still waits for its review is not accepted in passing either.
+ */
+export function needsConsent(current: Config, next: Config): boolean {
+  const before = contentRewrites(current);
+  const after = contentRewrites(next);
+  return (
+    after.some((field) => !before.includes(field)) ||
+    (after.length > 0 && current.preservation_profile.requires_review)
+  );
+}
+
 /** The settings responsible for each capability, for a message that can be acted on. */
 export const CAPABILITY_FIELDS: Record<MutationCapability, readonly (keyof Config)[]> = {
   embedded_metadata: ["override_metadata", "ai_tagging_enabled", "embed_tags_in_files"],

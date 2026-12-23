@@ -51,6 +51,8 @@ export type {
   OperationReport,
   OperationOutcome,
   OperationSourceReference,
+  HistoryFilter,
+  HistoryTotals,
   OperationListItem,
   OperationListResponse,
 } from "@/services/api";

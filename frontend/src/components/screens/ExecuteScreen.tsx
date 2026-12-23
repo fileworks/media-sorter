@@ -18,9 +18,13 @@ import { Button } from "@/components/ui/button";
 import { FiCheck } from "react-icons/fi";
 
 import { CompanionEvidencePanel } from "@/components/CompanionEvidencePanel";
+import { ProportionBar } from "@/components/ui/charts";
 import { ScreenHeader } from "@/components/screens/ScreenHeader";
+import { configFieldLabel } from "@/lib/configDiff";
+import { contentRewrites } from "@/lib/configGates";
 import { useI18n } from "@/i18n/I18nContext";
 import { formatBytes, formatDuration } from "@/lib/formatters";
+import { liveParts } from "@/lib/runParts";
 import { cn } from "@/lib/utils";
 import type { Config, PreviewItem, SortingStatus, TaskProgress } from "@/types/api";
 
@@ -82,7 +86,8 @@ export function ExecuteScreen({
   const settled = done || failed || cancelled;
 
   const n = (value: number | undefined) => (value ?? 0).toLocaleString(locale);
-  const errorCount = (outcomes.failed ?? 0) + (outcomes.corrupted ?? 0);
+  const parts = liveParts(outcomes).filter((part) => part.id !== "remaining");
+  const errorCount = parts.find((part) => part.id === "attention")?.value ?? 0;
 
   const throughput = useMemo(() => {
     if (!progress?.bytes_done || !progress.bytes_total_known) return null;
@@ -92,29 +97,29 @@ export function ExecuteScreen({
     });
   }, [locale, progress, t]);
 
+  const rewrites = contentRewrites(config);
   const eta = progress?.estimated_time_remaining_seconds ?? null;
 
   return (
     <div className="space-y-5">
       <div>
         <ScreenHeader
-          eyebrow={t("stage.position", { current: 4, total: 4 })}
-          title={t(settled ? "execute.titleDone" : "execute.title")}
+          title={t(
+            failed
+              ? "execute.titleFailed"
+              : cancelled
+                ? "execute.titleCancelled"
+                : done
+                  ? "execute.titleDone"
+                  : "execute.title",
+          )}
           subtitle={
             <span className="inline-flex flex-wrap items-center gap-2">
-              <FiCheck className="h-3.5 w-3.5 shrink-0 text-success" aria-hidden />
-              {progress?.total_known
-                ? t(
-                    config.copy_instead_of_move ? "execute.confirmedCopy" : "execute.confirmedMove",
-                    {
-                      files: n(progress.total),
-                    },
-                  )
-                : t(
-                    config.copy_instead_of_move
-                      ? "execute.confirmedCopyUncounted"
-                      : "execute.confirmedMoveUncounted",
-                  )}
+              {t("execute.confirmed")}
+              {rewrites.length > 0 &&
+                ` ${t("execute.confirmedContents", {
+                  settings: rewrites.map((field) => configFieldLabel(field, locale)).join(", "),
+                })}`}
             </span>
           }
         />
@@ -125,8 +130,8 @@ export function ExecuteScreen({
           <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
             <span
               className={cn(
-                "text-4xl font-bold tracking-tight",
-                failed ? "text-error" : "text-primary",
+                "text-3xl font-semibold tabular-nums",
+                failed ? "text-error" : "text-foreground",
               )}
             >
               {settled ? (done ? "100%" : `${percentage}%`) : `${percentage}%`}
@@ -271,31 +276,29 @@ export function ExecuteScreen({
         </section>
 
         <section className="flex flex-col gap-3 rounded-window border border-border bg-card p-5">
-          <h2 className="text-3xs font-semibold uppercase tracking-[0.08em] text-faint">
-            {t("execute.soFar")}
-          </h2>
+          <h2 className="text-3xs font-semibold text-faint">{t("execute.soFar")}</h2>
+          <ProportionBar segments={parts.map((part) => ({ ...part, label: part.id }))} />
           <dl className="space-y-3 text-xs">
-            {(
-              [
-                ["execute.stat.verified", n(outcomes.sorted)],
-                ["execute.stat.duplicates", n(outcomes.duplicate)],
-                ["execute.stat.junk", n(outcomes.junk)],
-                ["execute.stat.collisions", n(outcomes.name_collision)],
-                ["execute.stat.skipped", n(outcomes.already_in_destination)],
-              ] as const
-            ).map(([key, value]) => (
-              <div key={key} className="flex items-baseline justify-between gap-3">
-                <dt className="text-muted-foreground">{t(key)}</dt>
-                <dd className="font-semibold text-foreground">{value}</dd>
+            {parts.map((part) => (
+              <div key={part.id} className="flex items-center gap-2">
+                <span aria-hidden className={cn("h-2 w-2 rounded-full", part.className)} />
+                <dt className="flex-1 text-muted-foreground">{t(`report.summary.${part.id}`)}</dt>
+                <dd
+                  className={cn(
+                    "font-semibold tabular-nums",
+                    part.id === "attention" && part.value > 0 ? "text-error" : "text-foreground",
+                  )}
+                >
+                  {n(part.value)}
+                </dd>
               </div>
             ))}
-            <div className="flex items-baseline justify-between gap-3">
-              <dt className="text-muted-foreground">{t("execute.stat.errors")}</dt>
-              <dd className={cn("font-semibold", errorCount === 0 ? "text-success" : "text-error")}>
-                {n(errorCount)}
-              </dd>
-            </div>
           </dl>
+          {(outcomes.name_collision ?? 0) > 0 && (
+            <p className="text-xs text-muted-foreground">
+              {t("execute.renamed", { count: n(outcomes.name_collision) })}
+            </p>
+          )}
 
           <div className="flex-1" />
 

@@ -14,33 +14,19 @@ from PIL import Image, ImageDraw
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 CANONICAL = Path("branding/app-icon.png")
-# The approved Kontur folder mark is inset on a warm app tile, and that tile is
-# inset within the canvas, on Apple's documented 824/1024 macOS grid.
+# The drawing is the blue Fileworks tile; `branding/app-icon.svg` holds it and this
+# PNG is rendered from it. The tile is inset on Apple's documented 824/1024 grid.
+# macOS 26 scales the opaque bounds of a legacy `.icns` to that plate whatever they
+# were authored at, so on macOS the ratio only decides whether it has to upscale.
+# Linux is handed the canvas as it is, and Windows gets its own size below.
 #
-# An earlier revision used 744/1024, on the reasoning that macOS composites no
-# mask over an `.icns` and so a smaller tile is a smaller icon in the dock.
-# That is no longer true. macOS 26 normalises every legacy `.icns` into the
-# standard squircle plate, scaling the artwork's opaque bounds to 824/1024
-# whatever they were authored at; measured through `NSWorkspace.icon(forFile:)`
-# on 26.6, this app and Mail, Notes, Terminal and VS Code all render their
-# plate at exactly 412px of 512. The tile ratio therefore no longer changes the
-# icon's size on macOS at all — it only decides whether macOS upscales to reach
-# the grid, and what Windows and Linux, which do not normalise, are handed.
-#
-# What *is* visible on macOS is the mark's share of that fixed plate, and it is
-# set in the SVG (`scale(1.45)`), not here. The tile check below still matters:
-# it is what stops the next adopted blob from restoring a full-bleed slab.
-#
-# The three numbers below are the contract. They are asserted against the
-# rendered canonical PNG on every `make branding` and `make branding-check`,
-# because the icon has now shipped at the wrong size several times over: a
-# geometry that lives only inside an opaque approved blob drifts silently and
-# nothing catches it. See `branding/app-icon.svg`, the drawing this PNG is
-# rendered from. The favicon keeps using the tighter 32-unit drawing directly.
+# The numbers are a contract, asserted against the rendered PNG on every
+# `make branding` and `make branding-check`: a geometry that lives only inside an
+# opaque approved file drifts silently, and the icon has shipped at the wrong size.
 TILE_RATIO = 824 / 1024
 TILE_TOLERANCE_PX = 4
 CENTER_TOLERANCE_PX = 3
-APPROVED_SOURCE_SHA256 = "94cc991f8566656602b40148e88f178c40f1f9a03e31284816343d5be6b176ad"
+APPROVED_SOURCE_SHA256 = "48a1d6f4171b5b99d700e2e34bdea9d07de87b5122687f5a13c2171bcb2d723b"
 CANONICAL_SIZE = (1024, 1024)
 
 PNG_ICONS = {
@@ -77,11 +63,11 @@ GENERATED_PATHS = (
     + tuple(INSTALLER_IMAGES)
 )
 
-ORANGE = (255, 91, 0)
-ORANGE_LIGHT = (255, 153, 10)
-CREAM = (250, 247, 240)
+BLUE = (16, 91, 188)
+BLUE_DEEP = (10, 62, 133)
+SKY = (156, 197, 251)
+MIST = (238, 243, 250)
 WHITE = (255, 255, 255)
-INK = (73, 48, 33)
 
 
 class BrandingError(RuntimeError):
@@ -125,7 +111,7 @@ def _validate_geometry(path: Path, image: Image.Image) -> None:
     """
     canvas = image.size[0]
     tile = _bounding_box(image, lambda pixel: pixel[3] > 128)
-    ink = _bounding_box(image, lambda pixel: pixel[3] > 128 and sum(pixel[:3]) < 500)
+    ink = _bounding_box(image, lambda pixel: pixel[3] > 128 and sum(pixel[:3]) > 500)
     expected_edge = round(canvas * TILE_RATIO)
     for axis, low, high in (("width", tile[0], tile[2]), ("height", tile[1], tile[3])):
         edge = high - low + 1
@@ -203,23 +189,6 @@ def _windows_icon(source: Image.Image) -> Image.Image:
     """Windows displays ICO pixels directly, without macOS plate normalization."""
     left, top, right, bottom = _bounding_box(source, lambda pixel: pixel[3] > 128)
     tile = source.crop((left, top, right + 1, bottom + 1))
-    # The tile was already large, but its folder/arrow mark remained only ~71%
-    # of the Windows canvas. Enlarge that mark separately; Apple's artwork and
-    # every macOS derivative continue to use the approved canonical source.
-    mark_box = _bounding_box(tile, lambda pixel: pixel[3] > 128 and sum(pixel[:3]) < 500)
-    mark = tile.crop((mark_box[0] - 2, mark_box[1] - 2, mark_box[2] + 3, mark_box[3] + 3))
-    # Pillow 12 deprecates getdata(); its replacement yields the same tuples.
-    pixels = getattr(mark, "get_flattened_data", None) or mark.getdata
-    mark.putdata([
-        (r, g, b, alpha if max(abs(r - 239), abs(g - 234), abs(b - 226)) > 2 else 0)
-        for r, g, b, alpha in pixels()
-    ])
-    draw = ImageDraw.Draw(tile)
-    draw.rectangle((mark_box[0] - 2, mark_box[1] - 2, mark_box[2] + 2, mark_box[3] + 2), fill=(239, 234, 226, 255))
-    mark_edge = round(tile.width * 0.89)
-    ratio = mark_edge / max(mark.size)
-    mark = mark.resize((round(mark.width * ratio), round(mark.height * ratio)), Image.Resampling.LANCZOS)
-    tile.alpha_composite(mark, ((tile.width - mark.width) // 2, (tile.height - mark.height) // 2))
     edge = round(source.width * 0.94)
     canvas = Image.new("RGBA", source.size, (0, 0, 0, 0))
     inset = (source.width - edge) // 2
@@ -254,52 +223,52 @@ def _paste_icon(canvas: Image.Image, source: Image.Image, box: tuple[int, int, i
 
 
 def _nsis_header(source: Image.Image) -> Image.Image:
-    canvas = _vertical_gradient((150, 57), WHITE, CREAM)
+    canvas = _vertical_gradient((150, 57), WHITE, MIST)
     draw = ImageDraw.Draw(canvas)
-    draw.rectangle((0, 54, 149, 56), fill=ORANGE)
+    draw.rectangle((0, 54, 149, 56), fill=BLUE)
     _paste_icon(canvas, source, (96, 3, 150, 55))
     return canvas
 
 
 def _nsis_sidebar(source: Image.Image) -> Image.Image:
-    canvas = _vertical_gradient((164, 314), ORANGE_LIGHT, ORANGE)
+    canvas = _vertical_gradient((164, 314), BLUE, BLUE_DEEP)
     draw = ImageDraw.Draw(canvas)
-    draw.ellipse((-65, 200, 110, 375), fill=(255, 126, 8))
-    draw.ellipse((80, -45, 210, 85), fill=(255, 174, 34))
+    draw.ellipse((-65, 200, 110, 375), fill=(14, 76, 160))
+    draw.ellipse((80, -45, 210, 85), fill=(32, 107, 204))
     _paste_icon(canvas, source, (18, 79, 146, 207))
     return canvas
 
 
 def _wix_banner(source: Image.Image) -> Image.Image:
-    canvas = _vertical_gradient((493, 58), WHITE, CREAM)
+    canvas = _vertical_gradient((493, 58), WHITE, MIST)
     draw = ImageDraw.Draw(canvas)
-    draw.rectangle((0, 55, 492, 57), fill=ORANGE)
+    draw.rectangle((0, 55, 492, 57), fill=BLUE)
     _paste_icon(canvas, source, (437, 3, 491, 55))
     return canvas
 
 
 def _wix_dialog(source: Image.Image) -> Image.Image:
-    canvas = _vertical_gradient((493, 312), WHITE, CREAM)
+    canvas = _vertical_gradient((493, 312), WHITE, MIST)
     sidebar = _nsis_sidebar(source).resize((164, 312), Image.Resampling.LANCZOS)
     canvas.paste(sidebar, (0, 0))
     draw = ImageDraw.Draw(canvas)
-    draw.rectangle((164, 0, 167, 311), fill=(255, 213, 167))
+    draw.rectangle((164, 0, 167, 311), fill=SKY)
     return canvas
 
 
 def _dmg_background(source: Image.Image) -> Image.Image:
-    canvas = _vertical_gradient((660, 400), WHITE, CREAM)
+    canvas = _vertical_gradient((660, 400), WHITE, MIST)
     draw = ImageDraw.Draw(canvas)
-    draw.rectangle((0, 0, 659, 7), fill=ORANGE)
+    draw.rectangle((0, 0, 659, 7), fill=BLUE)
     _paste_icon(canvas, source, (288, 18, 372, 102))
 
     # Finder places the app and Applications icons at x=180 and x=480. Keep the
     # middle clear except for a directional cue that cannot overlap either icon.
-    draw.rounded_rectangle((275, 181, 385, 219), radius=19, fill=(255, 232, 205))
-    draw.line((294, 200, 358, 200), fill=ORANGE, width=8)
-    draw.polygon(((358, 184), (380, 200), (358, 216)), fill=ORANGE)
-    draw.ellipse((167, 187, 193, 213), outline=(255, 196, 132), width=3)
-    draw.ellipse((467, 187, 493, 213), outline=(255, 196, 132), width=3)
+    draw.rounded_rectangle((275, 181, 385, 219), radius=19, fill=(219, 232, 250))
+    draw.line((294, 200, 358, 200), fill=BLUE, width=8)
+    draw.polygon(((358, 184), (380, 200), (358, 216)), fill=BLUE)
+    draw.ellipse((167, 187, 193, 213), outline=SKY, width=3)
+    draw.ellipse((467, 187, 493, 213), outline=SKY, width=3)
     return canvas
 
 

@@ -12,9 +12,10 @@ import sqlite3
 import subprocess
 import sys
 from collections.abc import Iterator
-from contextlib import closing
+from contextlib import closing, nullcontext
 from pathlib import Path
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 
@@ -28,6 +29,7 @@ from app.core.catalog_schema import (
     fingerprint,
 )
 from app.services.catalog import MediaCatalog, ObservedFile, bounded_sample_sha256
+from app.services.catalog_duplicates import CatalogDuplicateIndex
 
 
 @pytest.fixture()
@@ -142,6 +144,7 @@ class TestSchema:
         path = tmp_path / "read-during-preflight.db"
         with MediaCatalog(path):
             pass
+        catalog_module._left_behind.clear()  # what a newly started process knows
         before = self._snapshot((path,))
         original_copy = catalog_module._copy_without_source_atime
 
@@ -164,6 +167,7 @@ class TestSchema:
         path = tmp_path / "changed.db"
         with MediaCatalog(path):
             pass
+        catalog_module._left_behind.clear()  # what a newly started process knows
         journal = path.with_name(path.name + "-journal")
         if change == "remove_journal":
             journal.write_bytes(b"")
@@ -191,8 +195,236 @@ class TestSchema:
                 journal.unlink()
 
         monkeypatch.setattr(catalog_module, "_copy_without_source_atime", copy_then_change)
+        monkeypatch.setattr(catalog_module, "_PREFLIGHT_ATTEMPTS", 1)
         with pytest.raises(CatalogCorruptionError, match="changed while its schema"):
             MediaCatalog(path)
+
+    def test_schema_inspection_is_repeated_when_another_process_wrote(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        path = tmp_path / "busy.db"
+        with MediaCatalog(path):
+            pass
+        catalog_module._left_behind.clear()  # what a newly started process knows
+        original_copy = catalog_module._copy_without_source_atime
+        copies: list[Path] = []
+
+        def copy_then_change_once(source: Path, destination: Path) -> None:
+            original_copy(source, destination)
+            copies.append(source)
+            if len(copies) == 1:
+                before = source.stat()
+                os.utime(source, ns=(before.st_atime_ns, before.st_mtime_ns + 1_000_000_000))
+
+        monkeypatch.setattr(catalog_module, "_copy_without_source_atime", copy_then_change_once)
+        with MediaCatalog(path) as reopened:
+            assert reopened.schema_version == CATALOG_SCHEMA_VERSION
+        assert len(copies) == 2
+
+    def test_an_opened_catalog_can_be_opened_again_while_a_scan_writes(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        path = tmp_path / "scan.db"
+        with MediaCatalog(path):
+            pass
+        with MediaCatalog(path) as writer:
+
+            def refuse(*_args: Path) -> None:
+                raise AssertionError("the catalog was copied again")
+
+            monkeypatch.setattr(catalog_module, "_copy_without_source_atime", refuse)
+            for number in range(20):
+                writer.register_root(f"root-{number}", tmp_path / str(number))
+                with MediaCatalog(path) as reader:
+                    assert reader.schema_version == CATALOG_SCHEMA_VERSION
+
+    def test_group_queries_take_no_write_lock_once_the_indexes_exist(self, tmp_path: Path) -> None:
+        path = tmp_path / "read.db"
+        with MediaCatalog(path) as catalog:
+            CatalogDuplicateIndex(catalog)._ensure_band_width(3)
+        with MediaCatalog(path) as writer, MediaCatalog(path, busy_timeout_ms=1) as reader:
+            with writer.transaction():
+                CatalogDuplicateIndex(reader)._ensure_band_width(3)
+
+    def test_a_catalog_upgraded_in_place_is_refused_before_any_write(self, tmp_path: Path) -> None:
+        path = tmp_path / "catalog.db"
+        MediaCatalog(path).close()
+        with closing(sqlite3.connect(path)) as other:
+            other.execute("PRAGMA journal_mode=DELETE")
+            other.execute(f"PRAGMA user_version = {CATALOG_SCHEMA_VERSION + 1}")
+            other.commit()
+        before = path.read_bytes()
+
+        with pytest.raises(CatalogCorruptionError, match="newer build"):
+            MediaCatalog(path)
+
+        assert path.read_bytes() == before
+
+    def test_a_newer_log_beside_a_known_catalog_is_left_alone(self, tmp_path: Path) -> None:
+        path = tmp_path / "catalog.db"
+        MediaCatalog(path).close()
+        crash = (
+            "import os, sqlite3, sys\n"
+            "c = sqlite3.connect(sys.argv[1], isolation_level=None)\n"
+            "c.execute('PRAGMA journal_mode=WAL')\n"
+            f"c.execute('PRAGMA user_version = {CATALOG_SCHEMA_VERSION + 1}')\n"
+            "os._exit(0)\n"
+        )
+        subprocess.run([sys.executable, "-c", crash, str(path)], check=True)
+        before = {item.name: item.read_bytes() for item in tmp_path.iterdir()}
+        assert "catalog.db-wal" in before
+
+        with pytest.raises(CatalogCorruptionError, match="newer build"):
+            MediaCatalog(path)
+
+        assert {item.name: item.read_bytes() for item in tmp_path.iterdir()} == before
+
+    def test_a_catalog_another_process_still_holds_is_not_trusted(self, tmp_path: Path) -> None:
+        path = tmp_path / "catalog.db"
+        with MediaCatalog(path):
+            other = sqlite3.connect(path, isolation_level=None)
+            other.execute(f"PRAGMA user_version = {CATALOG_SCHEMA_VERSION + 1}")
+        try:
+            assert catalog_module._file_key(path) not in catalog_module._left_behind
+        finally:
+            other.close()
+
+    def test_an_untouched_catalog_is_not_copied_again(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        path = tmp_path / "catalog.db"
+        MediaCatalog(path).close()
+        copies: list[Path] = []
+        monkeypatch.setattr(
+            catalog_module, "_preflight_schema_read_only", lambda path: copies.append(path)
+        )
+
+        MediaCatalog(path).close()
+        os.utime(path, ns=(1, 1))
+        MediaCatalog(path).close()
+
+        assert copies == [path], "only the file somebody else touched is inspected"
+
+    def test_a_missing_unit_index_is_restored(self, tmp_path: Path) -> None:
+        path = tmp_path / "catalog.db"
+        MediaCatalog(path).close()
+        with closing(sqlite3.connect(path)) as other:
+            other.execute("DROP INDEX idx_files_unit")
+        MediaCatalog(path).close()
+        with closing(sqlite3.connect(path)) as after:
+            names = {row[0] for row in after.execute("SELECT name FROM sqlite_master")}
+        assert "idx_files_unit" in names
+
+    def test_an_interrupted_migration_leaves_the_old_catalog(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        path = tmp_path / "catalog.db"
+        with closing(sqlite3.connect(path, isolation_level=None)) as old:
+            apply_schema(old)
+            old.execute("DROP INDEX idx_files_unit")
+            old.execute("ALTER TABLE files DROP COLUMN unit_primary")
+            old.execute("PRAGMA user_version = 1")
+        monkeypatch.setattr(
+            "app.core.catalog_schema._ADDED_COLUMNS",
+            {"unit_primary": "INTEGER", "broken": "INTEGER UNIQUE"},
+        )
+
+        with pytest.raises(sqlite3.OperationalError):
+            MediaCatalog(path)
+
+        with closing(sqlite3.connect(path)) as after:
+            columns = {row[1] for row in after.execute("PRAGMA table_info(files)")}
+            assert "unit_primary" not in columns
+            assert after.execute("PRAGMA user_version").fetchone()[0] == 1
+
+    def test_several_processes_may_migrate_the_same_catalog(self, tmp_path: Path) -> None:
+        path = tmp_path / "catalog.db"
+        with closing(sqlite3.connect(path, isolation_level=None)) as old:
+            apply_schema(old)
+            old.execute("DROP INDEX idx_files_unit")
+            old.execute("ALTER TABLE files DROP COLUMN unit_primary")
+            old.execute("PRAGMA user_version = 1")
+        code = (
+            "import sys; from pathlib import Path; from app.services.catalog import MediaCatalog; "
+            "MediaCatalog(Path(sys.argv[1])).close()"
+        )
+        openers = [
+            subprocess.Popen(
+                [sys.executable, "-c", code, str(path)],
+                cwd=Path(__file__).parents[1],
+                stderr=subprocess.PIPE,
+            )
+            for _ in range(4)
+        ]
+        results = [(opener.communicate()[1], opener.returncode) for opener in openers]
+
+        assert [code for _, code in results] == [0, 0, 0, 0], results
+        with closing(sqlite3.connect(tmp_path / "catalog.db.v1.backup")) as backup:
+            assert backup.execute("PRAGMA user_version").fetchone()[0] == 1
+            assert backup.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+
+    @pytest.mark.parametrize(
+        ("codes", "timeout_ms", "raises", "calls"),
+        [
+            ([sqlite3.SQLITE_BUSY, sqlite3.SQLITE_BUSY_RECOVERY], 10_000, False, 3),
+            ([sqlite3.SQLITE_BUSY], 0, True, 1),
+            ([sqlite3.SQLITE_READONLY], 10_000, True, 1),
+        ],
+        ids=["waits for another process", "gives up at the timeout", "reports other errors"],
+    )
+    def test_switching_to_wal_waits_only_for_a_busy_file(
+        self, codes: list[int], timeout_ms: int, raises: bool, calls: int
+    ) -> None:
+        answers = iter(codes)
+        connection = Mock(spec=sqlite3.Connection)
+
+        def execute(_sql: str) -> None:
+            if (code := next(answers, None)) is not None:
+                error = sqlite3.OperationalError("refused")
+                error.sqlite_errorcode = code
+                raise error
+
+        connection.execute.side_effect = execute
+        with pytest.raises(sqlite3.OperationalError) if raises else nullcontext():
+            catalog_module._enable_wal(connection, timeout_ms)
+        assert connection.execute.call_count == calls
+
+    def test_a_torn_copy_is_retried_and_not_called_corrupt(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        path = tmp_path / "catalog.db"
+        MediaCatalog(path).close()
+        copy = catalog_module._copy_without_source_atime
+        calls: list[Path] = []
+
+        def copy_while_written(source: Path, destination: Path) -> None:
+            calls.append(source)
+            if len(calls) == 1:
+                os.utime(path, ns=(1, 1))
+                raise OSError("the log vanished during the copy")
+            copy(source, destination)
+
+        monkeypatch.setattr(catalog_module, "_copy_without_source_atime", copy_while_written)
+        monkeypatch.setattr(catalog_module, "_left_behind", {})
+
+        MediaCatalog(path).close()
+
+        assert len(calls) > 1
+
+    def test_a_replaced_catalog_is_inspected_again(self, tmp_path: Path) -> None:
+        path = tmp_path / "swapped.db"
+        for _ in range(2):
+            with MediaCatalog(path):
+                pass
+        newer = tmp_path / "newer.db"
+        with closing(sqlite3.connect(newer)) as connection, connection:
+            connection.execute(f"PRAGMA user_version = {CATALOG_SCHEMA_VERSION + 1}")
+            connection.execute("CREATE TABLE evidence(value TEXT)")
+        newer.replace(path)
+        before = self._snapshot((path,))
+        with pytest.raises(CatalogCorruptionError, match="newer build"):
+            MediaCatalog(path)
+        self._assert_unchanged(before)
 
     def test_wal_carried_future_schema_is_refused_without_checkpointing(
         self, tmp_path: Path

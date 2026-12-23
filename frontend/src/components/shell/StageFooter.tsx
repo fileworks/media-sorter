@@ -7,8 +7,9 @@
  * navigation model and a handful of figures, and the page it came from had
  * grown past the size at which anybody reads all of it.
  *
- * Execute has no rail: it carries its own controls, because "start" and "cancel"
- * are not the same shape as "continue".
+ * Execute keeps the rail until the run starts, so the last step is confirmed in
+ * the same place as every step before it. A running or finished run has its own
+ * controls.
  */
 
 import { ActionBar } from "@/components/shell/ActionBar";
@@ -27,8 +28,8 @@ interface StageFooterProps {
   /** Configure's primary is the only one gated on more than the stage model. */
   previewReady: { ok: boolean; reason: string | null };
   onPreview: () => void;
-  reviewView?: "plan" | "review";
-  onOpenReview?: () => void;
+  /** The reviewed plan, ready to start. Null once a run has begun. */
+  run: { label: string; ok: boolean; reason: string | null; onStart: () => void } | null;
 }
 
 export function StageFooter({
@@ -38,17 +39,30 @@ export function StageFooter({
   busy,
   previewReady,
   onPreview,
-  reviewView = "review",
-  onOpenReview,
+  run,
 }: StageFooterProps) {
   const { t, locale } = useI18n();
 
-  if (stage === "execute") return null;
+  if (stage === "execute") {
+    if (run === null) return null;
+    return (
+      <ActionBar
+        message={null}
+        back={{ label: t("common.back"), onClick: () => nav.go("review") }}
+        primary={{
+          label: run.label,
+          onClick: run.onStart,
+          disabled: !run.ok,
+          disabledReason: run.reason,
+        }}
+      />
+    );
+  }
 
   if (stage === "sources") {
     return (
       <ActionBar
-        message={t("footer.sources")}
+        message={null}
         primary={{
           label: t("footer.toSetup"),
           onClick: () => nav.go("configure"),
@@ -72,7 +86,6 @@ export function StageFooter({
       : t("footer.estimateUnknown");
     return (
       <ActionBar
-        tone="estimate"
         message={estimate}
         back={{ label: t("common.back"), onClick: () => nav.go("sources") }}
         primary={{
@@ -89,19 +102,9 @@ export function StageFooter({
     );
   }
 
-  if (reviewView === "plan") {
-    return (
-      <ActionBar
-        message={t("footer.plan")}
-        back={{ label: t("common.back"), onClick: () => nav.go("configure") }}
-        primary={{ label: t("footer.toReview"), onClick: onOpenReview ?? (() => undefined) }}
-      />
-    );
-  }
-
   return (
     <ActionBar
-      message={t("footer.review")}
+      message={null}
       back={{ label: t("common.back"), onClick: () => nav.go("configure") }}
       primary={{
         label: t("footer.toExecute"),

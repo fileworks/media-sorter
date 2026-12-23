@@ -26,7 +26,8 @@ export function SortControl({
         className,
       )}
     >
-      {t("review.sort.label")}
+      {/* The value ("Name A–Z") explains itself. */}
+      <span className="sr-only">{t("review.sort.label")}</span>
       <Select
         id={id}
         size="sm"

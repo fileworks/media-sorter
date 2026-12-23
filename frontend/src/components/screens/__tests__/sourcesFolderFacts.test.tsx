@@ -92,7 +92,7 @@ function cardFor(path: string): HTMLElement {
 afterEach(cleanup);
 
 describe("input folder facts", () => {
-  it("gives each input folder its own count, size and kinds", () => {
+  it("gives each input folder its own count and size", () => {
     renderSources(
       analysis([
         {
@@ -117,11 +117,6 @@ describe("input folder facts", () => {
     expect(within(cardFor(HOLIDAY.path)).getByText(/^190 files · /)).toBeTruthy();
     expect(within(cardFor(ARCHIVE.path)).getByText(/^12 files · /)).toBeTruthy();
     expect(within(cardFor(ARCHIVE.path)).queryByText(/202 files/)).toBeNull();
-
-    // Both cards report kinds, so the second is no longer the one that looks
-    // like it holds nothing.
-    expect(within(cardFor(HOLIDAY.path)).getByText(/png 74/)).toBeTruthy();
-    expect(within(cardFor(ARCHIVE.path)).getByText(/jpeg 12/)).toBeTruthy();
   });
 
   it("says a folder is empty rather than borrowing its neighbour's total", () => {
@@ -145,10 +140,7 @@ describe("input folder facts", () => {
       [HOLIDAY, ARCHIVE, DESTINATION],
     );
 
-    // Facts are joined into one line with the trailing full stops trimmed.
-    expect(
-      within(cardFor(ARCHIVE.path)).getByText(/^No media found in this folder · /),
-    ).toBeTruthy();
+    expect(within(cardFor(ARCHIVE.path)).getByText(/^No media found in this folder$/)).toBeTruthy();
     expect(within(cardFor(ARCHIVE.path)).queryByText(/202 files/)).toBeNull();
   });
 

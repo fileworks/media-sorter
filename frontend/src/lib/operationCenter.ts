@@ -210,6 +210,8 @@ export interface PreflightInput {
   conversionWithoutOriginals: number;
   companionsLeftInPlace: number;
   embeddedTagCount: number;
+  /** Conversion, repair or date correction is on, so placed files change inside. */
+  rewritesContents?: boolean;
 }
 
 export interface PreflightLine {
@@ -227,6 +229,8 @@ export interface Preflight {
    * was acknowledged. Every plan needs the acknowledgement, Copy included.
    */
   executable: boolean;
+  /** Whether this plan touches originals and so asks for an explicit tick. */
+  needsAcknowledgement: boolean;
   blocking: PreflightLine[];
   summary: PreflightLine[];
   reversible: PreflightLine[];
@@ -302,6 +306,13 @@ export function preflight(input: PreflightInput): Preflight {
     });
   }
   const irreversible: PreflightLine[] = [];
+  if (input.rewritesContents) {
+    irreversible.push({
+      text: "Files are converted, repaired or given a corrected date, as allowed in the settings.",
+      tone: "warning",
+      messageKey: "preflight.irreversible.contents",
+    });
+  }
   if (input.moveCount > 0) {
     irreversible.push({
       text: `${input.moveCount} source file(s) will be removed only after the destination is verified.`,
@@ -313,8 +324,11 @@ export function preflight(input: PreflightInput): Preflight {
   if (input.quarantineCount > 0) {
     irreversible.push({
       text: `${input.quarantineCount} file(s) will be set aside in the review folders (${formatBytes(input.quarantineBytes)}). They are never deleted, but this run does not put them back.`,
-      tone: "warning",
-      messageKey: "preflight.irreversible.quarantine",
+      tone: input.sourceMutations > 0 ? "warning" : "neutral",
+      messageKey:
+        input.sourceMutations > 0
+          ? "preflight.irreversible.quarantineMove"
+          : "preflight.irreversible.quarantine",
       params: { count: input.quarantineCount, bytes: formatBytes(input.quarantineBytes) },
     });
   }
@@ -334,6 +348,13 @@ export function preflight(input: PreflightInput): Preflight {
       params: { count: input.embeddedTagCount },
     });
   }
+  // A tick is asked for only when originals are touched or a media unit splits.
+  // Asking on every harmless copy run teaches people to tick without reading.
+  const needsAcknowledgement =
+    input.sourceMutations > 0 ||
+    input.moveCount > 0 ||
+    input.embeddedTagCount > 0 ||
+    input.companionsLeftInPlace > 0;
   if (irreversible.length === 0) {
     irreversible.push({
       text: "This plan has no effects that remove or rewrite originals.",
@@ -375,7 +396,9 @@ export function preflight(input: PreflightInput): Preflight {
 
   return {
     canExecute: blocking.length === 0,
-    executable: blocking.length === 0 && input.acknowledgedSourceMutations,
+    executable:
+      blocking.length === 0 && (!needsAcknowledgement || input.acknowledgedSourceMutations),
+    needsAcknowledgement,
     blocking,
     summary: [...reversible, ...irreversible],
     reversible,

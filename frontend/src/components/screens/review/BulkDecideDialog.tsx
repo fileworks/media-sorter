@@ -116,6 +116,49 @@ export function BulkDecideDialog({
   onClose: () => void;
 }) {
   const { t, tCount } = useI18n();
+  // One action needs no card and no second heading: the dialog is the action,
+  // and its button belongs beside Cancel.
+  const single = choices.length === 1 ? choices[0] : undefined;
+
+  const action = (choice: BulkChoice) => {
+    const skip = Math.max(0, scope - choice.decide);
+    return (
+      <>
+        <Button
+          size="sm"
+          variant={choice.tone ?? "default"}
+          disabled={choice.disabled || choice.decide === 0}
+          // The name is the action. The impact is a description of
+          // it — folding the counts in made every button answer to
+          // "Apply rule to selection 12 of 15 Decides 12 of…".
+          aria-label={choice.label}
+          aria-describedby={[
+            `review-bulk-${choice.id}-impact`,
+            choice.disabled && choice.disabledReason !== undefined
+              ? `review-bulk-${choice.id}-blocked`
+              : null,
+          ]
+            .filter((id): id is string => id !== null)
+            .join(" ")}
+          onClick={() => {
+            choice.onApply();
+            onClose();
+          }}
+        >
+          {choice.label}
+          {/* Inherits the button's colour, disabled included: an
+              opacity here would take the count below AA exactly
+              where somebody is reading it. */}
+          <span className="ml-1 font-normal tabular-nums">
+            {t("review.bulk.impactShort", { decide: choice.decide, total: scope })}
+          </span>
+        </Button>
+        <span id={`review-bulk-${choice.id}-impact`} className="sr-only">
+          {t("review.bulk.impact", { decide: choice.decide, skip })}
+        </span>
+      </>
+    );
+  };
 
   return (
     <Modal open={open} onClose={onClose} title={title} size="md">
@@ -130,9 +173,15 @@ export function BulkDecideDialog({
               <li
                 key={choice.id}
                 data-bulk-choice={choice.id}
-                className="rounded-panel border border-border bg-card p-3"
+                className={
+                  single === undefined
+                    ? "rounded-panel border border-border bg-card p-3"
+                    : undefined
+                }
               >
-                <p className="text-xs font-semibold text-foreground">{choice.label}</p>
+                {single === undefined && (
+                  <p className="text-xs font-semibold text-foreground">{choice.label}</p>
+                )}
                 <p className="mt-1 text-3xs leading-relaxed text-muted-foreground">
                   {choice.description}
                 </p>
@@ -164,40 +213,9 @@ export function BulkDecideDialog({
                   </p>
                 )}
 
-                <div className="mt-3 flex items-center justify-end">
-                  <Button
-                    size="sm"
-                    variant={choice.tone === "suggest" ? "suggest" : "default"}
-                    disabled={choice.disabled || choice.decide === 0}
-                    // The name is the action. The impact is a description of
-                    // it — folding the counts in made every button answer to
-                    // "Apply rule to selection 12 of 15 Decides 12 of…".
-                    aria-label={choice.label}
-                    aria-describedby={[
-                      `review-bulk-${choice.id}-impact`,
-                      choice.disabled && choice.disabledReason !== undefined
-                        ? `review-bulk-${choice.id}-blocked`
-                        : null,
-                    ]
-                      .filter((id): id is string => id !== null)
-                      .join(" ")}
-                    onClick={() => {
-                      choice.onApply();
-                      onClose();
-                    }}
-                  >
-                    {choice.label}
-                    {/* Inherits the button's colour, disabled included: an
-                        opacity here would take the count below AA exactly
-                        where somebody is reading it. */}
-                    <span className="ml-1 font-normal tabular-nums">
-                      {t("review.bulk.impactShort", { decide: choice.decide, total: scope })}
-                    </span>
-                  </Button>
-                  <span id={`review-bulk-${choice.id}-impact`} className="sr-only">
-                    {t("review.bulk.impact", { decide: choice.decide, skip })}
-                  </span>
-                </div>
+                {single === undefined && (
+                  <div className="mt-3 flex items-center justify-end">{action(choice)}</div>
+                )}
               </li>
             );
           })}
@@ -209,6 +227,7 @@ export function BulkDecideDialog({
         <Button size="sm" variant="outline" onClick={onClose}>
           {t("common.cancel")}
         </Button>
+        {single !== undefined && action(single)}
       </ModalFooter>
     </Modal>
   );
@@ -223,8 +242,8 @@ export function BulkDecideDialog({
  */
 export function AcceptRecommendationsDialog({
   open,
+  allSets,
   openSets,
-  proposalCount,
   rule,
   ruleLabel,
   onRule,
@@ -232,10 +251,10 @@ export function AcceptRecommendationsDialog({
   onClose,
 }: {
   open: boolean;
+  /** Every set of the plan, whose answers can rule out some of these. */
+  allSets: readonly SetEntry[];
   /** The sets with no binding decision yet, in full. */
   openSets: readonly SetEntry[];
-  /** Of those, the ones the rule ranks — exactly what accepting decides. */
-  proposalCount: number;
   rule: KeeperPolicyId;
   ruleLabel: string;
   /** Optional: where the caller can change the rule, it is offered here too. */
@@ -246,8 +265,8 @@ export function AcceptRecommendationsDialog({
   const { t, tCount, locale } = useI18n();
   const openCount = openSets.length;
   const impact = useMemo(
-    () => decisionImpact(openSets, (entry) => entry.proposedKeeper?.source ?? null),
-    [openSets],
+    () => decisionImpact(openSets, (entry) => entry.proposedKeeper?.source ?? null, allSets),
+    [allSets, openSets],
   );
 
   return (
@@ -264,7 +283,7 @@ export function AcceptRecommendationsDialog({
           label: t("review.bulk.acceptRecommendations"),
           description: t("review.bulk.acceptRecommendations.help", { rule: ruleLabel }),
           operand: <RuleOperand rule={rule} onRule={onRule} />,
-          decide: proposalCount,
+          decide: impact.decided,
           consequence: t("review.bulk.consequence.keep", {
             setAside: impact.setAside,
             bytes: formatBytes(impact.bytes, { locale }),
@@ -295,6 +314,7 @@ function folderOptionsFor(sets: readonly SetEntry[]): string[] {
  */
 export function SelectionDecisionsDialog({
   open,
+  allSets,
   sets,
   rule,
   ruleLabel,
@@ -305,6 +325,8 @@ export function SelectionDecisionsDialog({
   onClose,
 }: {
   open: boolean;
+  /** Every set of the plan, whose answers can rule out some of these. */
+  allSets: readonly SetEntry[];
   /** The selected sets, baselines already excluded. */
   sets: readonly SetEntry[];
   rule: KeeperPolicyId;
@@ -348,12 +370,17 @@ export function SelectionDecisionsDialog({
   // restates what that folder costs rather than leaving the last one's figures
   // beside a different choice.
   const ruleImpact = useMemo(
-    () => decisionImpact(sets, (entry) => keepSourceByRule(entry.id, rule)),
-    [keepSourceByRule, rule, sets],
+    () => decisionImpact(sets, (entry) => keepSourceByRule(entry.id, rule), allSets),
+    [allSets, keepSourceByRule, rule, sets],
   );
   const folderImpact = useMemo(
-    () => decisionImpact(sets, (entry) => (folder === "" ? null : folderKeeper(entry, folder))),
-    [folder, sets],
+    () =>
+      decisionImpact(
+        sets,
+        (entry) => (folder === "" ? null : folderKeeper(entry, folder)),
+        allSets,
+      ),
+    [allSets, folder, sets],
   );
 
   return (
@@ -371,7 +398,7 @@ export function SelectionDecisionsDialog({
           label: t("review.bulk.applyRule"),
           description: t("review.bulk.applyRule.help", { rule: ruleLabel }),
           operand: <RuleOperand rule={rule} onRule={onRule} />,
-          decide: byRule.length,
+          decide: ruleImpact.decided,
           consequence: t("review.bulk.consequence.keep", {
             setAside: ruleImpact.setAside,
             bytes: formatBytes(ruleImpact.bytes, { locale }),
@@ -393,7 +420,7 @@ export function SelectionDecisionsDialog({
           id: "folder",
           label: t("review.bulk.keepFromFolder"),
           description: t("review.bulk.keepFromFolder.help"),
-          decide: byFolder.length,
+          decide: folderImpact.decided,
           consequence:
             folder === ""
               ? undefined

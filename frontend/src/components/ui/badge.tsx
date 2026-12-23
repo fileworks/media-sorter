@@ -43,7 +43,7 @@ export function Badge({
     <span
       className={cn(
         "inline-flex w-max shrink-0 items-center gap-1 rounded-control px-2 py-0.5",
-        "text-3xs font-bold tracking-[0.02em] tabular-nums",
+        "text-3xs font-bold tabular-nums",
         TONE_CLASS[tone],
         className,
       )}

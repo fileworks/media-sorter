@@ -140,6 +140,46 @@ function disabledOptimization(current: Config): Config["optimization_profile"] {
   };
 }
 
+/**
+ * One changed setting together with the permission it needs, and no other.
+ *
+ * The server refuses a setting that rewrites file contents until a profile
+ * allows it. A switch that set only itself therefore stopped every run with no
+ * way forward. The caller asks the user first; switching the last such setting
+ * off returns the configuration to Organize Only.
+ */
+export function withPermission(current: Config, patch: Partial<Config>): Partial<Config> {
+  const next = { ...current, ...patch };
+  // A setting whose switch is hidden with AI tagging must not outlive it.
+  const tagging = next.ai_tagging_enabled ? {} : { embed_tags_in_files: false };
+  const requested = requestedCapabilities(next);
+  const profile = next.preservation_profile;
+  const converts = requested.includes("conversion");
+  return {
+    ...patch,
+    ...tagging,
+    preservation_profile:
+      requested.length === 0
+        ? {
+            ...profile,
+            mode: "organize_only",
+            allow_embedded_metadata_edits: false,
+            allow_repair: false,
+            allow_conversion: false,
+            allow_compression: false,
+            requires_review: false,
+          }
+        : {
+            ...mutationProfile(next),
+            allow_embedded_metadata_edits: requested.includes("embedded_metadata"),
+            allow_repair: requested.includes("repair"),
+            allow_conversion: converts,
+            allow_compression: converts,
+          },
+    optimization_profile: converts ? optimizationProfile(next) : disabledOptimization(next),
+  };
+}
+
 /** Every recipe that places files under a date names them the same way. */
 const DATED_RENAME_PATTERN = "YYYY-MM-DD_NAME";
 
@@ -505,15 +545,7 @@ export function toConfigRecipe(saved: SavedRecipe): ConfigRecipe {
       // declared Organize Only while `override_metadata` asked to rewrite file
       // bytes — a configuration the backend refuses, restored by a card the
       // user had every reason to trust.
-      const requested = requestedCapabilities({ ...current, ...saved.settings } as Config);
-      const mutates = requested.length > 0;
-      return {
-        ...saved.settings,
-        ...(mutates ? { preservation_profile: mutationProfile(current) } : organizeOnly(current)),
-        optimization_profile: requested.includes("conversion")
-          ? optimizationProfile(current)
-          : disabledOptimization(current),
-      };
+      return withPermission(current, saved.settings as Partial<Config>);
     },
   };
 }

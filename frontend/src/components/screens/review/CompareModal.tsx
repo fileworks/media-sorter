@@ -1,24 +1,29 @@
 /** Compare any two files; keeper actions require a shared duplicate set. */
 
 import { useEffect, useState } from "react";
-import { FiCheck, FiChevronLeft, FiChevronRight, FiInfo, FiMaximize } from "react-icons/fi";
+import { FiArrowUp, FiChevronLeft, FiChevronRight, FiMaximize } from "react-icons/fi";
 
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { MediaImage } from "@/components/ui/media-image";
 import { Modal, ModalBody, ModalFooter, ModalHeader, ModalShortcuts } from "@/components/ui/modal";
 import { Segmented } from "@/components/ui/setting-row";
+import { Suggested } from "@/components/ui/suggested";
 import { Tooltip } from "@/components/ui/tooltip";
 import { Thumbnail } from "@/components/ui/thumbnail";
 import { useI18n } from "@/i18n/I18nContext";
 import { useDelayedFlag } from "@/hooks/useDelayedFlag";
 import { formatBytes, formatDuration } from "@/lib/formatters";
-import { companionRoleLabel, companionStatusLabel, plannedStatusLabel } from "@/lib/evidenceLabels";
+import {
+  companionRoleLabel,
+  companionStatusLabel,
+  destinationText,
+  plannedStatusLabel,
+} from "@/lib/evidenceLabels";
 import { orderFacts, REVIEW_FACT_LABELS, type ReviewFactId } from "@/lib/reviewFacts";
 import { formatMetadataSource } from "@/lib/metadataSource";
 import { getBasename } from "@/lib/pathUtils";
 import { cn } from "@/lib/utils";
-import { resolutionLabel, type ComparableFile } from "@/lib/reviewWorkbench";
+import { dimensions, resolutionLabel, type ComparableFile } from "@/lib/reviewWorkbench";
 import { api } from "@/services/api";
 
 type Mode = "slide" | "overlay" | "side" | "difference";
@@ -34,8 +39,6 @@ interface CompareModalProps {
   setMemberCount?: number;
   /** A rule suggestion is evidence, never an implicit selection. */
   recommendedId?: string | null;
-  recommendedLabel?: string | null;
-  recommendationReason?: string | null;
   /** Reference-root sets can be inspected here but never re-decided. */
   decisionLocked?: boolean;
   onKeep: (memberId: string) => void;
@@ -62,27 +65,17 @@ interface CompareModalProps {
   letterA?: string;
   letterB?: string;
   /**
-   * Step through every unordered pair of the set's copies.
-   *
-   * Not "every other member against side A": in a set of three that never puts
-   * the second copy beside the third, which is the comparison a person reaches
-   * for the moment they have ruled the first one out.
-   *
-   * `pairs` is the whole matrix, so past two copies the reader can go straight
-   * to the comparison they want instead of stepping around a ring guessing
-   * which two are coming next.
+   * Three or more copies: `a` is the best so far, `b` the copy it is held
+   * against. The reader says which is better until every copy had its turn.
    */
-  comparisonPosition?: {
-    index: number;
-    total: number;
-    pairs: readonly { index: number; a: string; b: string; nameA: string; nameB: string }[];
-    onPrevious: () => void;
-    onNext: () => void;
-    onSelect: (index: number) => void;
+  contest?: {
+    members: readonly { file: ComparableFile; letter: string }[];
+    compared: ReadonlySet<string>;
+    onBetter: (path: string) => void;
+    onShow: (path: string) => void;
   } | null;
 }
 
-/** Identify a fact's winning side with both text and styling. */
 /** One comparison row, before the shared order is applied. */
 interface CompareFact {
   id: ReviewFactId;
@@ -93,13 +86,39 @@ interface CompareFact {
   winnerNote?: string;
 }
 
+/** Facts that are paths: only the part that differs is worth reading. */
+const PATH_FACTS = new Set<ReviewFactId>(["source", "destination"]);
+
+/** A path with the shared folders quiet and the differing part in full strength. */
+function PathDifference({ value, other }: { value: string; other: string }) {
+  let shared = 0;
+  for (let i = 0; i < Math.min(value.length, other.length) && value[i] === other[i]; i += 1) {
+    if (value[i] === "/" || value[i] === "\\") shared = i + 1;
+  }
+  return (
+    <>
+      <span className="font-normal text-muted-foreground">{value.slice(0, shared)}</span>
+      <span className="font-semibold text-foreground">{value.slice(shared)}</span>
+    </>
+  );
+}
+
+/** "4.0×" or "+1.2 MB": how far apart two known numbers are. */
+function ratioText(a: number | null, b: number | null, locale: string): string | null {
+  if (!a || !b || a === b) return null;
+  const ratio = Math.max(a, b) / Math.min(a, b);
+  return ratio.toLocaleString(locale, { maximumFractionDigits: ratio < 10 ? 1 : 0 });
+}
+
 function FactRow({
+  id,
   label,
   left,
   right,
   winner,
   winnerNote,
 }: {
+  id: ReviewFactId;
   label: string;
   left: string;
   right: string;
@@ -107,30 +126,24 @@ function FactRow({
   /** Why this side wins, e.g. "larger". Announced, and drawn as a cell note. */
   winnerNote: string;
 }) {
-  // A neutral difference is evidence, not a winner.
-  const differs = winner === null && left !== right;
-  // `py-1` and no negative margin, matching the label beside it: the cells
-  // used to pull themselves 4px upward while the label pushed itself 4px down,
-  // so the value and the thing it was labelled by sat on different lines.
-  const cell = (value: string, side: "a" | "b") => (
+  const paths = left !== right && PATH_FACTS.has(id);
+  const cell = (value: string, other: string, side: "a" | "b") => (
     <span
       className={cn(
         "min-w-0 break-words rounded-control px-2 py-1",
         winner === side
           ? "bg-tint-success font-semibold text-success"
-          : differs
-            ? "bg-tint-warning text-warning"
-            : "text-foreground",
+          : winner !== null || left === right
+            ? "text-muted-foreground"
+            : "font-medium text-foreground",
       )}
     >
-      {value}
+      {paths ? <PathDifference value={value} other={other} /> : value}
       {winner === side && (
-        <>
-          <span className="sr-only"> — {winnerNote}</span>
-          <span className="mt-0.5 block text-3xs font-bold tracking-[0.02em]" aria-hidden>
-            {winnerNote}
-          </span>
-        </>
+        <span className="ml-2 inline-flex items-center gap-1 whitespace-nowrap text-3xs font-bold">
+          <FiArrowUp className="h-3 w-3" aria-hidden />
+          {winnerNote}
+        </span>
       )}
     </span>
   );
@@ -139,8 +152,8 @@ function FactRow({
       <span data-testid="fact-row-label" className="px-0 py-1 text-faint">
         {label}
       </span>
-      {cell(left, "a")}
-      {cell(right, "b")}
+      {cell(left, right, "a")}
+      {cell(right, left, "b")}
     </div>
   );
 }
@@ -161,16 +174,6 @@ function pixels(file: ComparableFile): number | null {
   return Number(width.value) * Number(height.value);
 }
 
-function dimensions(file: ComparableFile): { width: number; height: number } | null {
-  if (file.facts === null) return null;
-  const { width, height } = file.facts;
-  if (!width.known || !height.known) return null;
-  const values = { width: Number(width.value), height: Number(height.value) };
-  return values.width > 0 && values.height > 0 && Object.values(values).every(Number.isFinite)
-    ? values
-    : null;
-}
-
 function pairAspect(a: ComparableFile, b: ComparableFile): number {
   const known = [dimensions(a), dimensions(b)].filter(
     (value): value is { width: number; height: number } => value !== null,
@@ -186,13 +189,6 @@ function factNumber(file: ComparableFile, key: "duration_seconds"): number | nul
   return Number.isFinite(value) ? value : null;
 }
 
-function capturedAt(file: ComparableFile): number | null {
-  const value = file.facts?.captured_at;
-  if (!value || !value.known || typeof value.value !== "string") return null;
-  const parsed = Date.parse(value.value);
-  return Number.isNaN(parsed) ? null : parsed;
-}
-
 export function CompareModal({
   a,
   b,
@@ -200,8 +196,6 @@ export function CompareModal({
   setId,
   setMemberCount = 2,
   recommendedId = null,
-  recommendedLabel = null,
-  recommendationReason = null,
   decisionLocked = false,
   onKeep,
   onKeepBoth,
@@ -215,22 +209,38 @@ export function CompareModal({
   onNextSet,
   letterA = "A",
   letterB = "B",
-  comparisonPosition = null,
+  contest = null,
 }: CompareModalProps) {
-  const { t, locale } = useI18n();
+  const { t, tCount, locale } = useI18n();
   const slowSave = useDelayedFlag(saving);
   const [mode, setMode] = useState<Mode>("side");
   const [split, setSplit] = useState(50);
   const [zoom, setZoom] = useState(100);
-  const [draftId, setDraftId] = useState<string | null>(keeperId);
+  // Held by path: a background refresh can give the same file a new member id,
+  // and the reader's choice must survive that.
+  const [draftPath, setDraftPath] = useState<string | null>(null);
+  // With more than two copies the best so far *is* the choice.
+  const draftId =
+    contest !== null
+      ? a.cannotKeep
+        ? null
+        : a.id
+      : draftPath === a.path
+        ? a.id
+        : draftPath === b.path
+          ? b.id
+          : null;
+
+  const keeperPath =
+    keeperId === null ? null : keeperId === a.id ? a.path : keeperId === b.id ? b.path : null;
 
   // Only the draft keeper is about *these two files*. How you are looking at
   // them — side by side, difference, the slider position, the zoom — is a way
   // of working, and resetting it on every pair meant a reader comparing four
   // copies in difference mode re-picked difference mode five times.
   useEffect(() => {
-    setDraftId(keeperId === a.id || keeperId === b.id ? keeperId : null);
-  }, [a.id, b.id, keeperId]);
+    setDraftPath(keeperPath);
+  }, [a.path, b.path, keeperPath]);
 
   const nameA = getBasename(a.label);
   const nameB = getBasename(b.label);
@@ -239,6 +249,10 @@ export function CompareModal({
   const decisionEnabled = sameSet && !decisionLocked;
   const aspect = pairAspect(a, b);
   const frameAspect = mode === "side" ? aspect * 2 : aspect;
+  const goesTo = (file: ComparableFile) =>
+    file.destination === undefined
+      ? unknown
+      : destinationText({ ...file, status: file.plannedStatus }, t);
   const kindA = a.facts?.media_kind ?? "unknown";
   const kindB = b.facts?.media_kind ?? "unknown";
   const bothVideos = kindA === "video" && kindB === "video";
@@ -249,12 +263,6 @@ export function CompareModal({
   };
   const resolution = (file: ComparableFile) =>
     dimensions(file) === null ? unknown : resolutionLabel(file.facts!);
-  const megapixels = (file: ComparableFile) => {
-    const count = pixels(file);
-    return count === null
-      ? unknown
-      : `${(count / 1_000_000).toLocaleString(locale, { maximumFractionDigits: 2 })} MP`;
-  };
   const capture = (file: ComparableFile) => {
     const fact = file.facts?.captured_at;
     if (!fact?.known || typeof fact.value !== "string") return unknown;
@@ -298,7 +306,7 @@ export function CompareModal({
         t("review.compare.companions.entry", {
           role: companionRoleLabel(companion.role, t),
           status: companionStatusLabel(companion.status, t),
-          destination: companion.destination ?? unknown,
+          destination: companion.destination ?? t("review.destination.stays"),
           warning: companion.warning ?? t("review.compare.companions.noWarning"),
         }),
       )
@@ -311,75 +319,149 @@ export function CompareModal({
       : t("review.compare.unitWarnings.none");
   };
 
+  const facts = orderFacts<CompareFact>([
+    { id: "fileType", left: mediaKind(a), right: mediaKind(b) },
+    {
+      id: "resolution",
+      left: resolution(a),
+      right: resolution(b),
+      winner: larger(pixels(a), pixels(b)),
+      winnerNote: t("review.compare.wins.pixels", {
+        ratio: ratioText(pixels(a), pixels(b), locale) ?? "",
+      }),
+    },
+    eitherVideo
+      ? {
+          id: "duration",
+          left: duration(a),
+          right: duration(b),
+          winner: bothVideos
+            ? larger(factNumber(a, "duration_seconds"), factNumber(b, "duration_seconds"))
+            : null,
+          winnerNote: t("review.compare.wins.longer"),
+        }
+      : null,
+    eitherVideo ? { id: "codec", left: codec(a), right: codec(b) } : null,
+    {
+      id: "size",
+      left: a.facts ? formatBytes(a.facts.size_bytes, { locale }) : unknown,
+      right: b.facts ? formatBytes(b.facts.size_bytes, { locale }) : unknown,
+      winner: larger(a.facts?.size_bytes ?? null, b.facts?.size_bytes ?? null),
+      winnerNote: t("review.compare.wins.bytes", {
+        bytes: formatBytes(Math.abs((a.facts?.size_bytes ?? 0) - (b.facts?.size_bytes ?? 0)), {
+          locale,
+        }),
+      }),
+    },
+    {
+      id: "date",
+      left: capture(a),
+      right: capture(b),
+    },
+    { id: "source", left: a.label, right: b.label },
+    {
+      id: "destination",
+      left: goesTo(a),
+      right: goesTo(b),
+    },
+    {
+      id: "result",
+      left: a.plannedStatus ? plannedStatusLabel(a.plannedStatus, t, a.coveredBy) : unknown,
+      right: b.plannedStatus ? plannedStatusLabel(b.plannedStatus, t, b.coveredBy) : unknown,
+    },
+    {
+      id: "confidence",
+      left: a.confidence === null ? unknown : t(`review.confidenceValue.${a.confidence}`),
+      right: b.confidence === null ? unknown : t(`review.confidenceValue.${b.confidence}`),
+      winner: larger(
+        a.confidence === null ? null : (CONFIDENCE_RANK[a.confidence] ?? null),
+        b.confidence === null ? null : (CONFIDENCE_RANK[b.confidence] ?? null),
+      ),
+      winnerNote: t("review.compare.wins.stronger"),
+    },
+    {
+      id: "protection",
+      left: a.protected ? t("review.referenceProtected") : t("review.detail.mutable"),
+      right: b.protected ? t("review.referenceProtected") : t("review.detail.mutable"),
+    },
+    { id: "mediaUnit", left: unit(a), right: unit(b) },
+    { id: "companions", left: companionEvidence(a), right: companionEvidence(b) },
+    { id: "unitWarnings", left: warnings(a), right: warnings(b) },
+  ]);
+  // What differs is the question; what is equal is one line, open on request.
+  const differences = facts.filter((fact) => fact.left !== fact.right);
+  const same = facts.filter((fact) => fact.left === fact.right);
+  const factRow = (fact: CompareFact) => (
+    <FactRow
+      key={fact.id}
+      id={fact.id}
+      label={t(REVIEW_FACT_LABELS[fact.id])}
+      left={fact.left}
+      right={fact.right}
+      winner={fact.winner ?? null}
+      winnerNote={fact.winnerNote ?? ""}
+    />
+  );
+  // Where only one copy can be kept there is nothing to choose, only to look at.
+  const choosing =
+    contest !== null &&
+    decisionEnabled &&
+    contest.members.filter(({ file }) => !file.cannotKeep).length > 1;
+  const contestTotal = contest === null ? 0 : contest.members.length - 1;
+  const contestDone = contest !== null && contest.compared.size >= contestTotal;
+  const stepContest = (delta: number) => {
+    if (contest === null) return;
+    const others = contest.members.filter(({ file }) => file.path !== a.path);
+    const at = others.findIndex(({ file }) => file.path === b.path);
+    contest.onShow(others[(at + delta + others.length) % others.length].file.path);
+  };
+  const canBeBetter = (file: ComparableFile) => choosing && !file.cannotKeep;
+  const betterResolution = larger(pixels(a), pixels(b));
+  const betterSize = larger(a.facts?.size_bytes ?? null, b.facts?.size_bytes ?? null);
+
   return (
     <Modal
       open
       onClose={onClose}
-      title={t("review.compare.title")}
+      title={
+        contest === null
+          ? t("review.compare.title")
+          : t("review.compare.titleMany", { count: contest.members.length })
+      }
       size="xl"
-      className="h-[min(52rem,calc(100dvh-2rem))]"
+      className="h-[min(56rem,calc(100dvh-2rem))]"
     >
       {/* The same two keys every other dialog here answers, and only while
           this one is on top: enlarging a side opens the viewer above it. */}
       <ModalShortcuts
         onKey={(event) => {
-          if (comparisonPosition === null) return;
-          if (event.key === "ArrowLeft") comparisonPosition.onPrevious();
-          else if (event.key === "ArrowRight") comparisonPosition.onNext();
+          if (contest === null || event.repeat) return;
+          if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+            // The strip of copies would scroll along otherwise.
+            event.preventDefault();
+            stepContest(event.key === "ArrowLeft" ? -1 : 1);
+          } else if (event.key === "1" && canBeBetter(a)) contest.onBetter(a.path);
+          else if (event.key === "2" && canBeBetter(b)) contest.onBetter(b.path);
         }}
       />
       <ModalHeader>
         <span className="min-w-0 truncate text-xs text-faint">
           {letterA} {nameA} · {letterB} {nameB}
         </span>
-      </ModalHeader>
-
-      {/* Every pairing, laid out, with the one on screen marked.
-          A set of four copies is six comparisons, and a ring you step around
-          shows you a position — "4 of 6" — while hiding the only thing worth
-          knowing, which is which two you are looking at and which two you have
-          not reached. Each chip names its pair by the letters the copies keep
-          for as long as the set is open. */}
-      {comparisonPosition !== null && (
-        <div className="flex flex-wrap items-center gap-2 border-b border-border bg-card px-3 py-2">
+        {contest !== null && choosing && (
           <span
-            id="review-compare-pairs"
-            className="shrink-0 text-3xs font-semibold uppercase tracking-[0.07em] text-faint"
+            role="status"
+            className="ml-auto shrink-0 whitespace-nowrap pr-2 text-xs font-medium text-muted-foreground"
           >
-            {t("review.compare.pairs")}
+            {contestDone
+              ? t("review.compare.contest.done")
+              : t("review.compare.contest.position", {
+                  index: contest.compared.size + 1,
+                  total: contestTotal,
+                })}
           </span>
-          <div
-            role="group"
-            aria-labelledby="review-compare-pairs"
-            className="flex min-w-0 flex-wrap items-center gap-1"
-          >
-            {comparisonPosition.pairs.map((pair) => {
-              const current = pair.index === comparisonPosition.index;
-              return (
-                <button
-                  key={pair.index}
-                  type="button"
-                  aria-current={current ? "true" : undefined}
-                  aria-label={t("review.compare.selectPair", {
-                    a: getBasename(pair.nameA),
-                    b: getBasename(pair.nameB),
-                  })}
-                  onClick={() => comparisonPosition.onSelect(pair.index)}
-                  className={cn(
-                    "inline-flex min-h-6 items-center rounded-control border px-2 font-mono text-3xs font-semibold tabular-nums transition-colors",
-                    "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                    current
-                      ? "border-primary bg-tint-primary text-primary"
-                      : "border-border text-muted-foreground hover:bg-muted hover:text-foreground",
-                  )}
-                >
-                  {t("review.compare.pair", { a: pair.a, b: pair.b })}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-      )}
+        )}
+      </ModalHeader>
 
       <div className="flex flex-wrap items-center gap-2 border-b border-border bg-muted/25 px-3 py-2">
         <div className="w-full min-w-0 sm:w-auto sm:flex-none [&_label]:px-2 [&_label]:text-[0.7rem] sm:[&_label]:px-4 sm:[&_label]:text-2xs">
@@ -415,14 +497,14 @@ export function CompareModal({
       </div>
 
       <ModalBody className="px-0 py-0">
-        <div className="flex h-[clamp(13rem,44dvh,30rem)] items-center justify-center overflow-hidden bg-background px-2 py-2 sm:px-4">
+        <div className="flex h-[clamp(11rem,40dvh,30rem)] items-center justify-center overflow-hidden bg-background px-2 py-2 sm:px-4">
           <div
             className="relative max-h-full max-w-full overflow-hidden bg-background"
             data-testid="comparison-frame"
             data-aspect-ratio={frameAspect.toFixed(4)}
             style={{
               aspectRatio: frameAspect,
-              width: `min(100%, calc(clamp(13rem, 44dvh, 30rem) * ${frameAspect}))`,
+              width: `min(100%, calc(clamp(11rem,40dvh,30rem) * ${frameAspect}))`,
               transform: `scale(${zoom / 100})`,
               transition: "transform 160ms ease",
             }}
@@ -486,7 +568,7 @@ export function CompareModal({
                   <Thumbnail path={a.path} maxPx={800} className="absolute inset-0 h-full w-full" />
                 </div>
                 <div
-                  className="pointer-events-none absolute inset-y-0 w-0.5 bg-brand"
+                  className="pointer-events-none absolute inset-y-0 w-0.5 bg-primary"
                   style={{ left: `${split}%` }}
                   aria-hidden
                 />
@@ -529,31 +611,6 @@ export function CompareModal({
           <legend className="sr-only">
             {decisionEnabled ? t("review.compare.selectToKeep") : t("review.compare.title")}
           </legend>
-          <div className="mb-2 flex min-w-0 items-start gap-2">
-            {recommendedLabel === null ? (
-              <FiInfo className="mt-0.5 h-3.5 w-3.5 shrink-0 text-faint" aria-hidden />
-            ) : (
-              <FiCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-suggest" aria-hidden />
-            )}
-            <p className="min-w-0 text-3xs leading-relaxed text-muted-foreground">
-              <strong className="font-semibold text-foreground">
-                {decisionEnabled
-                  ? t("review.compare.selectToKeep")
-                  : recommendedLabel === null
-                    ? t("review.compare.recommendation")
-                    : t("review.resolve.recommended", { name: recommendedLabel })}
-              </strong>
-              {" — "}
-              {recommendedLabel === null
-                ? t("review.compare.recommendationNone")
-                : decisionEnabled
-                  ? `${t("review.resolve.recommended", { name: recommendedLabel })}. ${
-                      recommendationReason ?? ""
-                    }`.trim()
-                  : (recommendationReason ?? recommendedLabel)}
-            </p>
-          </div>
-
           <div className="grid gap-2 sm:grid-cols-2">
             {/* Radios, not toggle buttons: exactly one copy is kept, and a
                 pair of independent `aria-pressed` buttons neither says so nor
@@ -561,9 +618,21 @@ export function CompareModal({
             {([a, b] as const).map((file, index) => {
               const selected = decisionEnabled && draftId === file.id;
               const recommended = recommendedId === file.id;
-              const facts = `${
-                file.facts ? formatBytes(file.facts.size_bytes, { locale }) : unknown
-              } · ${resolution(file)}`;
+              const side = index === 0 ? "a" : "b";
+              const strong = (wins: boolean) => (wins ? "font-semibold text-success" : undefined);
+              const cardFacts = (
+                <>
+                  <span className={strong(betterResolution === side)}>
+                    {betterResolution === side && "↑ "}
+                    {resolution(file)}
+                  </span>
+                  {" · "}
+                  <span className={strong(betterSize === side)}>
+                    {betterSize === side && "↑ "}
+                    {file.facts ? formatBytes(file.facts.size_bytes, { locale }) : unknown}
+                  </span>
+                </>
+              );
               const body = (
                 <>
                   <span className="min-w-0 flex-1">
@@ -578,9 +647,7 @@ export function CompareModal({
                       <span className="truncate text-xs font-semibold text-foreground">
                         {index === 0 ? nameA : nameB}
                       </span>
-                      {recommended && (
-                        <Badge tone="suggest">{t("review.resolve.recommendation")}</Badge>
-                      )}
+                      {recommended && <Suggested label={t("review.resolve.recommendation")} />}
                     </span>
                     {/* State the selection in words, never by border colour alone. */}
                     <span
@@ -589,8 +656,14 @@ export function CompareModal({
                         !file.cannotKeep && "truncate",
                       )}
                     >
-                      {facts}
+                      {cardFacts}
+                      {contest !== null &&
+                        ` · ${t(index === 0 ? "review.compare.contest.best" : "review.compare.contest.against")}`}
+                      {contest !== null &&
+                        file.cannotKeep &&
+                        ` · ${t("review.resolve.cannotKeep")}`}
                       {decisionEnabled &&
+                        contest === null &&
                         ` · ${
                           file.cannotKeep
                             ? t("review.resolve.cannotKeep")
@@ -600,13 +673,13 @@ export function CompareModal({
                         }`}
                     </span>
                   </span>
-                  {decisionEnabled && (
+                  {decisionEnabled && contest === null && (
                     <input
                       type="radio"
                       name="review-compare-keeper"
                       checked={selected}
                       disabled={file.cannotKeep}
-                      onChange={() => setDraftId(file.id)}
+                      onChange={() => setDraftPath(file.path)}
                       className="h-4 w-4 shrink-0 border-border-strong text-primary focus-visible:outline-none"
                     />
                   )}
@@ -618,12 +691,37 @@ export function CompareModal({
                 selected
                   ? "border-primary bg-tint-primary shadow-[inset_0_0_0_1px_hsl(var(--primary))]"
                   : recommended
-                    ? "border-dashed border-suggest bg-tint-suggest"
+                    ? "border-suggest"
                     : "border-border",
               );
               return (
-                <div key={file.id} className="flex min-w-0 items-stretch gap-2">
-                  {decisionEnabled ? (
+                <div
+                  // Keyed by side in a contest, so focus stays on the button just used.
+                  key={contest === null ? file.id : side}
+                  className="flex min-w-0 items-stretch gap-2"
+                >
+                  {contest !== null ? (
+                    <div className={cn(frame, "flex-1 flex-wrap")}>
+                      {body}
+                      {choosing && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={file.cannotKeep}
+                          onKeyDown={(event) => {
+                            // A held key would answer for the next copy as well.
+                            if (event.repeat) event.preventDefault();
+                          }}
+                          onClick={() => contest.onBetter(file.path)}
+                        >
+                          {t("review.compare.contest.better")}
+                          <kbd className="rounded-control border border-border px-1 font-mono text-3xs">
+                            {index + 1}
+                          </kbd>
+                        </Button>
+                      )}
+                    </div>
+                  ) : decisionEnabled ? (
                     <label
                       className={cn(
                         frame,
@@ -656,13 +754,7 @@ export function CompareModal({
           </div>
         </fieldset>
 
-        <div className="border-b border-border bg-card px-3 py-2">
-          <h3 className="text-xs font-semibold text-foreground">
-            {t("review.compare.detailsTitle")}
-          </h3>
-          <p className="mt-0.5 text-3xs text-muted-foreground">{t("review.compare.detailsHelp")}</p>
-        </div>
-        <div className="grid grid-cols-[5rem_1fr_1fr] gap-3 border-b border-border bg-muted/40 px-3 py-2 text-3xs font-semibold uppercase tracking-[0.07em] text-faint sm:grid-cols-[7rem_1fr_1fr]">
+        <div className="grid grid-cols-[5rem_1fr_1fr] gap-3 border-b border-border bg-muted/40 px-3 py-2 text-3xs font-semibold text-faint sm:grid-cols-[7rem_1fr_1fr]">
           <span />
           {/* Column headings link to each file's full details. */}
           {(
@@ -676,7 +768,7 @@ export function CompareModal({
                 <button
                   type="button"
                   onClick={() => onOpenDetail(file.path)}
-                  className="inline-flex min-h-6 min-w-0 items-center truncate rounded-control text-left uppercase tracking-[0.07em] underline decoration-dotted underline-offset-2 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  className="inline-flex min-h-6 min-w-0 items-center truncate rounded-control text-left underline decoration-dotted underline-offset-2 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 >
                   {label}
                 </button>
@@ -686,88 +778,89 @@ export function CompareModal({
             </span>
           ))}
         </div>
-        {orderFacts<CompareFact>([
-          { id: "fileType", left: mediaKind(a), right: mediaKind(b) },
-          {
-            id: "resolution",
-            left: resolution(a),
-            right: resolution(b),
-            winner: larger(pixels(a), pixels(b)),
-            winnerNote: t("review.compare.wins.moreDetail"),
-          },
-          {
-            id: "megapixels",
-            left: megapixels(a),
-            right: megapixels(b),
-            winner: larger(pixels(a), pixels(b)),
-            winnerNote: t("review.compare.wins.moreDetail"),
-          },
-          eitherVideo
-            ? {
-                id: "duration",
-                left: duration(a),
-                right: duration(b),
-                winner: bothVideos
-                  ? larger(factNumber(a, "duration_seconds"), factNumber(b, "duration_seconds"))
-                  : null,
-                winnerNote: t("review.compare.wins.longer"),
-              }
-            : null,
-          eitherVideo ? { id: "codec", left: codec(a), right: codec(b) } : null,
-          {
-            id: "size",
-            left: a.facts ? formatBytes(a.facts.size_bytes, { locale }) : unknown,
-            right: b.facts ? formatBytes(b.facts.size_bytes, { locale }) : unknown,
-            winner: larger(a.facts?.size_bytes ?? null, b.facts?.size_bytes ?? null),
-            winnerNote: t("review.compare.wins.larger"),
-          },
-          {
-            id: "date",
-            left: capture(a),
-            right: capture(b),
-            winner: larger(capturedAt(a), capturedAt(b)),
-            winnerNote: t("review.compare.wins.newer"),
-          },
-          { id: "source", left: a.label, right: b.label },
-          {
-            id: "destination",
-            left: a.destination === undefined ? unknown : (a.destination ?? unknown),
-            right: b.destination === undefined ? unknown : (b.destination ?? unknown),
-          },
-          {
-            id: "result",
-            left: a.plannedStatus ? plannedStatusLabel(a.plannedStatus, t, a.coveredBy) : unknown,
-            right: b.plannedStatus ? plannedStatusLabel(b.plannedStatus, t, b.coveredBy) : unknown,
-          },
-          {
-            id: "confidence",
-            left: a.confidence === null ? unknown : t(`review.confidenceValue.${a.confidence}`),
-            right: b.confidence === null ? unknown : t(`review.confidenceValue.${b.confidence}`),
-            winner: larger(
-              a.confidence === null ? null : (CONFIDENCE_RANK[a.confidence] ?? null),
-              b.confidence === null ? null : (CONFIDENCE_RANK[b.confidence] ?? null),
-            ),
-            winnerNote: t("review.compare.wins.stronger"),
-          },
-          {
-            id: "protection",
-            left: a.protected ? t("review.referenceProtected") : t("review.detail.mutable"),
-            right: b.protected ? t("review.referenceProtected") : t("review.detail.mutable"),
-          },
-          { id: "mediaUnit", left: unit(a), right: unit(b) },
-          { id: "companions", left: companionEvidence(a), right: companionEvidence(b) },
-          { id: "unitWarnings", left: warnings(a), right: warnings(b) },
-        ]).map((fact) => (
-          <FactRow
-            key={fact.id}
-            label={t(REVIEW_FACT_LABELS[fact.id])}
-            left={fact.left}
-            right={fact.right}
-            winner={fact.winner ?? null}
-            winnerNote={fact.winnerNote ?? ""}
-          />
-        ))}
+        {differences.length === 0 ? (
+          <p className="px-3 py-3 text-xs text-muted-foreground">
+            {t("review.compare.noDifferences")}
+          </p>
+        ) : (
+          differences.map(factRow)
+        )}
+        {same.length > 0 && (
+          <details className="border-t border-border">
+            <summary className="cursor-pointer px-3 py-3 text-xs text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
+              {tCount("review.compare.same", same.length, {
+                facts: same
+                  .slice(0, 4)
+                  .map((fact) => t(REVIEW_FACT_LABELS[fact.id]))
+                  .join(", "),
+              })}
+            </summary>
+            {same.map(factRow)}
+          </details>
+        )}
       </ModalBody>
+
+      {contest !== null && (
+        <div className="shrink-0 border-t border-border bg-card px-3 py-2">
+          <p id="review-compare-copies" className="text-3xs text-muted-foreground">
+            {t("review.compare.contest.strip")}
+          </p>
+          <ul
+            aria-labelledby="review-compare-copies"
+            className="mt-1 flex gap-2 overflow-x-auto p-0.5"
+          >
+            {contest.members.map(({ file, letter }) => {
+              const best = file.path === a.path;
+              const shown = file.path === b.path;
+              const compared = contest.compared.has(file.path);
+              return (
+                <li key={file.path} className="min-w-[9.5rem] max-w-[14rem] flex-1">
+                  <button
+                    type="button"
+                    disabled={best}
+                    aria-current={shown ? "true" : undefined}
+                    onClick={() => contest.onShow(file.path)}
+                    className={cn(
+                      "flex w-full items-center gap-2 rounded-control border p-1 text-left transition-colors",
+                      "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                      best
+                        ? "border-primary bg-tint-primary"
+                        : shown
+                          ? "border-border-strong bg-muted"
+                          : "border-border hover:bg-muted",
+                    )}
+                  >
+                    <Thumbnail path={file.path} maxPx={160} className="h-10 w-12 shrink-0" />
+                    <span className="min-w-0 text-3xs text-muted-foreground">
+                      <span
+                        className={cn(
+                          "block truncate font-semibold",
+                          best ? "text-primary" : !compared && "text-foreground",
+                        )}
+                      >
+                        {letter} ·{" "}
+                        {t(
+                          best
+                            ? "review.compare.contest.best"
+                            : shown
+                              ? "review.compare.contest.shown"
+                              : compared
+                                ? "review.compare.contest.compared"
+                                : "review.compare.contest.open",
+                        )}
+                      </span>
+                      <span className="block truncate">
+                        {resolution(file)} ·{" "}
+                        {file.facts ? formatBytes(file.facts.size_bytes, { locale }) : unknown}
+                      </span>
+                    </span>
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      )}
 
       <ModalFooter>
         <span className="mr-auto min-w-0 text-3xs text-faint">
@@ -782,7 +875,6 @@ export function CompareModal({
                       name: getBasename((draftId === a.id ? a : b).label),
                     })}
               </span>
-              <span className="block">{t("review.compare.scopeNote")}</span>
               <span
                 className={cn("block min-h-4", saveError ? "text-error" : "text-muted-foreground")}
                 role="status"
@@ -798,36 +890,6 @@ export function CompareModal({
             t("review.compare.notOneSet")
           )}
         </span>
-        {comparisonPosition && (
-          <div className="flex items-center gap-1 border-r border-border pr-2">
-            <Tooltip label={t("review.compare.previousCopy")}>
-              <Button
-                size="sm"
-                variant="ghost"
-                aria-label={t("review.compare.previousCopy")}
-                onClick={comparisonPosition.onPrevious}
-              >
-                <FiChevronLeft className="h-4 w-4" aria-hidden />
-              </Button>
-            </Tooltip>
-            <span className="whitespace-nowrap text-3xs tabular-nums text-muted-foreground">
-              {t("review.compare.copyPosition", {
-                index: comparisonPosition.index + 1,
-                total: comparisonPosition.total,
-              })}
-            </span>
-            <Tooltip label={t("review.compare.nextCopy")}>
-              <Button
-                size="sm"
-                variant="ghost"
-                aria-label={t("review.compare.nextCopy")}
-                onClick={comparisonPosition.onNext}
-              >
-                <FiChevronRight className="h-4 w-4" aria-hidden />
-              </Button>
-            </Tooltip>
-          </div>
-        )}
         {(onPreviousSet || onNextSet) && (
           <div className="flex items-center gap-1 sm:border-r sm:border-border sm:pr-2">
             <Tooltip label={t("review.compare.previousSet")}>
@@ -856,9 +918,6 @@ export function CompareModal({
             </Tooltip>
           </div>
         )}
-        <Button size="sm" variant="ghost" onClick={onClose}>
-          {t("review.compare.back")}
-        </Button>
         {decisionEnabled && (
           <>
             {saveError && onRetrySave && (
@@ -870,7 +929,7 @@ export function CompareModal({
               size="sm"
               variant="outline"
               onClick={() => {
-                setDraftId(null);
+                setDraftPath(null);
                 onKeepBoth();
               }}
               disabled={saving}
@@ -885,7 +944,11 @@ export function CompareModal({
               {t(
                 !saving && !saveError && draftId !== null && draftId === keeperId
                   ? "review.compare.applied"
-                  : "review.compare.confirmSelection",
+                  : choosing
+                    ? contestDone
+                      ? "review.compare.contest.keepBest"
+                      : "review.compare.contest.keepBestNow"
+                    : "review.compare.confirmSelection",
               )}
             </Button>
           </>

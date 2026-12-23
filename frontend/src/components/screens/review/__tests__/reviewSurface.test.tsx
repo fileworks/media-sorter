@@ -15,6 +15,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 import { ReviewScreen } from "@/components/screens/ReviewScreen";
+import type { ReviewCarry } from "@/hooks/useReviewSurface";
 import { I18nProvider, translate } from "@/i18n/I18nContext";
 import { TEST_CONFIG } from "@/lib/__tests__/configFixture";
 import { api, type PlanReviewState } from "@/services/api";
@@ -163,6 +164,8 @@ function renderReview(
     recoveredStateSaved?: boolean;
     client?: QueryClient;
     strict?: boolean;
+    carry?: ReviewCarry;
+    onRecalculate?: (reset: boolean) => void;
   } = {},
 ) {
   decisions = {
@@ -193,6 +196,8 @@ function renderReview(
           }
           onOpenSetting={callbacks.onOpenSetting ?? (() => {})}
           onRerunPreview={callbacks.onRerunPreview ?? (() => {})}
+          carry={callbacks.carry}
+          onRecalculate={callbacks.onRecalculate}
           onDecisionsChange={(next) => {
             decisions = next;
           }}
@@ -223,11 +228,20 @@ function switchTo(mode: "browse" | "resolve") {
   );
 }
 
-/** Compare a copy against the other copy of its pair, from the copy's own row. */
-function compareCopy(name: string, other: string) {
-  fireEvent.click(
-    screen.getByRole("button", { name: en("review.compare.withCopy", { name, other }) }),
-  );
+/** The copy as the open set shows it, or null when another set is open. */
+function shownCopy(name: string) {
+  return document.querySelector(`[data-copy-row$="/${name}"]`);
+}
+
+/** Compare the copies of the open set. */
+function compareCopies() {
+  fireEvent.click(screen.getByRole("button", { name: en("review.resolve.compareClosely") }));
+}
+
+/** Everything the list offers for all sets at once sits in its menu. */
+function removeAllDecisions() {
+  fireEvent.click(screen.getByRole("button", { name: en("review.resolve.listActions") }));
+  fireEvent.click(screen.getByRole("menuitem", { name: en("review.resolve.resetAll") }));
 }
 
 /**
@@ -320,11 +334,9 @@ describe("review entry", () => {
     expect(localStorage.getItem("mediasort_review_mode")).toBeNull();
   });
 
-  it("opens on the result browser even when a new plan has duplicates to decide", async () => {
-    // Arriving from Plan, the first question is "what would this run do".
-    // Landing on the decision queue asked for judgements about files before
-    // the reader had seen a single one of them; the outstanding count on the
-    // Resolve tab is what says there is work waiting there.
+  it("opens on the duplicates while a new plan still needs decisions", async () => {
+    // They are what stands between the reader and the run; everything else can
+    // be looked at from the tab beside it.
     renderReview(
       previewResult(
         item({ source: "/in/a.jpg" }),
@@ -340,7 +352,9 @@ describe("review entry", () => {
     await waitForReview();
 
     expect(
-      screen.getByRole("tab", { name: en("review.mode.browse") }).getAttribute("aria-selected"),
+      screen
+        .getByRole("tab", { name: (name) => name.includes(en("review.mode.resolve")) })
+        .getAttribute("aria-selected"),
     ).toBe("true");
   });
 
@@ -412,10 +426,8 @@ describe("browse", () => {
 
     fireEvent.change(screen.getByRole("searchbox"), { target: { value: "not-present" } });
 
-    expect(
-      screen.getByText(en("review.browse.searchMatchesNothing", { query: "not-present" })),
-    ).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: en("review.browse.clearSearch") }));
+    expect(screen.getByText(en("review.browse.filterEmpty"))).toBeTruthy();
+    fireEvent.click(screen.getAllByRole("button", { name: en("filter.reset") })[0]);
 
     expect(screen.getByRole("checkbox", { name: "screenshot.png" })).toBeTruthy();
     expect(screen.queryByRole("checkbox", { name: "holiday.jpg" })).toBeNull();
@@ -538,7 +550,7 @@ describe("the stays branch", () => {
     await waitForReview();
 
     expect(
-      screen.getByText(new RegExp(`${en("review.resolve.position", { index: 1, total: 1 })}`)),
+      screen.getByText(en("review.resolve.positionShort", { index: 1, total: 1 })),
     ).toBeTruthy();
   });
 });
@@ -660,7 +672,7 @@ describe("resolve", () => {
     switchTo("resolve");
 
     const positionIs = (index: number) =>
-      screen.getByText(new RegExp(`${en("review.resolve.position", { index, total: 2 })}`));
+      screen.getByText(en("review.resolve.positionShort", { index, total: 2 }));
     expect(positionIs(1)).toBeTruthy();
 
     fireEvent.click(
@@ -673,7 +685,7 @@ describe("resolve", () => {
     // The decision stands, and the queue has moved on by itself.
     expect(decisions.reviewedSets).toEqual([{ keep: "/in/b.jpg", demote: ["/in/a.jpg"] }]);
     expect(positionIs(2)).toBeTruthy();
-    expect(screen.getByRole("heading", { name: "c.jpg" })).toBeTruthy();
+    expect(shownCopy("c.jpg")).toBeTruthy();
   });
 
   it("serializes rapid durable saves so the newest decisions win", async () => {
@@ -778,22 +790,22 @@ describe("resolve", () => {
     // first, and the position, the arrows and the list must all agree — a
     // counter that names a row twelve places down the list is worse than none.
     const positionIs = (index: number) =>
-      screen.getByText(new RegExp(`${en("review.resolve.position", { index, total: 2 })}`));
+      screen.getByText(en("review.resolve.positionShort", { index, total: 2 }));
 
     expect(positionIs(1)).toBeTruthy();
-    expect(screen.getByRole("heading", { name: "a.jpg" })).toBeTruthy();
+    expect(shownCopy("a.jpg")).toBeTruthy();
 
     fireEvent.change(screen.getAllByRole("combobox", { name: en("review.sort.label") })[0], {
       target: { value: "size" },
     });
 
     expect(positionIs(1)).toBeTruthy();
-    expect(screen.getByRole("heading", { name: "c.jpg" })).toBeTruthy();
+    expect(shownCopy("c.jpg")).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: en("review.resolve.next") }));
 
     expect(positionIs(2)).toBeTruthy();
-    expect(screen.getByRole("heading", { name: "a.jpg" })).toBeTruthy();
+    expect(shownCopy("a.jpg")).toBeTruthy();
   });
 
   it("keeps a copy by activating it, and the run is told", async () => {
@@ -894,7 +906,7 @@ describe("resolve", () => {
     renderReview(result);
     await waitForReview();
     switchTo("resolve");
-    compareCopy("a.jpg", "b.jpg");
+    compareCopies();
 
     fireEvent.keyDown(window, { key: "2" });
 
@@ -944,7 +956,7 @@ describe("resolve", () => {
     })[0];
     fireEvent.click(header);
 
-    expect(screen.getByText(en("recipes.recommended"))).toBeTruthy();
+    expect(screen.getByText(en("review.resolve.recommendation"))).toBeTruthy();
     expect(screen.queryByText(en("review.resolve.kept"))).toBeNull();
     expect(screen.getAllByRole("button", { name: en("review.detail.makeKeeper") })).toHaveLength(2);
   });
@@ -994,7 +1006,7 @@ describe("resolve", () => {
 
     // Clearing every decision at once is the one act in Review that a second
     // press does not undo, so it asks first.
-    fireEvent.click(screen.getByRole("button", { name: en("review.resolve.resetAll") }));
+    removeAllDecisions();
     expect(decisions.reviewedSets).toHaveLength(1);
     fireEvent.click(screen.getByRole("button", { name: en("review.resolve.resetAll.confirm") }));
 
@@ -1009,7 +1021,7 @@ describe("resolve", () => {
     acceptAllRecommendations(2);
     expect(decisions.reviewedSets).toHaveLength(2);
 
-    fireEvent.click(screen.getByRole("button", { name: en("review.resolve.resetAll") }));
+    removeAllDecisions();
     fireEvent.click(screen.getByRole("button", { name: en("common.cancel") }));
 
     expect(decisions.reviewedSets).toHaveLength(2);
@@ -1160,7 +1172,7 @@ describe("resolve", () => {
     switchTo("resolve");
     fireEvent.click(screen.getByRole("button", { name: en("review.resolve.next") }));
     expect(
-      screen.getByText(new RegExp(`${en("review.resolve.position", { index: 2, total: 2 })}`)),
+      screen.getByText(en("review.resolve.positionShort", { index: 2, total: 2 })),
     ).toBeTruthy();
 
     let persisted: PlanReviewState | undefined;
@@ -1176,7 +1188,7 @@ describe("resolve", () => {
     renderReview(result, undefined, { recoveredState: persisted });
     await waitForReview();
     expect(
-      screen.getByText(new RegExp(`${en("review.resolve.position", { index: 2, total: 2 })}`)),
+      screen.getByText(en("review.resolve.positionShort", { index: 2, total: 2 })),
     ).toBeTruthy();
   });
 
@@ -1276,7 +1288,7 @@ describe("resolve", () => {
     // away. `compareDocumentPosition` is the assertion because "at the top"
     // is a claim about order, and a class name is not.
     const done = screen.getByText(en("review.resolve.doneTitle"));
-    const list = screen.getByText(en("review.resolve.allSets"));
+    const list = screen.getByRole("button", { name: en("review.resolve.listActions") });
     expect(done.compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 });
@@ -1517,7 +1529,7 @@ describe("comparing never fails silently", () => {
     expect(within(dialog).queryByRole("button", { name: en("review.compare.keepA") })).toBeNull();
   });
 
-  it("reaches every pair of a three-copy set, including the one without the first", async () => {
+  it("finds the best of three copies by holding each against the best so far", async () => {
     const three = previewResult(
       item({ source: "/in/a.jpg", destination: "/out/2025/07/a.jpg" }),
       item({ source: "/in/b.jpg", destination: "/out/_duplicates/b.jpg" }),
@@ -1537,58 +1549,42 @@ describe("comparing never fails silently", () => {
     await waitForReview();
     switchTo("resolve");
 
-    // Opening from a.jpg lands on the pair it names.
-    compareCopy("a.jpg", "b.jpg");
-    const dialog = screen.getByRole("dialog", { name: en("review.compare.title") });
-    expect(within(dialog).getByText(en("review.compare.copyPosition", { index: 1, total: 3 })));
-
-    // Three copies make three pairs, and walking them reaches b against c —
-    // the comparison a fixed left-hand side could never produce. The pair is
-    // read off the fact table's own column headings, which name each copy by
-    // the letter it keeps for the whole set rather than by which half of the
-    // screen it landed on.
-    const pairOnScreen = () =>
+    compareCopies();
+    const dialog = screen.getByRole("dialog", {
+      name: en("review.compare.titleMany", { count: 3 }),
+    });
+    const onScreen = () =>
       within(dialog)
         .getAllByRole("button", { name: /^[A-Z] — / })
         .map((heading) => heading.textContent)
         .join(" | ");
+    const position = (index: number) =>
+      within(dialog).queryByText(en("review.compare.contest.position", { index, total: 2 }));
 
-    const pairs: string[] = [];
-    for (let step = 0; step < 3; step += 1) {
-      pairs.push(pairOnScreen());
-      fireEvent.click(within(dialog).getByRole("button", { name: en("review.compare.nextCopy") }));
-    }
+    expect(position(1)).toBeTruthy();
+    expect(onScreen()).toBe("A — a.jpg | B — b.jpg");
 
-    expect(new Set(pairs).size).toBe(3);
-    // b is B in every pair it appears in, including the one where it is on the
-    // left. A letter that meant "the left-hand side" silently renamed both
-    // copies each time the pair changed.
-    expect(pairs).toContain("A — a.jpg | B — b.jpg");
-    expect(pairs).toContain("A — a.jpg | C — c.jpg");
-    expect(pairs).toContain("B — b.jpg | C — c.jpg");
-    // And walking all the way round returns to where it started.
-    expect(pairOnScreen()).toBe(pairs[0]);
+    // B is better: it takes the left side and meets the copy that is left.
+    fireEvent.keyDown(window, { key: "2" });
+    expect(position(2)).toBeTruthy();
+    expect(onScreen()).toBe("B — b.jpg | C — c.jpg");
+    // A held key must not answer for the next pair too.
+    fireEvent.keyDown(window, { key: "2", repeat: true });
+    expect(onScreen()).toBe("B — b.jpg | C — c.jpg");
 
-    // Every pairing is also one press away, rather than only reachable by
-    // stepping around the ring.
-    for (const [first, second] of [
-      ["a.jpg", "b.jpg"],
-      ["a.jpg", "c.jpg"],
-      ["b.jpg", "c.jpg"],
-    ]) {
-      expect(
-        within(dialog).getByRole("button", {
-          name: en("review.compare.selectPair", { a: first, b: second }),
-        }),
-      ).toBeTruthy();
-    }
+    fireEvent.keyDown(window, { key: "1" });
+    expect(within(dialog).getByText(en("review.compare.contest.done"))).toBeTruthy();
+    // Nothing is decided until the reader says so.
+    expect(decisions.reviewedSets).toEqual([]);
 
-    fireEvent.click(
-      within(dialog).getByRole("button", {
-        name: en("review.compare.selectPair", { a: "b.jpg", b: "c.jpg" }),
-      }),
-    );
-    expect(pairOnScreen()).toBe("B — b.jpg | C — c.jpg");
+    const keepBest = within(dialog).getByRole<HTMLButtonElement>("button", {
+      name: en("review.compare.contest.keepBest"),
+    });
+    await waitFor(() => expect(keepBest.disabled).toBe(false));
+    fireEvent.click(keepBest);
+    expect(decisions.reviewedSets).toEqual([
+      { keep: "/in/b.jpg", demote: ["/in/a.jpg", "/in/c.jpg"] },
+    ]);
   });
 
   it("compares a set against its own members even when the pane hides one", async () => {
@@ -1598,10 +1594,11 @@ describe("comparing never fails silently", () => {
     // Narrow the pane so only one member of the set could possibly be visible.
     fireEvent.change(screen.getByRole("searchbox"), { target: { value: "a.jpg" } });
     switchTo("resolve");
-    compareCopy("a.jpg", "b.jpg");
+    compareCopies();
 
     const dialog = screen.getByRole("dialog");
-    expect(within(dialog).getByText(en("review.compare.scopeNote"))).toBeTruthy();
+    expect(within(dialog).getByText("A — a.jpg")).toBeTruthy();
+    expect(within(dialog).getByText("B — b.jpg")).toBeTruthy();
   });
 });
 
@@ -2116,5 +2113,127 @@ describe("the partial-index disclosure", () => {
     });
 
     expect(screen.queryByText(en("review.partialIndex.detail"), { exact: false })).toBeNull();
+  });
+});
+
+describe("calculating again", () => {
+  const pair = (name: string) => [
+    item({ source: `/in/${name}.jpg` }),
+    item({ source: `/in/${name}-2.jpg`, status: "duplicate", duplicate_of: `/in/${name}.jpg` }),
+  ];
+  const plan = (id: string, ...items: PreviewItem[]) => ({
+    ...previewResult(...items),
+    plan_id: id,
+  });
+
+  function decided(): ReviewCarry {
+    const carry: ReviewCarry = { current: null };
+    renderReview(plan("first", ...pair("a"), ...pair("b")), undefined, {
+      recoveredState: durableReviewState({
+        decisions: [
+          { group_id: "plan:/in/a.jpg", kind: "keeper", member_id: "/in/a-2.jpg" },
+          { group_id: "plan:/in/b.jpg", kind: "keep_all", member_id: null },
+        ],
+      }),
+      carry,
+    });
+    return carry;
+  }
+
+  it.each([false, true])("keeps the answers of unchanged sets (strict: %s)", async (strict) => {
+    const carry = decided();
+    await waitFor(() => expect(carry.current?.answers.size).toBe(2));
+    cleanup();
+
+    renderReview(plan("second", ...pair("a"), ...pair("b")), undefined, {
+      recoveredState: null,
+      carry,
+      strict,
+    });
+    await waitFor(() => expect(decisions.reviewedSets).toHaveLength(2));
+    expect(decisions.outstandingSets).toBe(0);
+    expect(decisions.reviewedSets).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ keep: "/in/a-2.jpg", demote: ["/in/a.jpg"] }),
+        expect.objectContaining({ keep_all: true }),
+      ]),
+    );
+    expect(carry.current?.answers.size).toBe(2);
+  });
+
+  it("opens only the set whose files changed", async () => {
+    const carry = decided();
+    await waitFor(() => expect(carry.current?.answers.size).toBe(2));
+    cleanup();
+
+    const changed = pair("a");
+    changed[1] = { ...changed[1], file_size: 5 };
+    renderReview(plan("second", ...changed, ...pair("b")), undefined, {
+      recoveredState: null,
+      carry,
+    });
+    await waitFor(() => expect(decisions.outstandingSets).toBe(1));
+    expect(decisions.reviewedSets).toHaveLength(1);
+  });
+
+  it("keeps edited tags only for the same file with a proposal to edit", async () => {
+    const carry: ReviewCarry = {
+      current: {
+        answers: new Map(),
+        tags: new Map(
+          ["same", "untagged", "replaced"].map((name) => [
+            `/in/${name}.jpg`,
+            { tags: ["mine"], version: '[7,"1",[]]' },
+          ]),
+        ),
+      },
+    };
+    renderReview(
+      plan(
+        "second",
+        item({ source: "/in/same.jpg", file_size: 7, file_modified: "1", ai_tags: ["dog"] }),
+        item({ source: "/in/untagged.jpg", file_size: 7, file_modified: "1", ai_tags: null }),
+        item({ source: "/in/replaced.jpg", file_size: 7, file_modified: "2", ai_tags: ["cat"] }),
+      ),
+      undefined,
+      { recoveredState: null, carry },
+    );
+    await waitFor(() =>
+      expect(decisions.reviewedTags).toEqual([{ source: "/in/same.jpg", tags: ["mine"] }]),
+    );
+    // The first thing stored for the new plan already holds what was carried.
+    const saved = vi.mocked(api.savePlanReviewState).mock.calls.map(([, state]) => state);
+    expect(saved.every((state) => state.tag_edits?.length === 1)).toBe(true);
+  });
+
+  it("asks first, keeps by default and resets only when ticked", async () => {
+    const onRecalculate = vi.fn();
+    renderReview(plan("first", ...pair("a")), undefined, {
+      recoveredState: durableReviewState({
+        decisions: [{ group_id: "plan:/in/a.jpg", kind: "keep_all", member_id: null }],
+      }),
+      onRecalculate,
+    });
+    const ask = async () => {
+      fireEvent.click(await screen.findByRole("button", { name: en("plan.recalculate") }));
+      return within(screen.getByRole("dialog"));
+    };
+    let dialog = await ask();
+    expect((dialog.getByRole("checkbox") as HTMLInputElement).checked).toBe(false);
+    fireEvent.click(dialog.getByRole("button", { name: en("plan.recalculate") }));
+    expect(onRecalculate).toHaveBeenLastCalledWith(false);
+
+    dialog = await ask();
+    fireEvent.click(dialog.getByRole("checkbox"));
+    fireEvent.click(dialog.getByRole("button", { name: en("plan.recalculate") }));
+    expect(onRecalculate).toHaveBeenLastCalledWith(true);
+  });
+
+  it("does not ask when there is nothing to lose", async () => {
+    const onRecalculate = vi.fn();
+    renderReview(plan("first", ...pair("a")), undefined, { onRecalculate });
+    fireEvent.click(await screen.findByRole("button", { name: en("plan.recalculate") }));
+    expect(onRecalculate).toHaveBeenCalledWith(false);
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 });

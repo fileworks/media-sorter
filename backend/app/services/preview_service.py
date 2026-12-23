@@ -156,6 +156,15 @@ def _catalog_generation_for(config: Config) -> int:
         return 0
 
 
+def _file_version(path: Path) -> str | None:
+    """Tell two versions of a companion apart without reading it."""
+    try:
+        details = path.stat()
+    except OSError:
+        return None
+    return f"{details.st_size} {details.st_mtime_ns} {details.st_ctime_ns}"
+
+
 class PreviewService:
     def __init__(
         self,
@@ -564,6 +573,7 @@ class PreviewService:
                         "source": str(member.path),
                         "destination": destination,
                         "role": member.companion_role,
+                        "file_version": _file_version(member.path),
                         "status": status,
                         "warning": warning,
                         "repair": repair,
@@ -729,13 +739,18 @@ class PreviewService:
         surfaced as a ``failed`` item so ``stats["will_fail"]`` stays meaningful.
         """
         try:
-            file_size: int | None = file_path.stat().st_size
+            details = file_path.stat()
+            file_size: int | None = details.st_size
+            # Text, because the interface's numbers cannot hold nanoseconds. The
+            # second time exposes another file put there with the old date kept.
+            file_modified: str | None = f"{details.st_mtime_ns} {details.st_ctime_ns}"
         except OSError:
             # `None`, not `0` (C-10 / I-10): a file whose size could not be read
             # is not an empty file. The frozen plan measures its own sizes, so
             # this figure is descriptive rather than authoritative — which is
             # exactly why it must not invent one.
             file_size = None
+            file_modified = None
 
         # Classify cheaply up front, but defer the outcome until after duplicate
         # identity. A junk/thumbnail file may be the kept member of a set; its
@@ -757,6 +772,7 @@ class PreviewService:
                     "category": None,
                     "status": "junk",
                     "file_size": file_size,
+                    "file_modified": file_modified,
                     "suspicious": False,
                     "suspicious_reason": None,
                     "quarantine_reason": junk_reason,
@@ -782,6 +798,7 @@ class PreviewService:
                 "category": None,
                 "status": "failed",
                 "file_size": file_size,
+                "file_modified": file_modified,
                 "suspicious": False,
                 "suspicious_reason": None,
                 "quarantine_reason": None,
@@ -1037,6 +1054,7 @@ class PreviewService:
             "category": category,
             "status": status,
             "file_size": file_size,
+            "file_modified": file_modified,
             "suspicious": extr.suspicious,
             "suspicious_reason": extr.suspicious_reason if extr.suspicious else None,
             "quarantine_reason": junk_reason if status == "junk" else None,

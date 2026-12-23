@@ -448,10 +448,12 @@ describe("execute preflight", () => {
     expect(acknowledged.acknowledgementKey).toBe("preflight.acknowledge.mutations");
   });
 
-  it("requires the acknowledgement for every plan, Copy included", () => {
-    expect(preflight(base).executable).toBe(false);
-    expect(preflight({ ...base, acknowledgedSourceMutations: true }).executable).toBe(true);
-    expect(preflight(base).acknowledgementKey).toBe("preflight.acknowledge");
+  it("asks for an acknowledgement only when originals leave their folder", () => {
+    // Copying leaves every source where it is, and the button already says so.
+    expect(preflight(base).executable).toBe(true);
+    const moving = { ...base, copyCount: 0, moveCount: 1, sourceMutations: 1 };
+    expect(preflight(moving).executable).toBe(false);
+    expect(preflight({ ...moving, acknowledgedSourceMutations: true }).executable).toBe(true);
   });
 
   it("refuses to run when nothing was decided", () => {

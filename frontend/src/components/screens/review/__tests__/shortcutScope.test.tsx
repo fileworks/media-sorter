@@ -95,6 +95,7 @@ function renderQueue(
     <I18nProvider initialLocale="en">
       <button type="button">outside the queue</button>
       <ResolveQueue
+        sizeOf={() => null}
         queue={[set]}
         allSets={[set]}
         current={set}
@@ -152,7 +153,7 @@ describe("the queue's digit shortcuts are scoped to its own focus", () => {
         const labels = [...copy.querySelectorAll("button")].map((button) =>
           button.getAttribute("aria-label"),
         );
-        return Number(/press (\d)/.exec(labels.join())?.[1]);
+        return Number(/ (\d):/.exec(labels.join())?.[1]);
       });
       expect(numbers, sort).toEqual([1, 2]);
       view.unmount();

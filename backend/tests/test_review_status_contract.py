@@ -20,6 +20,7 @@ from app.core.review_status_contract import (
     NON_QUARANTINING_PREVIEW_STATUSES,
     OPERATION_RECORD_STATUSES,
     PREVIEW_STATUSES,
+    RECORD_STATUS_GROUPS,
     contract_payload,
 )
 from app.core.sort_plan import PLANNED_QUARANTINE_STATUSES
@@ -133,6 +134,7 @@ def test_every_status_the_executor_writes_is_declared() -> None:
     ).read_text(encoding="utf-8")
     written = set(re.findall(r'status="([a-z_]+)"', source))
     written |= set(re.findall(r'\["status"\]\s*=\s*"([a-z_]+)"', source))
+    written |= set(re.findall(r'"status":\s*"([a-z_]+)"', source))
     # `status="ok"`-style literals belong to unrelated payloads (probes and
     # capability reports), so only compare the ones that are record statuses.
     undeclared = {
@@ -162,4 +164,10 @@ _RECORD_STATUS_CANDIDATES = {
     "kept_in_place",
     "success",
     "unknown_date",
+    "unmatched_companion",
 }
+
+
+def test_every_record_status_counts_in_exactly_one_group() -> None:
+    grouped = [status for group in RECORD_STATUS_GROUPS.values() for status in group]
+    assert sorted(grouped) == sorted(OPERATION_RECORD_STATUSES)

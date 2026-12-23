@@ -5,6 +5,8 @@
  * so it can never silently drift from the real Config dataclass the way a
  * hand-maintained client-side mirror would.
  */
+import { GERMAN_FIELD_NAMES } from "@/i18n/fieldNames";
+import type { Locale } from "@/i18n/I18nContext";
 import type { Config } from "@/types/api";
 
 export interface ConfigDiffEntry {
@@ -69,18 +71,53 @@ export function humanizeConfigKey(key: string): string {
     .join(" ");
 }
 
-export function configFieldLabel(key: keyof Config): string {
+export function configFieldLabel(key: keyof Config, locale: Locale = "en"): string {
+  if (locale === "de" && GERMAN_FIELD_NAMES[key]) return GERMAN_FIELD_NAMES[key];
   return LABEL_OVERRIDES[key] ?? humanizeConfigKey(key);
 }
 
+const VALUE_WORDS: Record<
+  Locale,
+  Record<"unset" | "on" | "off" | "none" | "items" | "rules" | "custom", string> & {
+    modes: Partial<Record<string, string>>;
+  }
+> = {
+  en: {
+    unset: "Not set",
+    on: "On",
+    off: "Off",
+    none: "None",
+    items: "items",
+    rules: "rules",
+    custom: "Custom",
+    modes: {},
+  },
+  de: {
+    unset: "Nicht gesetzt",
+    on: "An",
+    off: "Aus",
+    none: "Keine",
+    items: "Einträge",
+    rules: "Regeln",
+    custom: "Eigene",
+    modes: {
+      organize_only: "Nur sortieren",
+      explicit_mutation: "Erlaubt",
+      disabled: "Aus",
+      visually_lossless: "Ohne sichtbaren Verlust",
+    },
+  },
+};
+
 /** Format a config value compactly for the "current ← default" comparison. */
-export function formatConfigValue(value: unknown): string {
-  if (value === null || value === undefined || value === "") return "Not set";
-  if (typeof value === "boolean") return value ? "On" : "Off";
+export function formatConfigValue(value: unknown, locale: Locale = "en"): string {
+  const words = VALUE_WORDS[locale];
+  if (value === null || value === undefined || value === "") return words.unset;
+  if (typeof value === "boolean") return value ? words.on : words.off;
   if (Array.isArray(value)) {
-    if (value.length === 0) return "None";
+    if (value.length === 0) return words.none;
     if (value.length <= 3) return value.join(", ");
-    return `${value.length} items`;
+    return `${value.length} ${words.items}`;
   }
   // Four config fields are objects — the preservation, optimization and library
   // profiles, and the rule set. `String(…)` renders every one of them as
@@ -89,14 +126,16 @@ export function formatConfigValue(value: unknown): string {
   // many rules it holds.
   if (typeof value === "object") {
     const record = value as Record<string, unknown>;
-    if (typeof record.mode === "string") return humanizeConfigKey(record.mode);
+    if (typeof record.mode === "string") {
+      return words.modes[record.mode] ?? humanizeConfigKey(record.mode);
+    }
     const tagRules = Array.isArray(record.tag_rules) ? record.tag_rules.length : null;
     const routeRules = Array.isArray(record.route_rules) ? record.route_rules.length : null;
     if (tagRules !== null || routeRules !== null) {
       const total = (tagRules ?? 0) + (routeRules ?? 0);
-      return total === 0 ? "None" : `${total} rules`;
+      return total === 0 ? words.none : `${total} ${words.rules}`;
     }
-    return "Custom";
+    return words.custom;
   }
   return String(value);
 }

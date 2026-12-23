@@ -8,41 +8,105 @@
  * useless.
  */
 
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { FiChevronDown, FiChevronUp } from "react-icons/fi";
 
+import { FileStatusBadge } from "@/components/FileStatusBadge";
+import { FilterSelect } from "@/components/ui/filter-select";
+import { SearchField } from "@/components/ui/search-field";
 import { useI18n } from "@/i18n/I18nContext";
+import { leaf } from "@/lib/formatters";
+import { relativeDestination } from "@/lib/reviewRows";
+import { fileLine, isProblem, matchesLog, recordNote, runLine, type FileLine } from "@/lib/runLog";
 import { cn } from "@/lib/utils";
 import type { LogEntry } from "@/types/api";
 
 const LEVEL_CLASS: Record<string, string> = {
-  debug: "text-faint",
-  info: "text-success",
   warning: "text-warning",
   error: "text-error",
   critical: "text-error",
 };
 
-const LEVEL_TAG: Record<string, string> = {
-  debug: "dbg",
-  info: "ok",
-  warning: "warn",
-  error: "err",
-  critical: "err",
-};
+/** One file: what became of it, its name, and where it is now. */
+function FileEntry({ line, destinationRoot }: { line: FileLine; destinationRoot: string }) {
+  const { t } = useI18n();
+  const target = line.destination ?? line.duplicateOf;
+  return (
+    <>
+      <span className="w-36 shrink-0">
+        <FileStatusBadge status={line.status} />
+      </span>
+      <span className="min-w-0 flex-1">
+        <span className="break-all font-medium text-foreground" title={line.source}>
+          {leaf(line.source)}
+        </span>
+        {target !== null && (
+          <span className="break-all text-muted-foreground" title={target}>
+            {line.destination === null ? " · " : " → "}
+            {line.destination === null
+              ? t("execute.log.sameAs", { path: relativeDestination(target, destinationRoot) })
+              : relativeDestination(target, destinationRoot)}
+          </span>
+        )}
+        {line.error !== null && (
+          <span
+            className={cn(
+              "block break-words",
+              line.status === "success" ? "text-warning" : "text-error",
+            )}
+          >
+            {recordNote(line.error, t)}
+          </span>
+        )}
+      </span>
+    </>
+  );
+}
 
-export function RunLog({ entries, running }: { entries: LogEntry[]; running: boolean }) {
+function RunEntry({ entry }: { entry: LogEntry }) {
+  const { t, formatNumber } = useI18n();
+  const { key, detail } = runLine(entry);
+  const total = entry.context?.total;
+  return (
+    <span
+      className={cn("min-w-0 flex-1 break-words", LEVEL_CLASS[entry.level] ?? "text-foreground")}
+    >
+      {key === null ? entry.message : t(key)}
+      {entry.message === "run.phase" &&
+        typeof total === "number" &&
+        ` (${t("execute.log.files", { count: formatNumber(total) })})`}
+      {detail !== null && <span className="text-muted-foreground">{` · ${detail}`}</span>}
+    </span>
+  );
+}
+
+export function RunLog({
+  entries,
+  running,
+  destinationRoot = "",
+}: {
+  entries: LogEntry[];
+  running: boolean;
+  destinationRoot?: string;
+}) {
   const { t, locale } = useI18n();
   const [collapsed, setCollapsed] = useState(false);
   const [following, setFollowing] = useState(true);
+  const [search, setSearch] = useState("");
+  const [show, setShow] = useState<"all" | "problems">("all");
   const scrollRef = useRef<HTMLDivElement>(null);
+  const shown = useMemo(
+    () =>
+      entries.filter((entry) => (show === "all" || isProblem(entry)) && matchesLog(entry, search)),
+    [entries, search, show],
+  );
 
   // Only re-pin to the tail when the user has not scrolled away.
   useLayoutEffect(() => {
     if (!following || collapsed) return;
     const node = scrollRef.current;
     if (node) node.scrollTop = node.scrollHeight;
-  }, [entries, following, collapsed]);
+  }, [shown, following, collapsed]);
 
   useEffect(() => {
     const node = scrollRef.current;
@@ -59,7 +123,21 @@ export function RunLog({ entries, running }: { entries: LogEntry[]; running: boo
     <section className="overflow-hidden rounded-window border border-border bg-card">
       <header className="flex flex-wrap items-center gap-3 border-b border-border px-4 py-3">
         <h2 className="text-xs font-bold text-foreground">{t("execute.log")}</h2>
-        <span className="text-xs text-faint">{t("execute.logHelp")}</span>
+        <SearchField
+          value={search}
+          onChange={setSearch}
+          label={t("execute.log.search")}
+          className="min-w-40 max-w-xs flex-1"
+        />
+        <FilterSelect
+          label={t("execute.log.show")}
+          value={show}
+          options={[
+            { value: "all", label: t("execute.log.show.all") },
+            { value: "problems", label: t("execute.log.show.problems") },
+          ]}
+          onChange={setShow}
+        />
         <span className="flex-1" />
         <button
           type="button"
@@ -95,27 +173,31 @@ export function RunLog({ entries, running }: { entries: LogEntry[]; running: boo
           role="log"
           aria-live={running ? "polite" : "off"}
           aria-label={t("execute.log")}
-          className="max-h-64 overflow-y-auto bg-background px-4 py-3 font-mono text-xs leading-[1.9] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+          className="h-80 overflow-y-auto bg-background px-4 py-2 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
         >
-          {entries.length === 0 ? (
-            <p className="text-faint">{t("execute.logEmpty")}</p>
+          {shown.length === 0 ? (
+            <p className="py-1 text-faint">
+              {t(entries.length === 0 ? "execute.logEmpty" : "execute.log.noMatch")}
+            </p>
           ) : (
-            entries.map((entry, index) => (
-              <div key={`${entry.timestamp}-${index}`} className="flex gap-3">
-                <span className="shrink-0 text-faint">
-                  {new Date(entry.timestamp).toLocaleTimeString(locale, { hour12: false })}
-                </span>
-                <span
-                  className={cn(
-                    "w-8 shrink-0",
-                    LEVEL_CLASS[entry.level] ?? "text-muted-foreground",
-                  )}
+            shown.map((entry, index) => {
+              const line = fileLine(entry);
+              return (
+                <div
+                  key={`${entry.timestamp}-${index}`}
+                  className="flex items-start gap-3 border-b border-border/60 py-1 last:border-0"
                 >
-                  {LEVEL_TAG[entry.level] ?? entry.level}
-                </span>
-                <span className="min-w-0 break-all text-muted-foreground">{entry.message}</span>
-              </div>
-            ))
+                  <time className="shrink-0 pt-0.5 tabular-nums text-faint">
+                    {new Date(entry.timestamp).toLocaleTimeString(locale, { hour12: false })}
+                  </time>
+                  {line ? (
+                    <FileEntry line={line} destinationRoot={destinationRoot} />
+                  ) : (
+                    <RunEntry entry={entry} />
+                  )}
+                </div>
+              );
+            })
           )}
         </div>
       )}

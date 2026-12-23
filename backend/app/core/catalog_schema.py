@@ -175,11 +175,11 @@ class CatalogCorruptionError(RuntimeError):
     """The catalog is not a usable database and must not be trusted."""
 
 
-def apply_schema(connection: sqlite3.Connection) -> int:
-    """Create or migrate the catalog, returning the resulting version.
+def refuse_newer_schema(connection: sqlite3.Connection) -> int:
+    """Return the catalog's version, or refuse one written by a newer build.
 
-    A catalog from a *newer* build is left untouched: silently downgrading
-    someone's index is worse than refusing to open it.
+    Such a catalog is left untouched: silently downgrading someone's index is
+    worse than refusing to open it.
     """
     version = int(connection.execute("PRAGMA user_version").fetchone()[0])
     if version > CATALOG_SCHEMA_VERSION:
@@ -187,26 +187,61 @@ def apply_schema(connection: sqlite3.Connection) -> int:
             f"Catalog schema v{version} was written by a newer build "
             f"(this build understands v{CATALOG_SCHEMA_VERSION})"
         )
-    connection.executescript(SCHEMA)
-    columns = {str(row[1]) for row in connection.execute("PRAGMA table_info(files)").fetchall()}
-    additions = {
-        "ctime_ns": "INTEGER",
-        "unit_id": "TEXT",
-        "companion_role": "TEXT",
-        "unit_primary": "INTEGER NOT NULL DEFAULT 0",
-        "primary_relative_path": "TEXT",
-        "fingerprint_version": "INTEGER NOT NULL DEFAULT 1",
-        "fingerprint_role": "TEXT NOT NULL DEFAULT 'cache_hint'",
-    }
-    for column, declaration in additions.items():
+    return version
+
+
+def apply_schema(connection: sqlite3.Connection) -> int:
+    """Create or migrate the catalog, returning the resulting version."""
+    if refuse_newer_schema(connection) == CATALOG_SCHEMA_VERSION and _is_complete(connection):
+        connection.executescript(SCHEMA)
+        return CATALOG_SCHEMA_VERSION
+    # The write lock is taken by the script's first statement, because
+    # ``executescript`` commits anything opened before it. Everything after it
+    # is one transaction: a second process waits here and then finds the work
+    # done, and an interrupted migration leaves the old version.
+    try:
+        connection.executescript("BEGIN IMMEDIATE;" + SCHEMA)
+        refuse_newer_schema(connection)
+        _add_missing_columns(connection)
+        connection.execute(f"PRAGMA user_version = {CATALOG_SCHEMA_VERSION}")
+        connection.execute("COMMIT")
+    except BaseException:
+        if connection.in_transaction:
+            connection.execute("ROLLBACK")
+        raise
+    return CATALOG_SCHEMA_VERSION
+
+
+_ADDED_COLUMNS = {
+    "ctime_ns": "INTEGER",
+    "unit_id": "TEXT",
+    "companion_role": "TEXT",
+    "unit_primary": "INTEGER NOT NULL DEFAULT 0",
+    "primary_relative_path": "TEXT",
+    "fingerprint_version": "INTEGER NOT NULL DEFAULT 1",
+    "fingerprint_role": "TEXT NOT NULL DEFAULT 'cache_hint'",
+}
+
+
+def _file_columns(connection: sqlite3.Connection) -> set[str]:
+    return {str(row[1]) for row in connection.execute("PRAGMA table_info(files)").fetchall()}
+
+
+def _is_complete(connection: sqlite3.Connection) -> bool:
+    index = connection.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'idx_files_unit'"
+    ).fetchone()
+    return index is not None and _ADDED_COLUMNS.keys() <= _file_columns(connection)
+
+
+def _add_missing_columns(connection: sqlite3.Connection) -> None:
+    columns = _file_columns(connection)
+    for column, declaration in _ADDED_COLUMNS.items():
         if column not in columns:
             connection.execute(f'ALTER TABLE files ADD COLUMN "{column}" {declaration}')
     connection.execute(
         "CREATE INDEX IF NOT EXISTS idx_files_unit ON files(root_id, unit_id, unit_primary)"
     )
-    if version != CATALOG_SCHEMA_VERSION:
-        connection.execute(f"PRAGMA user_version = {CATALOG_SCHEMA_VERSION}")
-    return CATALOG_SCHEMA_VERSION
 
 
 def fingerprint(
