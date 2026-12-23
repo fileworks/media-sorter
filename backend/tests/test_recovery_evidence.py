@@ -1,0 +1,286 @@
+"""Recovery deletes only on durable evidence, outside references, and never silently.
+
+Every test here describes an interruption after which an earlier version either
+removed a file it could not justify removing, or said nothing about a question
+it had left open.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from dataclasses import replace
+from pathlib import Path
+from typing import Any
+
+import pytest
+from fastapi.testclient import TestClient
+from test_recovery_coordinator import Interrupted, _ambiguous
+from test_recovery_scoping import _COMMITTED, _action
+
+from app.core import action_journal
+from app.core.action_journal import (
+    DurableActionJournal,
+    journal_is_closed,
+    journal_path,
+    read_journal,
+    read_manifest_actions,
+    store_manifest_action,
+)
+from app.core.bootstrap import AppFactory
+from app.core.config import Config
+from app.core.library_profiles import LibraryProfile, LibraryRoot
+from app.services import reconciliation, verified_transfer
+from app.services.reconciliation import apply_safe_recovery, reconcile_pending_operations
+from app.services.recovery_coordinator import RecoveryCoordinator
+from app.services.verified_transfer import stage_token
+
+BYTES = b"irreplaceable"
+
+
+def _start(root: Path, *protected: Path) -> RecoveryCoordinator:
+    recovery = RecoveryCoordinator(root, protected_roots=lambda: protected)
+    recovery.start()
+    recovery.wait(10)
+    return recovery
+
+
+def _append_unterminated(path: Path, payload: dict[str, Any]) -> None:
+    with path.open("ab") as handle:
+        handle.write(json.dumps(payload, separators=(",", ":")).encode())
+
+
+def _own_stage(case: Interrupted, content: bytes = BYTES) -> Path:
+    stage: Path = (
+        case.destination.parent / f".photo.ms-stage-{stage_token('action-1')}-0000ffff.tmp"
+    )
+    stage.write_bytes(content)
+    return stage
+
+
+# ------------------------------------------------------------------ #
+# Durable evidence                                                     #
+# ------------------------------------------------------------------ #
+
+
+def test_an_unterminated_commit_record_does_not_authorize_removal(tmp_path: Path) -> None:
+    case = Interrupted(tmp_path, stages=("staging", "staged", "committing"), published=BYTES)
+    path = journal_path(case.root, case.name)
+    committed = (
+        read_journal(path).entries[-1].model_copy(update={"sequence": 4, "stage": "committed"})
+    )
+    _append_unterminated(path, {**json.loads(committed.model_dump_json()), "record": "entry"})
+
+    recovery = _start(case.root)
+
+    assert case.source.read_bytes() == BYTES
+    assert case.destination.read_bytes() == BYTES
+    assert [item.operation_id for item in recovery.unresolved()] == [case.name]
+
+
+def test_removal_needs_the_commit_in_the_reopened_journal(tmp_path: Path) -> None:
+    """The report may claim more than the journal durably holds."""
+    case = Interrupted(tmp_path, stages=("staging", "staged", "committing"), published=BYTES)
+    (report,) = reconcile_pending_operations(case.root)
+    claimed = replace(
+        report.actions[0],
+        recommended="remove_verified_source",
+        journal=reconciliation.JournalEvidence(commit_attempted=True, commit_recorded=True),
+    )
+
+    outcome = apply_safe_recovery(case.root, replace(report, actions=(claimed,)))
+
+    assert case.source.read_bytes() == BYTES
+    assert outcome.removed_sources == []
+    assert outcome.unresolved_actions == ["action-1"]
+
+
+def test_an_unterminated_closing_record_leaves_the_journal_open(tmp_path: Path) -> None:
+    case = _ambiguous(tmp_path)
+    path = journal_path(case.root, case.name)
+    _append_unterminated(path, {"record": "state", "state": "completed"})
+
+    assert not journal_is_closed(path)
+    assert read_journal(path).state == "active"
+    assert [item.operation_id for item in _start(case.root).unresolved()] == [case.name]
+
+
+def test_an_unterminated_authorization_is_not_an_authorization(tmp_path: Path) -> None:
+    source = tmp_path / "a.bin"
+    source.write_bytes(BYTES)
+    first = _action("action-1", source, tmp_path / "sorted" / "a.bin")
+    store_manifest_action(tmp_path, "operation-1", first)
+    log = action_journal.action_log_path(tmp_path, "operation-1")
+    with log.open("ab") as handle:
+        handle.write(first.model_copy(update={"action_id": "action-2"}).model_dump_json().encode())
+
+    assert [item.action_id for item in read_manifest_actions(tmp_path, "operation-1")] == [
+        "action-1"
+    ]
+
+
+def test_a_unicode_line_separator_in_a_name_does_not_split_an_authorization(
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "holiday\u2028photo.bin"
+    source.write_bytes(BYTES)
+    action = _action("action-1", source, tmp_path / "sorted" / source.name)
+    store_manifest_action(tmp_path, "operation-1", action)
+
+    assert read_manifest_actions(tmp_path, "operation-1") == (action,)
+
+
+def test_a_damaged_authorization_log_does_not_hide_the_later_actions(tmp_path: Path) -> None:
+    """Reading only the part before the damage would close the run without them."""
+    root = tmp_path / "state"
+    source = tmp_path / "a.bin"
+    source.write_bytes(BYTES)
+    journal = DurableActionJournal.open_operation(
+        root,
+        operation_id="sort_1",
+        plan_id="plan",
+        profile_id="organize-only",
+        effective_config_sha256="0" * 64,
+    )
+    journal.authorize(_action("action-1", source, tmp_path / "sorted" / "a.bin"))
+    log = action_journal.action_log_path(root, "sort_1")
+    with log.open("ab") as handle:
+        handle.write(b"damaged\n")
+    journal.authorize(_action("action-2", source, tmp_path / "sorted" / "b.bin"))
+    journal.close()
+
+    (decision,) = _start(root).unresolved()
+
+    assert decision.reason == "recovery_failed"
+    assert not journal_is_closed(journal_path(root, "sort_1"))
+
+
+def test_a_stage_is_kept_when_the_destination_changes_while_the_stage_is_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = Interrupted(tmp_path, stages=_COMMITTED, published=BYTES, effect="retained")
+    stage = _own_stage(case)
+    (report,) = reconcile_pending_operations(case.root)
+    real = verified_transfer.stream_sha256
+
+    def rewrite_destination(path: Path, **kwargs: Any) -> tuple[str, int]:
+        if path == stage:
+            case.destination.write_bytes(b"rewritten now")
+        return real(path, **kwargs)
+
+    monkeypatch.setattr(reconciliation, "stream_sha256", rewrite_destination)
+    outcome = apply_safe_recovery(case.root, report)
+
+    assert stage.read_bytes() == BYTES
+    assert outcome.actions[0].destination_verified is False
+    assert outcome.discarded_stages == []
+    assert outcome.unresolved_actions == ["action-1"]
+
+
+# ------------------------------------------------------------------ #
+# Protected references                                                 #
+# ------------------------------------------------------------------ #
+
+
+def test_an_original_in_a_folder_that_became_a_reference_is_kept(tmp_path: Path) -> None:
+    case = Interrupted(tmp_path, stages=_COMMITTED, published=BYTES)
+
+    recovery = _start(case.root, case.source.parent)
+
+    assert case.source.read_bytes() == BYTES
+    (decision,) = recovery.unresolved()
+    assert decision.unresolved_action_ids == ("action-1",)
+    assert recovery.acknowledge(case.name).status == "acknowledged"
+
+
+def test_an_original_whose_folder_now_leads_into_a_reference_is_kept(tmp_path: Path) -> None:
+    case = Interrupted(tmp_path, stages=_COMMITTED, published=BYTES)
+    reference = tmp_path / "reference"
+    case.source.parent.rename(reference)
+    if sys.platform == "win32":
+        subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(case.source.parent), str(reference)],
+            check=True,
+            capture_output=True,
+        )
+    else:
+        case.source.parent.symlink_to(reference, target_is_directory=True)
+
+    recovery = _start(case.root, reference)
+
+    assert (reference / "photo.bin").read_bytes() == BYTES
+    assert len(recovery.unresolved()) == 1
+
+
+def test_a_stage_inside_a_reference_is_kept(tmp_path: Path) -> None:
+    case = Interrupted(tmp_path, stages=_COMMITTED, published=BYTES, effect="retained")
+    stage = _own_stage(case)
+
+    recovery = _start(case.root, case.destination.parent)
+
+    assert stage.read_bytes() == BYTES
+    assert len(recovery.unresolved()) == 1
+
+
+@pytest.mark.skipif(os.name != "nt", reason="other systems never remove an original in recovery")
+def test_a_reference_added_while_the_copies_are_hashed_still_protects(tmp_path: Path) -> None:
+    """Settings stay editable during recovery, so the last look must be the latest."""
+    case = Interrupted(tmp_path, stages=_COMMITTED, published=BYTES)
+    looks: list[tuple[Path, ...]] = [()]
+
+    def protected() -> tuple[Path, ...]:
+        return looks.pop() if looks else (case.source.parent,)
+
+    recovery = RecoveryCoordinator(case.root, protected_roots=protected)
+    recovery.start()
+    assert recovery.wait(10)
+
+    assert case.source.read_bytes() == BYTES
+    assert len(recovery.unresolved()) == 1
+
+
+def test_unknown_protection_removes_nothing(tmp_path: Path) -> None:
+    case = Interrupted(tmp_path, stages=_COMMITTED, published=BYTES)
+
+    def unavailable() -> tuple[Path, ...]:
+        raise OSError("the reference drive does not answer")
+
+    recovery = RecoveryCoordinator(case.root, protected_roots=unavailable)
+    recovery.start()
+    assert recovery.wait(10)
+
+    assert case.source.read_bytes() == BYTES
+    assert len(recovery.unresolved()) == 1
+
+
+def test_the_application_supplies_its_current_references(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = Interrupted(tmp_path, stages=_COMMITTED, published=BYTES)
+    monkeypatch.setenv("MEDIASORT_CONFIG_DIR", str(case.root))
+    monkeypatch.setenv("MEDIASORT_DATA_DIR", str(case.root))
+    inbox = tmp_path / "inbox"
+    inbox.mkdir()
+    profile = LibraryProfile(
+        profile_id="library",
+        roots=[
+            LibraryRoot(root_id="input", role="input", path=str(inbox)),
+            LibraryRoot(
+                root_id="destination", role="destination", path=str(case.destination.parent)
+            ),
+            LibraryRoot(root_id="reference", role="reference", path=str(case.source.parent)),
+        ],
+    )
+    config = Config(
+        source_directory=str(inbox),
+        target_directory=str(case.destination.parent),
+        library_profile=profile,
+    )
+    app = AppFactory.create(config)
+
+    with TestClient(app):
+        assert app.state.container.recovery.wait(10)
+
+    assert case.source.read_bytes() == BYTES

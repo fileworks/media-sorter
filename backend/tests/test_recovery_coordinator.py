@@ -56,7 +56,7 @@ def _ambiguous(base: Path, name: str = "operation-1") -> Interrupted:
 
 
 def _start(root: Path) -> RecoveryCoordinator:
-    recovery = RecoveryCoordinator(root)
+    recovery = RecoveryCoordinator(root, protected_roots=tuple)
     recovery.start()
     assert recovery.wait(10), recovery.status()
     return recovery
@@ -254,7 +254,7 @@ def test_stopping_leaves_the_journal_open_for_the_next_start(
     tmp_path: Path, held_hash: threading.Event
 ) -> None:
     case = Interrupted(tmp_path, stages=("committed",), published=b"irreplaceable")
-    recovery = RecoveryCoordinator(case.root)
+    recovery = RecoveryCoordinator(case.root, protected_roots=tuple)
     recovery.start()
 
     recovery.stop()

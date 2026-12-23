@@ -448,9 +448,13 @@ class ServiceContainer:
     @property
     def recovery(self) -> "RecoveryCoordinator":
         if self._recovery is None:
+            from app.core.root_guard import protected_roots
             from app.services.recovery_coordinator import RecoveryCoordinator
 
-            self._recovery = RecoveryCoordinator(self._state_root)
+            # A callable: settings can change while recovery is still hashing.
+            self._recovery = RecoveryCoordinator(
+                self._state_root, protected_roots=lambda: protected_roots(self._config)
+            )
         return self._recovery
 
     @property

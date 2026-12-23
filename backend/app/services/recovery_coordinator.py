@@ -39,6 +39,7 @@ from app.core.logging_config import get_logger
 from app.services.reconciliation import (
     ActionReconciliation,
     ProgressCallback,
+    ProtectedRoots,
     RecoveryInterrupted,
     RecoveryOutcome,
     apply_safe_recovery,
@@ -114,8 +115,10 @@ class RecoveryStatus(BaseModel):
 class RecoveryCoordinator:
     """Owns startup recovery, its progress, and the decisions it leaves open."""
 
-    def __init__(self, state_root: Path) -> None:
+    def __init__(self, state_root: Path, *, protected_roots: ProtectedRoots) -> None:
         self._root = state_root
+        # Required, so no caller can forget that references are read-only.
+        self._protected_roots = protected_roots
         self._lock = threading.RLock()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -329,6 +332,7 @@ class RecoveryCoordinator:
             report,
             should_stop=self._stop.is_set,
             before_close=keep_open_decisions,
+            protected_roots=self._protected_roots,
         )
         logger.info(
             "Reconciled interrupted operation",

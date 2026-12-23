@@ -975,8 +975,13 @@ def unlink_revalidated_pair(
     *,
     expected_sha256: str,
     expected_size_bytes: int,
+    before_unlink: Callable[[], None] | None = None,
 ) -> None:
-    """Keep both proven files protected through the destructive boundary."""
+    """Keep both proven files protected through the destructive boundary.
+
+    *before_unlink* runs after both files were hashed, directly before the
+    removal; raising there keeps the source.
+    """
     with _protect_removal_destination(destination, source) as destination_handle:
         destination_sha256, destination_size = revalidate_sha256(
             destination,
@@ -999,6 +1004,7 @@ def unlink_revalidated_pair(
                 destination_handle,
                 expected_sha256=expected_sha256,
                 expected_size_bytes=expected_size_bytes,
+                before_unlink=before_unlink,
             )
     _fsync_directory(source.parent)
 
@@ -1011,6 +1017,7 @@ def _unlink_open_pair(
     *,
     expected_sha256: str,
     expected_size_bytes: int,
+    before_unlink: Callable[[], None] | None,
 ) -> None:
     before = os.fstat(source_handle.fileno())
     source_sha256, source_size = _hash_open_source(source_handle)
@@ -1056,6 +1063,8 @@ def _unlink_open_pair(
             observed_size=source_size,
         )
     _require_protected_destination(destination, destination_handle)
+    if before_unlink is not None:
+        before_unlink()
     try:
         if os.name == "nt":
             _delete_windows_handle(source_handle)

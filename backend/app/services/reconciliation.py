@@ -24,7 +24,7 @@ from app.core.action_journal import (
     unresolved_journals,
 )
 from app.core.events import EventRecorder, structlog_sink
-from app.core.exceptions import IntegrityTransferError
+from app.core.exceptions import IntegrityTransferError, MediaSortException
 from app.core.integrity import (
     ActionJournal,
     ActionStage,
@@ -32,6 +32,7 @@ from app.core.integrity import (
     MutationManifestAction,
 )
 from app.core.logging_config import get_logger
+from app.core.root_guard import ProtectedRootError, is_within
 from app.services.verified_transfer import stage_glob, stream_sha256, unlink_revalidated_pair
 
 logger = get_logger(__name__)
@@ -153,6 +154,8 @@ class RecoveryInterrupted(RuntimeError):
 StopCheck = Callable[[], bool]
 #: Receives ``(actions checked, actions known)`` for one operation.
 ProgressCallback = Callable[[int, int], None]
+#: The reference folders configured *now*; asked again before every removal.
+ProtectedRoots = Callable[[], Sequence[Path]]
 
 
 def reconcile_pending_operations(root: Path) -> tuple[ReconciliationReport, ...]:
@@ -242,13 +245,15 @@ def apply_safe_recovery(
     *,
     should_stop: StopCheck | None = None,
     before_close: Callable[[RecoveryOutcome], None] | None = None,
+    protected_roots: ProtectedRoots = tuple,
 ) -> RecoveryOutcome:
     """Perform only the cleanup the evidence already justifies.
 
     A stage is discarded only when it and the destination both hash to the
     authorized content. A source is removed only when the destination is
     verified *and* the journal recorded the commit, so an interruption before
-    that record leaves both copies for the user to decide about.
+    that record leaves both copies for the user to decide about. Nothing inside
+    one of the *protected_roots* is removed at all.
 
     *before_close* sees the outcome while the journal is still open, so what a
     person has to decide can be made durable before the operation is closed.
@@ -274,13 +279,15 @@ def apply_safe_recovery(
 
     # Read from the stored authorization rather than the report: the report is
     # the thing that may be stale, so checking it against itself proves nothing.
-    authorized = {action.action_id: action for action in _authorized_by_id(root, report)}
+    durable = _journal_evidence(journal.snapshot())
     current: list[ActionReconciliation] = []
     not_executed = False
     try:
+        authorized = {action.action_id: action for action in _authorized_by_id(root, report)}
         for reported in report.actions:
             if should_stop is not None and should_stop():
                 raise RecoveryInterrupted("recovery was asked to stop")
+            reported = _with_durable_evidence(reported, durable.get(reported.action_id))
             action = authorized.get(reported.action_id)
             journal.record(
                 reported.action_id,
@@ -288,7 +295,13 @@ def apply_safe_recovery(
                 source_safety=_safety_of(reported),
                 diagnostic_code=reported.classification,
             )
-            item, resolved = _recover_action(action, reported, outcome, should_stop=should_stop)
+            item, resolved = _recover_action(
+                action,
+                reported,
+                outcome,
+                should_stop=should_stop,
+                protected_roots=protected_roots,
+            )
             current.append(item)
             if not resolved:
                 outcome.unresolved_actions.append(item.action_id)
@@ -328,6 +341,16 @@ def apply_safe_recovery(
     return outcome
 
 
+def _with_durable_evidence(
+    item: ActionReconciliation, evidence: JournalEvidence | None
+) -> ActionReconciliation:
+    """Rest the action on the reopened journal instead of the report's copy of it."""
+    evidence = evidence or JournalEvidence()
+    if item.recommended == "remove_verified_source" and not evidence.removal_authorized:
+        return replace(item, journal=evidence, recommended="manual_review")
+    return replace(item, journal=evidence)
+
+
 def is_settled(item: ActionReconciliation) -> bool:
     """Whether this measurement alone leaves nothing for a person to decide."""
     if item.destination_verified:
@@ -341,6 +364,7 @@ def _recover_action(
     outcome: RecoveryOutcome,
     *,
     should_stop: StopCheck | None,
+    protected_roots: ProtectedRoots,
 ) -> tuple[ActionReconciliation, bool]:
     """Clean up one action and say whether nothing about it is left to decide.
 
@@ -377,21 +401,30 @@ def _recover_action(
                 outcome.kept_stages.extend((*drifted.verified_stages, *drifted.unverified_stages))
                 return drifted, False
             item = drifted
-        kept = _discard(item.verified_stages, action, outcome, should_stop=should_stop)
+        kept = _discard(
+            item, action, outcome, should_stop=should_stop, protected_roots=protected_roots
+        )
         # A stage whose bytes differ from the authorization may hold the only
         # copy of something. A verified destination says nothing about it.
-        kept.extend(item.unverified_stages)
         outcome.kept_stages.extend(item.unverified_stages)
+        open_stages = bool(kept or item.unverified_stages)
         if kept:
-            item = replace(item, unverified_stages=tuple(kept), verified_stages=())
+            # Something moved meanwhile; describe what is there now.
+            item = _reconcile_action(
+                action, item.last_journal_stage, item.journal, should_stop=should_stop
+            )
+            if not item.destination_verified:
+                return item, False
         if item.recommended == "remove_verified_source":
             # A destination-only match is not destructive authority. The source
             # may have been rewritten after the journal was written.
-            removed = _source_still_verified(action, item, should_stop=should_stop) and _remove(
-                action, item, outcome
+            removed = (
+                not _is_protected(item.source_path, protected_roots)
+                and _source_still_verified(action, item, should_stop=should_stop)
+                and _remove(action, item, outcome, protected_roots=protected_roots)
             )
-            return item, removed and not kept
-        return item, item.recommended == "none" and not kept
+            return item, removed and not open_stages
+        return item, item.recommended == "none" and not open_stages
 
     if (
         item.source_matches_manifest
@@ -629,24 +662,46 @@ def _safety_of(
     return "ambiguous"
 
 
+def _is_protected(path: Path, protected_roots: ProtectedRoots) -> bool:
+    """Whether removing *path* could change a reference; unknown counts as yes."""
+    try:
+        protected = any(is_within(root, path) for root in protected_roots())
+    except (OSError, RuntimeError, ValueError, MediaSortException) as exc:
+        logger.warning("Could not check reference folders", path=str(path), error=str(exc))
+        return True
+    if protected:
+        logger.warning("Kept a file inside a protected reference", path=str(path))
+    return protected
+
+
 def _discard(
-    stages: tuple[Path, ...],
+    item: ActionReconciliation,
     action: MutationManifestAction,
     outcome: RecoveryOutcome,
     *,
     should_stop: StopCheck | None = None,
+    protected_roots: ProtectedRoots,
 ) -> list[Path]:
     """Unlink stages that still hold the published content.
 
-    Returns the ones that no longer do. A stage that is merely locked is
+    Returns the ones that need a person: their content is not proven to exist
+    elsewhere, or they lie in a reference. A stage that is merely locked is
     reported as kept, but it is redundant and leaves nothing to decide.
     """
     changed: list[Path] = []
-    for stage in stages:
+    for stage in item.verified_stages:
+        before = _identity(stage)
         present, matches = _content_state(stage, action, should_stop=should_stop)
         if not present:
             continue
-        if not matches:
+        # The destination last: it is the copy that stays, and hashing the stage
+        # can take minutes in which it may change.
+        if (
+            not matches
+            or not _destination_still_verified(action, item, should_stop=should_stop)
+            or _identity(stage) != before
+            or _is_protected(stage, protected_roots)
+        ):
             changed.append(stage)
             outcome.kept_stages.append(stage)
             continue
@@ -666,16 +721,25 @@ def _remove(
     action: MutationManifestAction,
     item: ActionReconciliation,
     outcome: RecoveryOutcome,
+    *,
+    protected_roots: ProtectedRoots,
 ) -> bool:
     """Revalidate both copies at the final recovery-unlink boundary."""
+
+    def refuse_protected() -> None:
+        # Hashing takes long enough for the settings or a link to change.
+        if _is_protected(item.source_path, protected_roots):
+            raise ProtectedRootError(f"{item.source_path} lies in a protected reference")
+
     try:
         unlink_revalidated_pair(
             item.source_path,
             item.destination_path,
             expected_sha256=action.source.sha256,
             expected_size_bytes=action.expected_size_bytes,
+            before_unlink=refuse_protected,
         )
-    except (OSError, IntegrityTransferError) as exc:
+    except (OSError, IntegrityTransferError, ProtectedRootError) as exc:
         logger.warning(
             "Could not remove verified source", source=str(item.source_path), error=str(exc)
         )
