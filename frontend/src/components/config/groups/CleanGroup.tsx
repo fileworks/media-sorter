@@ -1,10 +1,10 @@
 /** Clean — duplicate and junk handling; nothing here deletes files. */
 
 import type { SectionProps } from "@/components/config/constants";
-import { MAX_FILE_SIZE_INPUT, clampFileSize } from "@/components/config/constants";
+import { MAX_FILE_SIZE_INPUT, clampFileSize, numberInRange } from "@/components/config/constants";
 import { ExcludePatternTags } from "@/components/config/fields/ExcludePatternTags";
 import { PerceptualSlider } from "@/components/config/fields/PerceptualSlider";
-import { Input } from "@/components/ui/input";
+import { NumberInput } from "@/components/ui/number-input";
 import { Select, SelectItem } from "@/components/ui/select";
 import {
   MonoValue,
@@ -142,16 +142,13 @@ export function CleanGroup({ config, updateConfig, onReset }: SectionProps) {
                 description={t("config.filters.junkSizeHelp")}
                 htmlFor="junk-min-size"
               >
-                <Input
+                <NumberInput
                   id="junk-min-size"
-                  type="number"
                   min={0}
                   max={MAX_FILE_SIZE_INPUT}
                   value={config.junk_min_file_size_kb}
-                  onChange={(event) => {
-                    const value = clampFileSize(event.target.value);
-                    if (value !== null) updateConfig({ junk_min_file_size_kb: value });
-                  }}
+                  parse={clampFileSize}
+                  onCommit={(value) => updateConfig({ junk_min_file_size_kb: value })}
                   className="w-28"
                 />
                 <span className="text-xs text-faint">{t("config.unit.kb")}</span>
@@ -163,16 +160,13 @@ export function CleanGroup({ config, updateConfig, onReset }: SectionProps) {
                 description={t("config.filters.resolutionHelp")}
                 htmlFor="junk-min-dimension"
               >
-                <Input
+                <NumberInput
                   id="junk-min-dimension"
-                  type="number"
                   min={0}
                   max={MAX_FILE_SIZE_INPUT}
                   value={config.junk_min_image_dimension}
-                  onChange={(event) => {
-                    const value = clampFileSize(event.target.value);
-                    if (value !== null) updateConfig({ junk_min_image_dimension: value });
-                  }}
+                  parse={clampFileSize}
+                  onCommit={(value) => updateConfig({ junk_min_image_dimension: value })}
                   className="w-28"
                 />
                 <span className="text-xs text-faint">{t("config.unit.px")}</span>
@@ -240,16 +234,14 @@ export function CleanGroup({ config, updateConfig, onReset }: SectionProps) {
                   label={t("config.bursts.window")}
                   htmlFor="burst-window"
                 >
-                  <Input
+                  <NumberInput
                     id="burst-window"
-                    type="number"
                     min={0.1}
                     max={30}
                     step={0.1}
                     value={config.burst_time_window_seconds}
-                    onChange={(event) =>
-                      updateConfig({ burst_time_window_seconds: Number(event.target.value) })
-                    }
+                    parse={numberInRange(0.1, 30)}
+                    onCommit={(value) => updateConfig({ burst_time_window_seconds: value })}
                     className="w-24"
                   />
                   <span className="text-xs text-faint">{t("config.unit.seconds")}</span>
@@ -260,15 +252,13 @@ export function CleanGroup({ config, updateConfig, onReset }: SectionProps) {
                   label={t("config.bursts.distance")}
                   htmlFor="burst-distance"
                 >
-                  <Input
+                  <NumberInput
                     id="burst-distance"
-                    type="number"
                     min={0}
                     max={16}
                     value={config.burst_perceptual_distance}
-                    onChange={(event) =>
-                      updateConfig({ burst_perceptual_distance: Number(event.target.value) })
-                    }
+                    parse={numberInRange(0, 16, true)}
+                    onCommit={(value) => updateConfig({ burst_perceptual_distance: value })}
                     className="w-24"
                   />
                   <span className="text-xs text-faint">{t("config.unit.distance")}</span>
@@ -306,30 +296,28 @@ export function CleanGroup({ config, updateConfig, onReset }: SectionProps) {
         label={t("config.filters.sizeRange")}
         description={t("config.filters.sizeRangeHelp")}
       >
-        <Input
-          type="number"
+        <NumberInput
           min={0}
           max={MAX_FILE_SIZE_INPUT}
           aria-label={t("config.filters.minSize")}
           placeholder={t("config.filters.noMinimum")}
-          value={config.min_file_size_kb ?? ""}
-          onChange={(event) =>
-            updateConfig({ min_file_size_kb: clampFileSize(event.target.value) })
-          }
+          value={config.min_file_size_kb}
+          parse={clampFileSize}
+          onCommit={(value) => updateConfig({ min_file_size_kb: value })}
+          onClear={() => updateConfig({ min_file_size_kb: null })}
           className="w-36"
         />
         <span className="text-xs text-faint">{t("config.unit.kb")}</span>
         <span className="text-xs text-faint">—</span>
-        <Input
-          type="number"
+        <NumberInput
           min={0}
           max={MAX_FILE_SIZE_INPUT}
           aria-label={t("config.filters.maxSize")}
           placeholder={t("config.filters.noMaximum")}
-          value={config.max_file_size_mb ?? ""}
-          onChange={(event) =>
-            updateConfig({ max_file_size_mb: clampFileSize(event.target.value) })
-          }
+          value={config.max_file_size_mb}
+          parse={clampFileSize}
+          onCommit={(value) => updateConfig({ max_file_size_mb: value })}
+          onClear={() => updateConfig({ max_file_size_mb: null })}
           className="w-36"
         />
         <span className="text-xs text-faint">{t("config.unit.mb")}</span>
