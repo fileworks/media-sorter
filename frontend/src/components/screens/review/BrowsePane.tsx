@@ -819,7 +819,7 @@ function SetCopies({
                     ? t("review.browse.awaitingChoice")
                     : row.destinationPending
                       ? t("review.destination.pending")
-                      : plannedStatusLabel(row.status, t)}
+                      : plannedStatusLabel(row.status, t, row.coveredBy)}
                 </p>
                 {(entry.hasBaseline || isDecidedState(entry.decisionState)) && row.destination && (
                   <p className="break-all text-muted-foreground" data-copy-destination>

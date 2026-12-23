@@ -356,6 +356,7 @@ export function ReviewScreen({
             unitWarnings: row.unitWarnings,
             destination: row.destination,
             plannedStatus: row.status,
+            coveredBy: row.coveredBy,
           }
         : comparableFromRow(row);
     },

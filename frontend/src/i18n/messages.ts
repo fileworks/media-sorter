@@ -147,6 +147,7 @@ export const en = {
   "review.reason.junk": "Matched the junk filter.",
   "review.reason.junkBecause": "Matched the junk filter: {rule}.",
   "review.reason.alreadyThere": "An identical file is already at the destination.",
+  "review.reason.inReference": "An identical file is already in a reference folder.",
   "review.reason.duplicatePending": "Still being compared — the run will not move it until it is.",
   "review.reason.duplicatePlain": "A duplicate of a file already in this run.",
   "review.reason.duplicateKeeper":
@@ -1431,6 +1432,7 @@ export const en = {
   "review.plannedStatus.suspiciousDate": "Will be set aside because the date is suspicious",
   "review.plannedStatus.futureDate": "Will be set aside because the date is in the future",
   "review.plannedStatus.alreadyThere": "Already exists at the destination",
+  "review.plannedStatus.inReference": "Already exists in a reference folder",
   "review.plannedStatus.unreadable": "Could not be read",
   "review.plannedStatus.baseline": "Protected reference copy",
   "review.plannedStatus.unknown": "Planned result unknown",
@@ -1859,6 +1861,7 @@ export const de: Record<MessageKey, string> = {
   "review.reason.junk": "Vom Ausschussfilter erfasst.",
   "review.reason.junkBecause": "Vom Ausschussfilter erfasst: {rule}.",
   "review.reason.alreadyThere": "Eine identische Datei liegt bereits im Zielordner.",
+  "review.reason.inReference": "Eine identische Datei liegt bereits in einem Referenzordner.",
   "review.reason.duplicatePending":
     "Wird noch verglichen — bis dahin verschiebt der Durchlauf sie nicht.",
   "review.reason.duplicatePlain": "Ein Duplikat einer Datei aus diesem Durchlauf.",
@@ -3190,6 +3193,7 @@ export const de: Record<MessageKey, string> = {
   "review.plannedStatus.suspiciousDate": "Wird wegen auffälligen Datums beiseitegelegt",
   "review.plannedStatus.futureDate": "Wird wegen zukünftigen Datums beiseitegelegt",
   "review.plannedStatus.alreadyThere": "Ist bereits im Ziel vorhanden",
+  "review.plannedStatus.inReference": "Ist bereits in einem Referenzordner vorhanden",
   "review.plannedStatus.unreadable": "Konnte nicht gelesen werden",
   "review.plannedStatus.baseline": "Geschützte Referenzkopie",
   "review.plannedStatus.unknown": "Geplantes Ergebnis unbekannt",

@@ -617,6 +617,7 @@ export interface ComparableFile {
   unitWarnings?: string[];
   destination?: string | null;
   plannedStatus?: string | null;
+  coveredBy?: "reference" | "destination" | null;
 }
 
 export function comparableFromMember(
@@ -662,6 +663,7 @@ export function comparableFromRow(row: {
   unitWarnings?: string[];
   destination?: string | null;
   status?: string;
+  coveredBy?: "reference" | "destination" | null;
 }): ComparableFile {
   return {
     id: row.source,
@@ -687,6 +689,7 @@ export function comparableFromRow(row: {
     unitWarnings: row.unitWarnings,
     destination: row.destination ?? null,
     plannedStatus: row.status ?? null,
+    coveredBy: row.coveredBy ?? null,
   };
 }
 

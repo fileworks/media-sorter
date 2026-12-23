@@ -89,6 +89,8 @@ export interface ReviewRow {
   /** This member's own path before a duplicate decision makes it follow a keeper. */
   wouldBeDestination: string | null;
   status: RowStatus;
+  /** For `already_there`: where the identical file is, when the plan says so. */
+  coveredBy?: "reference" | "destination" | null;
   flags: RowFlag[];
   sizeBytes: number | null;
   date: string | null;
@@ -247,7 +249,12 @@ function reasonOf(item: PreviewItem, stack: RowStack | null): RowReason {
         ? { key: "review.reason.junkBecause", params: { rule: item.quarantine_reason } }
         : { key: "review.reason.junk" };
     case "already_in_destination":
-      return { key: "review.reason.alreadyThere" };
+      return {
+        key:
+          item.covered_by === "reference"
+            ? "review.reason.inReference"
+            : "review.reason.alreadyThere",
+      };
     case "duplicate_unknown":
       return { key: "review.reason.duplicatePending" };
     default:
@@ -715,6 +722,7 @@ export function toReviewRows(
             : reviewed && !distinct && !stack?.isKeeper
               ? "duplicate"
               : base,
+      coveredBy: item.covered_by ?? null,
       flags: flagsOf(item, nameCounts),
       sizeBytes: item.file_size ?? null,
       date: item.extracted_date,

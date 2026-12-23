@@ -728,8 +728,8 @@ export function CompareModal({
           },
           {
             id: "result",
-            left: a.plannedStatus ? plannedStatusLabel(a.plannedStatus, t) : unknown,
-            right: b.plannedStatus ? plannedStatusLabel(b.plannedStatus, t) : unknown,
+            left: a.plannedStatus ? plannedStatusLabel(a.plannedStatus, t, a.coveredBy) : unknown,
+            right: b.plannedStatus ? plannedStatusLabel(b.plannedStatus, t, b.coveredBy) : unknown,
           },
           {
             id: "confidence",
