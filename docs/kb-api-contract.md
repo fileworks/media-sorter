@@ -59,12 +59,14 @@ uniform.
    sizes only and relies on the same proof at start.
 5. `GET /sorting/{task_id}/report` → 409 while not completed, 404 if completed without a result.
 
-Video preview items can report `duplicate_evaluation: "unknown"` with
-`duplicate_unknown_reason: "video_perceptual_not_computed"`. They have no reviewed
-destination, so the frozen plan lists them in `unresolved_sources` and execution leaves
-each one (with its companions) in place as `kept_in_place` with
-`kept_reason: "duplicate_check_unresolved"`. They never block Execute and never fail
-as unplanned actions; a later preview can sort them.
+Preview compares videos as well as photos, so a video gets a reviewed destination like any
+other file; one whose frames cannot be read is compared by content only. If a duplicate check
+could not finish, the item reports `duplicate_evaluation: "unknown"`, the frozen plan lists it
+in `unresolved_sources`, and execution leaves it (with its companions) in place as
+`kept_in_place` with `kept_reason: "duplicate_check_unresolved"`.
+
+An original whose library file was made by conversion in an earlier run is reported as
+`already_in_destination` while that file still has the bytes the run wrote.
 
 ## Interrupted runs
 

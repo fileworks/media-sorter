@@ -65,6 +65,9 @@ class DuplicateMatch:
     # The SHA-256 computed during this check, when exact matching ran. Callers
     # reuse it to authorize the file's placement without a second full read.
     content_sha256: str | None = None
+    # What the matched destination file must hash to when it is not a byte copy
+    # but the file an earlier run made from this content, such as a conversion.
+    keeper_sha256: str | None = None
 
 
 @dataclass
@@ -149,6 +152,9 @@ class DuplicateRegistry:
     #: persistent catalog's index instead of holding every hash in memory,
     #: which is the difference between a large library working and not.
     exact_lookup: Callable[[str], str | None] | None = field(default=None, repr=False)
+    #: Original content -> the library file an earlier run made from it, and
+    #: that file's own checksum.
+    derived: dict[str, tuple[str, str]] = field(default_factory=dict)
 
     def find_exact(self, sha256: str) -> str | None:
         """First-seen path for this content, from memory or from the catalog."""
@@ -258,6 +264,18 @@ class DuplicateService:
                     # nothing to compare against.
                     return DuplicateMatch(
                         True, "exact", 100, already_there, scope="destination", content_sha256=h
+                    )
+                made_from_this = destination_registry.derived.get(h)
+                if made_from_this is not None:
+                    path, keeper_sha256 = made_from_this
+                    return DuplicateMatch(
+                        True,
+                        "exact",
+                        100,
+                        path,
+                        scope="destination",
+                        content_sha256=h,
+                        keeper_sha256=keeper_sha256,
                     )
             seen_this_run = registry.find_exact(h)
             # A file is never a duplicate of itself. In an ordinary run the

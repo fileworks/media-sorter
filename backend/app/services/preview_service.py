@@ -40,7 +40,12 @@ from app.services.companion_coverage import (
     companion_coverage,
     existing_placement,
 )
-from app.services.dedup_index import DedupIndex, comparison_registry, is_covered_by
+from app.services.dedup_index import (
+    DedupIndex,
+    comparison_registry,
+    is_covered_by,
+    resolve_index_path,
+)
 from app.services.destination import (
     build_dest_dir,
     companion_destination,
@@ -335,7 +340,7 @@ class PreviewService:
 
         # Destination-aware dedup uses an ephemeral index so preview stays
         # read-only while still comparing every existing destination item.
-        # Missing video signatures are not computed here (no ffmpeg on preview).
+        # It starts from the library's own index, so unchanged files are not read again.
         dest_registry: DuplicateRegistry | None = None
         reference_roots = [item.canonical_path for item in library.references]
         if (
@@ -345,13 +350,14 @@ class PreviewService:
         ):
             with tempfile.TemporaryDirectory(prefix="mediasort-preview-index-") as index_dir:
                 index = DedupIndex(Path(index_dir) / "dedup.sqlite3")
+                await asyncio.to_thread(index.seed_from, resolve_index_path(config))
                 dest_registry = await asyncio.to_thread(
                     comparison_registry,
                     index,
                     library,
                     self._dups,
                     perceptual=config.duplicate_perceptual_enabled,
-                    sample_video=False,
+                    sample_video=True,
                     cancel_event=task.cancel_event if task is not None else None,
                     task=task,
                 )
@@ -1189,9 +1195,8 @@ class PreviewService:
     ) -> DuplicateMatch:
         """Non-destructive duplicate check via DuplicateService.
 
-        Passes ``sample_video=False`` so the preview path never shells out to
-        ffmpeg for per-video frame extraction.  Image perceptual checks (cheap)
-        still run.
+        Videos are compared here too. The run may only place what this check
+        finished, so skipping them left every video behind in its source folder.
         """
         if self._dups is None:
             return DuplicateMatch(False)
@@ -1202,7 +1207,6 @@ class PreviewService:
                 exact=exact,
                 perceptual=perceptual,
                 threshold=threshold,
-                sample_video=False,
                 destination_registry=destination_registry,
                 cancel_token=cancel_token,
             )

@@ -49,6 +49,7 @@ from app.services.dedup_index import (
     DedupIndex,
     comparison_registry,
     is_covered_by,
+    remember_derived_result,
     resolve_index_path,
 )
 from app.services.destination import (
@@ -1053,7 +1054,9 @@ class SortingService(SortingSupportMixin):
                     # I-02: a cached hash is a candidate hint, never proof. So
                     # the keeper is re-read here rather than trusted.
                     keeper_path = Path(str(match.original_path))
-                    if destination_keeper_still_holds(keeper_path, record.get("content_sha256")):
+                    if destination_keeper_still_holds(
+                        keeper_path, match.keeper_sha256 or record.get("content_sha256")
+                    ):
                         # Identical verified content is already present. Report
                         # the skip, but do not manufacture another copy of it.
                         record.update(
@@ -1496,6 +1499,8 @@ class SortingService(SortingSupportMixin):
             # set error_message above — clear it so success records never carry
             # failure evidence (the `suspicious` fields keep the reason).
             record.update(status="success", dest_path=str(dest), error_message=None)
+            if authorization.requested and config.remove_duplicates and not dry_run:
+                remember_derived_result(config, match.content_sha256, dest)
 
         except (DuplicateCheckCancelled, InferenceCancelled):
             record["status"] = "cancelled"

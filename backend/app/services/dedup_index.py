@@ -15,6 +15,7 @@ destination tree itself — only to its own database file.
 from __future__ import annotations
 
 import json
+import shutil
 import sqlite3
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
@@ -36,6 +37,7 @@ from app.services.duplicate_service import (
     _VideoSig,
 )
 from app.services.filesystem_service import TraversalIssue
+from app.services.verified_transfer import stream_sha256
 from app.utils.media_utils import is_image, is_media, is_video
 from app.utils.path_utils import is_windows_system_directory
 
@@ -60,6 +62,21 @@ def resolve_index_path(config: Config) -> Path:
     if config.dedup_index_path:
         return Path(config.dedup_index_path)
     return Path(config.target_directory) / DEFAULT_INDEX_FILENAME
+
+
+def remember_derived_result(config: Config, source_sha256: str | None, result: Path) -> None:
+    """Let later runs recognise an original whose library file was converted.
+
+    Without this, running the same conversion again would add every photo a
+    second time. The file is already placed, so a failure here only costs that
+    recognition and never the result.
+    """
+    if source_sha256 is None:
+        return
+    try:
+        DedupIndex(resolve_index_path(config)).record_derived(source_sha256, result)
+    except (OSError, sqlite3.Error) as exc:
+        logger.warning("Converted file not remembered", path=str(result), error=str(exc))
 
 
 @dataclass(frozen=True)
@@ -184,7 +201,44 @@ class DedupIndex:
                     indexed_at TEXT NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS idx_files_sha256 ON files(sha256);
+                CREATE TABLE IF NOT EXISTS derived (
+                    source_sha256 TEXT NOT NULL,
+                    path TEXT NOT NULL,
+                    result_sha256 TEXT NOT NULL,
+                    PRIMARY KEY (source_sha256, path)
+                );
                 """
+            )
+
+    def seed_from(self, library_index: Path) -> None:
+        """Start a throw-away index from the library's own, which is only read.
+
+        Unchanged files keep their signatures, so a preview neither reads the
+        whole library again nor forgets which files were converted. A library
+        index another process is writing, or one that cannot be read, is left
+        out: the refresh then simply computes everything itself.
+        """
+        wal = library_index.with_name(library_index.name + "-wal")
+        try:
+            if not library_index.is_file() or (wal.exists() and wal.stat().st_size):
+                return
+            shutil.copyfile(library_index, self._path)
+            self._init_schema()
+        except (OSError, sqlite3.Error) as exc:
+            logger.info("Library index not reused for the preview", error=str(exc))
+            self._path.unlink(missing_ok=True)
+            self._init_schema()
+
+    def record_derived(self, source_sha256: str, path: Path) -> None:
+        """Remember that ``path`` was made from this original content."""
+        result_sha256, _size = stream_sha256(path)
+        if result_sha256 == source_sha256:
+            return
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO derived (source_sha256, path, result_sha256) "
+                "VALUES (?, ?, ?)",
+                (source_sha256, str(path), result_sha256),
             )
 
     # ------------------------------------------------------------------ #
@@ -553,6 +607,17 @@ class DedupIndex:
                                 )
                             )
                     registry.videos.append(_VideoSig(frames=frames, path=path))
+            # Only while the made file still exists with the bytes the run wrote.
+            # An edited or replaced file no longer stands for the original.
+            for row in conn.execute(
+                "SELECT derived.source_sha256, derived.path, derived.result_sha256 "
+                "FROM derived JOIN files ON files.path = derived.path "
+                "AND files.sha256 = derived.result_sha256 ORDER BY derived.path"
+            ):
+                if _scope_rank(row["path"], scope, excluded) is not None:
+                    registry.derived.setdefault(
+                        row["source_sha256"], (row["path"], row["result_sha256"])
+                    )
         registry.build_perceptual_indexes()
         return registry
 
