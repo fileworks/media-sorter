@@ -660,7 +660,7 @@ class PreviewService:
             stats["will_quarantine_junk"] += 1
         elif status == "already_in_destination":
             stats["will_skip_already_in_destination"] += 1
-        else:  # unknown_date / suspicious_date both land in _undated
+        elif status in {"unknown_date", "suspicious_date"}:  # both land in _undated
             stats["will_quarantine_unknown"] += 1
 
     def _preview_file(
@@ -862,16 +862,25 @@ class PreviewService:
                     else None
                 )
                 if not keeper_destination or dup_of is None:
-                    raise RuntimeError("duplicate keeper has no planned destination")
-                dest = str(
-                    copy_destination(
-                        Path(str(keeper_destination)),
-                        Path(dup_of),
-                        file_path,
-                        source_root,
-                        destination_root=dest_root,
+                    # The kept copy has no reviewed place of its own yet (its
+                    # frames were not compared), so its copies cannot follow it.
+                    # The exact match stays recorded; both files stay put.
+                    status = "duplicate_unknown"
+                    dest = None
+                    dup_evaluation = "unknown"
+                    dup_unknown_reason = (
+                        keeper_item.get("duplicate_unknown_reason") if keeper_item else None
+                    ) or "keeper_unresolved"
+                else:
+                    dest = str(
+                        copy_destination(
+                            Path(str(keeper_destination)),
+                            Path(dup_of),
+                            file_path,
+                            source_root,
+                            destination_root=dest_root,
+                        )
                     )
-                )
             logger.info(
                 "Preview: duplicate detected",
                 path=file_path.name,
@@ -943,7 +952,13 @@ class PreviewService:
             status = "review_only"
             dest = None
 
-        if config.run_mode == "deduplicate_only" and status not in _QUARANTINE_STATUSES:
+        unresolved_copy = status == "duplicate_unknown" and match.is_duplicate
+        if (
+            config.run_mode == "deduplicate_only"
+            and status not in _QUARANTINE_STATUSES
+            # Still a copy, just without a place yet: the run must not act on it.
+            and not unresolved_copy
+        ):
             # Nothing that is not a duplicate or junk moves at all. A null
             # destination is the whole promise of this mode: the input tree is
             # left exactly as it was found.
