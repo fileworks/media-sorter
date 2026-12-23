@@ -39,7 +39,7 @@ from app.services.mutation_planner import build_placement_action
 from app.services.verified_transfer import stream_sha256
 from app.utils.ffmpeg_utils import run_ffprobe_json
 from app.utils.media_utils import is_image, is_media, is_video
-from app.utils.path_utils import is_windows_system_directory
+from app.utils.path_utils import is_directory_link, is_windows_system_directory
 
 AuditClass = Literal[
     "unreadable",
@@ -604,9 +604,9 @@ def _walk_directories(start: Path, root: Path) -> Iterator[tuple[Path, list[Path
             continue
         for entry in entries:
             try:
-                if entry.is_symlink():
-                    continue
                 path = Path(entry.path)
+                if is_directory_link(path):
+                    continue
                 if entry.is_dir():
                     if not is_windows_system_directory(path):
                         stack.append(path)

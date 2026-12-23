@@ -3,6 +3,7 @@
 import fnmatch
 import os
 import re
+import stat
 from pathlib import Path
 from typing import Literal
 
@@ -154,6 +155,18 @@ def is_windows_system_directory(path: Path) -> bool:
     user copied elsewhere under one of these names is still theirs to sort.
     """
     return path.name.casefold() in _WINDOWS_SYSTEM_DIRECTORIES and is_volume_root(path.parent)
+
+
+def is_directory_link(path: Path) -> bool:
+    """Whether *path* is a symlink or a Windows junction, itself never followed.
+
+    ``Path.is_symlink`` is false for a junction, which any user can create.
+    """
+    observed = path.lstat()
+    return stat.S_ISLNK(observed.st_mode) or (
+        os.name == "nt"
+        and getattr(observed, "st_reparse_tag", 0) == getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", 1)
+    )
 
 
 def validate_source_root(directory: str | None) -> Path:
