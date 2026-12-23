@@ -215,6 +215,8 @@ Rows quote destinations relative to the library root and folders by their leaf n
 machine-specific prefix down the whole column and truncate away the part that differs;
 the full value stays on the element's `title`.
 
+Browse windows both its list and its grid. The grid's folder headings scroll with their
+tiles, and the line holding focus stays rendered with its neighbours so Tab continues there.
 A virtualized list keeps its column header inside the scroll container as a sticky row.
 A header outside one is offset by the scrollbar and drifts out of line with its columns.
 
