@@ -23,6 +23,7 @@ from test_recovery_scoping import _COMMITTED, _action
 from app.core import action_journal
 from app.core.action_journal import (
     DurableActionJournal,
+    JournalDurabilityError,
     journal_is_closed,
     journal_path,
     read_journal,
@@ -284,3 +285,51 @@ def test_the_application_supplies_its_current_references(
         assert app.state.container.recovery.wait(10)
 
     assert case.source.read_bytes() == BYTES
+
+
+# ------------------------------------------------------------------ #
+# Nothing is lost silently                                             #
+# ------------------------------------------------------------------ #
+
+
+def test_an_unwritable_journal_still_asks_its_question(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = _ambiguous(tmp_path)
+
+    def locked(_path: Path) -> DurableActionJournal:
+        raise JournalDurabilityError("another process holds the journal")
+
+    with monkeypatch.context() as broken:
+        broken.setattr(DurableActionJournal, "reopen", locked)
+        recovery = _start(case.root)
+        (decision,) = recovery.unresolved()
+        assert decision.reason == "recovery_failed"
+        assert {item.path for item in decision.artifacts} == {
+            str(case.source),
+            str(case.destination),
+        }
+        assert recovery.acknowledge(case.name).status == "acknowledged"
+        assert _start(case.root).unresolved() == [], "an acknowledged question is not repeated"
+
+    assert read_journal(journal_path(case.root, case.name)).state == "active"
+    (decision,) = _start(case.root).unresolved()
+    assert decision.reason == "needs_decision"
+
+
+def test_an_unwritable_state_folder_keeps_the_question_in_memory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = _ambiguous(tmp_path)
+
+    def refuse(*_args: object, **_kwargs: object) -> Any:
+        raise PermissionError("read-only")
+
+    monkeypatch.setattr(DurableActionJournal, "reopen", refuse)
+    monkeypatch.setattr(os, "replace", refuse)
+
+    recovery = _start(case.root)
+
+    assert [item.reason for item in recovery.unresolved()] == ["recovery_failed"]
+    assert recovery.acknowledge(case.name).status == "acknowledged"
+    assert recovery.unresolved() == []

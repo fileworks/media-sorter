@@ -145,6 +145,8 @@ class RecoveryOutcome:
     #: The last measured state of every action, which may differ from the report.
     actions: tuple[ActionReconciliation, ...] = ()
     journal_state: Literal["completed", "cancelled", "reconciliation_required"] = "completed"
+    #: The journal could not be continued, so nothing was cleaned up or closed.
+    journal_unwritable: bool = False
 
 
 class RecoveryInterrupted(RuntimeError):
@@ -256,7 +258,8 @@ def apply_safe_recovery(
     one of the *protected_roots* is removed at all.
 
     *before_close* sees the outcome while the journal is still open, so what a
-    person has to decide can be made durable before the operation is closed.
+    person has to decide can be made durable before the operation is closed. It
+    also sees the outcome of a journal that cannot be written.
     An exception leaves the journal open: an unfinished recovery must be
     retried at the next start, never recorded as a concluded operation.
     """
@@ -275,6 +278,9 @@ def apply_safe_recovery(
         logger.warning("Cannot reopen journal for recovery", journal=str(path), error=str(exc))
         outcome.journal_state = "reconciliation_required"
         outcome.unresolved_actions = [item.action_id for item in report.actions]
+        outcome.journal_unwritable = True
+        if before_close is not None:
+            before_close(outcome)
         return outcome
 
     # Read from the stored authorization rather than the report: the report is

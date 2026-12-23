@@ -227,7 +227,7 @@ class RecoveryCoordinator:
                 raise OperationNotFoundError(operation_id)
             for item in found:
                 if item.status == "unresolved":
-                    self._save(
+                    self._save_or_hold(
                         item.model_copy(
                             update={"status": "acknowledged", "acknowledged_at": utc_now()}
                         )
@@ -321,7 +321,15 @@ class RecoveryCoordinator:
             # Before the journal closes: a closed journal without a stored
             # decision would be a question nobody ever asks again.
             unresolved = set(outcome.unresolved_actions)
-            if unresolved:
+            if outcome.journal_unwritable:
+                # Nothing could be concluded, not even what looks settled. The
+                # next start finds the journal open and tries again.
+                self._keep(
+                    journal,
+                    actions=[item for item in outcome.actions if not is_settled(item)],
+                    reason="recovery_failed",
+                )
+            elif unresolved:
                 self._keep(
                     journal,
                     actions=[item for item in outcome.actions if item.action_id in unresolved],
@@ -448,10 +456,22 @@ class RecoveryCoordinator:
         try:
             self._remember(decision)
         except OSError as exc:
-            # Its journal is still open, so the next start examines it again.
+            # In memory for now; the next start examines the operation again.
             logger.warning("Could not store recovery decision", error=str(exc))
             with self._lock:
                 self._decisions[decision.manifest_id] = decision
+
+    def _save_or_hold(self, decision: RecoveryDecision) -> None:
+        """Save an answer; if storage refuses, keep it until the next start.
+
+        Refusing the answer would leave a person with a question they cannot
+        get past. Losing it at a restart only means being asked again.
+        """
+        try:
+            self._save(decision)
+        except OSError as exc:
+            logger.warning("Could not store recovery decision", error=str(exc))
+            self._decisions[decision.manifest_id] = decision
 
     def _remember(self, decision: RecoveryDecision) -> None:
         """Keep a decision open, without asking again about what was acknowledged."""
