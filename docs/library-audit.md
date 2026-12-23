@@ -17,6 +17,12 @@ application-data directory. This separation is deliberate: a finding may propose
 safe ordinary plan exists, but only the normal reviewed planner and verified-transfer
 path may perform that action.
 
+A selected correction moves the whole media unit: the primary first, then every bound
+companion beside it. A companion never gets a correction of its own, because the primary
+alone decides where the unit belongs. `leave_in_place` and `ignore` still move only the
+selected file. A correction is refused when the audited folder overlaps a configured
+reference; both paths of every action are checked again directly before execution.
+
 Finding classes are:
 
 - **Unreadable** — the file could not be read.

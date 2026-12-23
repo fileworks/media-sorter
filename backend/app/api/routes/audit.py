@@ -10,7 +10,7 @@ from typing import Literal
 from fastapi import APIRouter, HTTPException, Query, Response
 from pydantic import BaseModel, Field
 
-from app.api.deps import ConfigDep, ContainerDep
+from app.api.deps import MEDIA_CHANGE_GUARD, ConfigDep, ContainerDep
 from app.api.routes.scan import _cancel_task, _task_status
 from app.api.schemas import TaskCancelResponse, TaskProgressResponse, TaskStartResponse
 from app.background_tasks.task_manager import Task
@@ -18,6 +18,7 @@ from app.core.config import Config
 from app.core.config_fingerprint import config_fingerprint
 from app.core.integrity import MutationManifest
 from app.core.paths import resolve_app_paths
+from app.core.root_guard import protected_roots
 from app.services.library_audit import AuditReport, AuditScope, LibraryAuditService
 from app.services.manifest_execution import execute_manifest
 
@@ -177,7 +178,7 @@ async def plan_audit_fixes(
     }
 
 
-@router.post("/audit/plans/{plan_id}/execute")
+@router.post("/audit/plans/{plan_id}/execute", dependencies=[MEDIA_CHANGE_GUARD])
 async def execute_audit_fixes(
     plan_id: str,
     body: AuditExecuteRequest,
@@ -198,6 +199,7 @@ async def execute_audit_fixes(
             execute_manifest,
             manifest,
             state_root=resolve_app_paths().data_dir,
+            protected_roots=protected_roots(config),
         )
     except (OSError, ValueError) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -211,6 +213,7 @@ async def execute_audit_fixes(
                 "destination_path": str(result.destination_path),
                 "source_safety": result.source_safety,
                 "commit_method": result.commit_method,
+                "warnings": list(result.warnings),
             }
             for result in results
         ],

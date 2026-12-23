@@ -16,6 +16,50 @@ interface PlanScreenProps {
   onOpenReview: () => void;
 }
 
+const MAX_LISTED_PATHS = 200;
+
+const SKIPPED_REASON_KEYS = {
+  hidden: "plan.unscanned.hidden",
+  windows_system: "plan.unscanned.windowsSystem",
+  configured_folder: "plan.unscanned.configuredFolder",
+} as const;
+
+/** Every place whose files are missing from the plan, and why. */
+function UnscannedPaths({ result }: { result: PreviewResult }) {
+  const { t, tCount } = useI18n();
+  const rows = [
+    ...result.issues.map((issue) => ({
+      path: String(issue.path ?? ""),
+      reason: t("plan.unscanned.unreadable"),
+    })),
+    ...(result.skipped_directories ?? []).map((folder) => ({
+      path: folder.path,
+      reason: t(SKIPPED_REASON_KEYS[folder.reason]),
+    })),
+  ];
+  if (rows.length === 0) return null;
+  const unlisted = rows.length - MAX_LISTED_PATHS;
+  return (
+    <details className="rounded-window border border-border bg-card p-4">
+      <summary className="cursor-pointer text-xs font-semibold text-foreground">
+        {tCount("plan.unscanned.title", rows.length)}
+      </summary>
+      <p className="mt-2 text-xs text-muted-foreground">{t("plan.unscanned.detail")}</p>
+      <ul className="mt-2 max-h-60 divide-y divide-border overflow-y-auto">
+        {rows.slice(0, MAX_LISTED_PATHS).map((row, index) => (
+          <li key={`${index}:${row.path}`} className="py-2 text-xs">
+            <span className="break-all font-mono text-foreground">{row.path}</span>
+            <span className="ml-2 text-faint">{row.reason}</span>
+          </li>
+        ))}
+      </ul>
+      {unlisted > 0 && (
+        <p className="mt-2 text-xs text-faint">{t("plan.unscanned.more", { count: unlisted })}</p>
+      )}
+    </details>
+  );
+}
+
 export function PlanScreen({
   result,
   inputCount,
@@ -170,6 +214,8 @@ export function PlanScreen({
           </div>
         </aside>
       </div>
+
+      <UnscannedPaths result={result} />
 
       <section className="overflow-hidden rounded-window border border-border bg-card">
         <header className="border-b border-border px-4 py-4">

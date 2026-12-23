@@ -18,6 +18,8 @@ import {
   decisionState,
   isOutstandingState,
   isProposedState,
+  usableDecisions,
+  type DecisionSet,
   type DuplicateDecision,
   type DuplicateDecisionState,
   type KeeperProposal,
@@ -74,6 +76,8 @@ export interface RowStack {
   proposalPolicy: import("@/services/api").KeeperPolicyId | null;
   proposalRationale?: import("@/lib/duplicateDecisions").KeeperRationale | null;
   protected?: boolean;
+  /** Another member needs no transfer and cannot be set aside for this one. */
+  cannotKeep?: boolean;
   /** Group similarity as a percentage; exact matches are always 100. */
   similarity?: number | null;
 }
@@ -87,6 +91,8 @@ export interface ReviewRow {
   /** This member's own path before a duplicate decision makes it follow a keeper. */
   wouldBeDestination: string | null;
   status: RowStatus;
+  /** For `already_there`: where the identical file is, when the plan says so. */
+  coveredBy?: "reference" | "destination" | null;
   flags: RowFlag[];
   sizeBytes: number | null;
   date: string | null;
@@ -104,6 +110,12 @@ export interface ReviewRow {
   /** The plan's own explanation; carried into Detail without a row-level request. */
   provenance: OutcomeProvenance | null;
   stack: RowStack | null;
+  /**
+   * Every set this file is in; `stack` is the one it is listed under.
+   *
+   * An exact and a similar set can share a file, and each is its own question.
+   */
+  memberships?: RowStack[];
   /** One sentence saying why this file lands where it lands. */
   reason: RowReason;
   /** True when no date could be extracted — drives the "No date" chip. */
@@ -127,6 +139,48 @@ function normalizeDecisions(input: DecisionInput): Map<string, DuplicateDecision
       typeof decision === "string" ? { kind: "keeper", memberId: decision } : decision,
     ]),
   );
+}
+
+/** Every set a row belongs to, including rows built with only a primary one. */
+export function rowMemberships(row: ReviewRow): readonly RowStack[] {
+  return row.memberships ?? (row.stack === null ? [] : [row.stack]);
+}
+
+/** The set two rows share, whichever of their sets each is listed under. */
+export function sharedSetId(left: ReviewRow, right: ReviewRow): string | null {
+  const ids = new Set(rowMemberships(right).map((stack) => stack.id));
+  if (left.stack !== null && ids.has(left.stack.id)) return left.stack.id;
+  return rowMemberships(left).find((stack) => ids.has(stack.id))?.id ?? null;
+}
+
+/**
+ * Whether the frozen plan holds an action for this file.
+ *
+ * Mirrors `build_frozen_sort_plan`: without a destination, or with one of these
+ * statuses, the file stays exactly where it is whatever Review decides.
+ */
+export function hasPlannedAction(item: PreviewItem): boolean {
+  return (
+    item.destination !== null &&
+    item.status !== "duplicate_unknown" &&
+    item.status !== "keep_in_place" &&
+    item.status !== "review_only"
+  );
+}
+
+/**
+ * The members a run can keep, or undefined when it can keep any of them.
+ *
+ * A file without a planned action stays where it is, so it cannot be set aside
+ * for another one; the backend refuses such a decision. While a set holds one,
+ * only a file that stays can be kept, or the whole set as "not duplicates".
+ */
+function keepableOnly(
+  paths: readonly string[],
+  planned: ReadonlyMap<string, boolean>,
+): string[] | undefined {
+  const staying = paths.filter((path) => planned.get(path) === false);
+  return staying.length === 0 || staying.length === paths.length ? undefined : staying;
 }
 
 // ── Building ─────────────────────────────────────────────────────────────────
@@ -212,7 +266,12 @@ function reasonOf(item: PreviewItem, stack: RowStack | null): RowReason {
         ? { key: "review.reason.junkBecause", params: { rule: item.quarantine_reason } }
         : { key: "review.reason.junk" };
     case "already_in_destination":
-      return { key: "review.reason.alreadyThere" };
+      return {
+        key:
+          item.covered_by === "reference"
+            ? "review.reason.inReference"
+            : "review.reason.alreadyThere",
+      };
     case "duplicate_unknown":
       return { key: "review.reason.duplicatePending" };
     default:
@@ -289,6 +348,8 @@ export interface PlanDuplicateSet {
   kind: "exact" | "similar";
   /** The kept copy first, when the run holds it, then the copies of it. */
   memberPaths: string[];
+  /** The only members that can be kept, when that is not all of them. */
+  keepable?: readonly string[];
 }
 
 /**
@@ -303,25 +364,49 @@ export interface PlanDuplicateSet {
  *
  * Return full `DuplicateGroup` values so proposals, comparisons, rows, and the
  * live-decision reconciliation all consume the same scoped membership.
+ *
+ * Two more things are not a choice here. A file whose duplicate check could not
+ * finish stays in place whatever is decided, so it is not offered as a member.
+ * And a set in which no member has a planned action has nothing to decide: a
+ * second run over an organized library is full of them, and asking about them
+ * blocked Execute behind questions the backend has no action to answer with.
  */
 export function catalogGroupsForRun(
   items: readonly PreviewItem[],
   groups: readonly DuplicateGroup[],
 ): DuplicateGroup[] {
-  const present = new Set(items.map((item) => item.source));
+  const present = new Map(
+    items
+      .filter((item) => item.status !== "duplicate_unknown")
+      .map((item) => [item.source, hasPlannedAction(item)] as const),
+  );
   const scoped: DuplicateGroup[] = [];
   for (const group of groups) {
-    const members = group.members.filter((member) => present.has(member.observed_path));
+    const listed = new Set<string>();
+    const members = group.members.filter((member) => {
+      if (!present.has(member.observed_path) || listed.has(member.observed_path)) return false;
+      listed.add(member.observed_path);
+      return true;
+    });
     if (members.length < 2) continue;
-    const anchor = members.some((member) => member.member_id === group.anchor_member_id)
+    if (!members.some((member) => present.get(member.observed_path))) continue;
+    const staying = keepableOnly(
+      members.map((member) => member.observed_path),
+      present,
+    );
+    const choices = staying
+      ? members.filter((member) => staying.includes(member.observed_path))
+      : members;
+    const anchor = choices.some((member) => member.member_id === group.anchor_member_id)
       ? group.anchor_member_id
-      : (members[0]?.member_id ?? null);
+      : (choices[0]?.member_id ?? null);
     scoped.push({
       ...group,
       members,
       member_count: members.length,
       total_bytes: members.reduce((total, member) => total + member.facts.size_bytes, 0),
       anchor_member_id: anchor,
+      keepable_member_ids: staying && choices.map((member) => member.member_id),
     });
   }
   return scoped;
@@ -370,7 +455,7 @@ export function planDuplicateSets(items: readonly PreviewItem[]): PlanDuplicateS
     else copiesByKeeper.set(keeper, [item.source]);
   }
 
-  const present = new Set(items.map((item) => item.source));
+  const present = new Map(items.map((item) => [item.source, hasPlannedAction(item)]));
   const perceptual = new Set(
     items.filter((item) => item.duplicate_type === "perceptual").map((item) => item.source),
   );
@@ -380,30 +465,70 @@ export function planDuplicateSets(items: readonly PreviewItem[]): PlanDuplicateS
     // a partner outside this run is not something the user can choose between.
     const memberPaths = present.has(keeper) ? [keeper, ...copies] : copies;
     if (memberPaths.length < 2) continue;
+    // Nothing in the set would be transferred, so there is nothing to decide.
+    if (!memberPaths.some((path) => present.get(path))) continue;
     sets.push({
       id: `plan:${keeper}`,
       kind: planKind(perceptual, memberPaths),
       memberPaths,
+      keepable: keepableOnly(memberPaths, present),
     });
   }
   return sets;
 }
 
 /**
- * Plan-found sets as stacks, for every member the catalog has not already
- * claimed.
+ * The plan-found sets the catalog does not already hold.
  *
- * The catalog wins an overlap — it is the durable identity, and it is what a
- * decision made here has to survive as. Skipping a set whose members are already
- * claimed is what keeps a file in both detections counted once.
+ * The catalog wins when one of its sets covers every member — it is the durable
+ * identity, and it is what a decision made here has to survive as. A set it holds
+ * only in part stays whole: dropping the shared files left a set without its own
+ * keeper, and choosing among the rest kept a copy nobody had compared with it.
+ *
+ * A protected reference is the exception. It answers for the files it shares a
+ * catalog set with, so only the remaining members are still a question.
  */
+function uncoveredPlanSets(
+  items: readonly PreviewItem[],
+  groups: readonly DuplicateGroup[],
+): PlanDuplicateSet[] {
+  const groupsBySource = new Map<string, Set<DuplicateGroup>>();
+  const protectedSources = new Set<string>();
+  for (const group of groups) {
+    for (const member of group.members) {
+      const known = groupsBySource.get(member.observed_path);
+      if (known) known.add(group);
+      else groupsBySource.set(member.observed_path, new Set([group]));
+      if (member.role === "reference") protectedSources.add(member.observed_path);
+    }
+  }
+  const sets: PlanDuplicateSet[] = [];
+  for (const set of planDuplicateSets(items)) {
+    if (set.memberPaths.some((path) => protectedSources.has(path))) {
+      const memberPaths = set.memberPaths.filter((path) => !groupsBySource.has(path));
+      const keepable = set.keepable?.filter((path) => memberPaths.includes(path));
+      if (memberPaths.length >= 2) {
+        sets.push({ ...set, memberPaths, keepable: keepable?.length ? keepable : undefined });
+      }
+      continue;
+    }
+    const covering = [...(groupsBySource.get(set.memberPaths[0]) ?? [])];
+    const covered = covering.some((group) =>
+      set.memberPaths.every((path) => groupsBySource.get(path)?.has(group) === true),
+    );
+    if (!covered) sets.push(set);
+  }
+  return sets;
+}
+
+/** Plan-found sets as one stack per member. */
 function planStacks(
   items: readonly PreviewItem[],
-  claimed: ReadonlyMap<string, RowStack>,
+  planSets: readonly PlanDuplicateSet[],
   decisions: ReadonlyMap<string, DuplicateDecision>,
   recommendations: ReadonlyMap<string, KeeperProposal>,
-): Map<string, RowStack> {
-  const stacks = new Map<string, RowStack>();
+): [string, RowStack][] {
+  const stacks: [string, RowStack][] = [];
   // One pass for the measured similarities, not one pass per set: this used to
   // filter every item for every set — with a linear membership test inside the
   // filter — so a run whose duplicates the dry run found itself cost sets ×
@@ -414,9 +539,8 @@ function planStacks(
       similarityBySource.set(item.source, item.duplicate_similarity);
     }
   }
-  for (const set of planDuplicateSets(items)) {
-    const members = set.memberPaths.filter((path) => !claimed.has(path));
-    if (members.length < 2) continue;
+  for (const set of planSets) {
+    const members = set.memberPaths;
     // The plan's own keeper is the file the others are copies of, which is the
     // first member. An override replaces it; a stale one falls back rather than
     // leaving the set with no keeper at all.
@@ -439,26 +563,52 @@ function planStacks(
           : null;
     for (const source of members) {
       const isKeeper = source === keeper;
-      stacks.set(source, {
-        id: set.id,
-        kind: set.kind,
-        memberId: source,
-        size: members.length,
-        isKeeper,
-        keptInstead: isKeeper ? null : keeper,
-        hasBaseline: false,
-        decisionState: state,
-        decisionKind: decision?.kind ?? null,
-        isProposedKeeper: proposal?.memberId === source,
-        proposalPolicy: proposal?.policy ?? null,
-        proposalRationale: proposal?.rationale ?? null,
-        protected: false,
-        origin: "plan",
-        similarity,
-      });
+      stacks.push([
+        source,
+        {
+          id: set.id,
+          kind: set.kind,
+          memberId: source,
+          size: members.length,
+          isKeeper,
+          keptInstead: isKeeper ? null : keeper,
+          hasBaseline: false,
+          decisionState: state,
+          decisionKind: decision?.kind ?? null,
+          isProposedKeeper: proposal?.memberId === source,
+          proposalPolicy: proposal?.policy ?? null,
+          proposalRationale: proposal?.rationale ?? null,
+          protected: false,
+          cannotKeep: set.keepable !== undefined && !set.keepable.includes(source),
+          origin: "plan",
+          similarity,
+        },
+      ]);
     }
   }
   return stacks;
+}
+
+const KIND_STRENGTH: Record<RowStack["kind"], number> = { exact: 0, similar: 1, burst: 2 };
+
+/** Lower comes first: open questions, then the answer that decides this file. */
+function membershipRank(stack: RowStack): number {
+  if (stack.hasBaseline) return 3;
+  if (isOutstandingState(stack.decisionState)) return 0;
+  return stack.decisionKind === "keeper" && !stack.isKeeper ? 1 : 2;
+}
+
+/**
+ * Which of its sets a file is listed under, most relevant first.
+ *
+ * An open set holds the file back, so it wins. Among answered sets the one that
+ * sets the file aside explains its outcome. Ties go to the stronger evidence.
+ */
+function byRelevance(left: RowStack, right: RowStack): number {
+  return (
+    membershipRank(left) - membershipRank(right) ||
+    KIND_STRENGTH[left.kind] - KIND_STRENGTH[right.kind]
+  );
 }
 
 /** The weakest measured member match is the honest similarity for the set. */
@@ -490,24 +640,47 @@ export function toReviewRows(
   placements: readonly ReviewedPlacement[] = [],
 ): ReviewRow[] {
   const placementBySource = new Map(placements.map((placement) => [placement.source, placement]));
-  const decisions = normalizeDecisions(decisionInput);
+  const groups = catalogGroupsForRun(result.items, stacks);
+  const planSets = uncoveredPlanSets(result.items, groups);
+  const decisionSets = new Map<string, DecisionSet>();
+  for (const group of groups) {
+    // A reference root is comparison-only and is always authoritative. Ignore
+    // stale or forged client decisions for such a set before deriving any row
+    // state, so every surface sees the same protected keeper.
+    if (group.members.some((member) => member.role === "reference")) continue;
+    decisionSets.set(group.group_id, {
+      id: group.group_id,
+      members: new Map(group.members.map((member) => [member.member_id, member.observed_path])),
+      keepable: group.keepable_member_ids,
+    });
+  }
+  for (const set of planSets) {
+    decisionSets.set(set.id, {
+      id: set.id,
+      members: new Map(set.memberPaths.map((path) => [path, path])),
+      keepable: set.keepable,
+    });
+  }
+  const decisions = usableDecisions(normalizeDecisions(decisionInput), decisionSets);
   const nameCounts = new Map<string, number>();
   for (const item of result.items) {
     if (item.destination === null) continue;
     nameCounts.set(item.destination, (nameCounts.get(item.destination) ?? 0) + 1);
   }
 
-  const stackBySource = new Map<string, RowStack>();
-  for (const group of catalogGroupsForRun(result.items, stacks)) {
+  const stacksBySource = new Map<string, RowStack[]>();
+  const addStack = (source: string, stack: RowStack) => {
+    const known = stacksBySource.get(source);
+    if (known) known.push(stack);
+    else stacksBySource.set(source, [stack]);
+  };
+  for (const group of groups) {
     const reference = group.members.find((member) => member.role === "reference");
     const hasBaseline = reference !== undefined;
     // The override the user made on this screen, else the group's own anchor.
     // Previously this read a `plans` map that nothing ever populated, so the
     // anchor always won and every keeper decision repainted nothing.
-    // A reference root is comparison-only and is always authoritative. Ignore
-    // stale or forged client decisions for such a set before deriving any row
-    // state, so every surface sees the same protected keeper.
-    const decision = hasBaseline ? undefined : decisions.get(group.group_id);
+    const decision = decisions.get(group.group_id);
     const requestedKeeperId =
       decision?.kind === "keeper" ? decision.memberId : group.anchor_member_id;
     const keeper =
@@ -522,7 +695,7 @@ export function toReviewRows(
     const similarity = catalogSimilarity(group);
     for (const member of group.members) {
       const isKeeper = member.member_id === keeperId;
-      stackBySource.set(member.observed_path, {
+      addStack(member.observed_path, {
         id: group.group_id,
         kind: group.kind,
         memberId: member.member_id,
@@ -536,6 +709,10 @@ export function toReviewRows(
         proposalPolicy: proposal?.policy ?? null,
         proposalRationale: proposal?.rationale ?? null,
         protected: member.role === "reference",
+        cannotKeep:
+          !hasBaseline &&
+          group.keepable_member_ids !== undefined &&
+          !group.keepable_member_ids.includes(member.member_id),
         origin: "catalog",
         similarity,
       });
@@ -545,25 +722,20 @@ export function toReviewRows(
   // Everything the run is setting aside that the catalog does not account for.
   // Without this the plan and the screen disagreed: files went under `_copies/`
   // while the summary said the run held no duplicate sets at all.
-  for (const [source, stack] of planStacks(
-    result.items,
-    stackBySource,
-    decisions,
-    recommendations,
-  )) {
-    stackBySource.set(source, stack);
+  for (const [source, stack] of planStacks(result.items, planSets, decisions, recommendations)) {
+    addStack(source, stack);
   }
+  for (const memberships of stacksBySource.values()) memberships.sort(byRelevance);
 
   return result.items.map((item): ReviewRow => {
-    const stack = stackBySource.get(item.source) ?? null;
+    const memberships = stacksBySource.get(item.source) ?? [];
+    const stack = memberships[0] ?? null;
     const baseline = stack?.hasBaseline === true && stack.isKeeper;
     const distinct = stack?.decisionKind === "keep_all";
     const reviewed =
       !baseline &&
-      item.status !== "keep_in_place" &&
-      item.status !== "review_only" &&
-      stack !== null &&
-      (stack.hasBaseline || stack.decisionKind !== null);
+      hasPlannedAction(item) &&
+      memberships.some((entry) => entry.hasBaseline || entry.decisionKind !== null);
     const placement = reviewed ? placementBySource.get(item.source) : undefined;
     const destination = reviewed ? (placement?.destination ?? null) : item.destination;
     const base = distinct && item.status === "duplicate" ? "organize" : statusOf(item);
@@ -588,6 +760,7 @@ export function toReviewRows(
             : reviewed && !distinct && !stack?.isKeeper
               ? "duplicate"
               : base,
+      coveredBy: item.covered_by ?? null,
       flags: flagsOf(item, nameCounts),
       sizeBytes: item.file_size ?? null,
       date: item.extracted_date,
@@ -608,6 +781,7 @@ export function toReviewRows(
       protected: stack?.protected ?? false,
       provenance: reviewed ? (placement?.provenance ?? null) : (item.provenance ?? null),
       stack,
+      memberships,
       reason: reasonOf(reasonItem, stack),
       undated: item.status === "unknown_date" || item.extracted_date === null,
       suspiciousDate: item.status === "suspicious_date",
@@ -624,38 +798,85 @@ export function toReviewRows(
  *
  * Paths, not member ids: a set the dry run found for itself has no catalog
  * member records, and the run addresses files by path either way.
+ *
+ * Each file appears in exactly one entry. Decisions on overlapping sets are
+ * folded together first: "A over B" and "C over A" is one instruction, keep C and
+ * set A and B aside, and sending it as two would make the outcome depend on the
+ * order they are applied in. A set without its complete membership or its chosen
+ * keeper is never sent; `toReviewRows` already reports such a set as undecided.
  */
 export function reviewedSetsFrom(
   rows: readonly ReviewRow[],
   decisionInput: DecisionInput,
 ): { keep: string; demote: string[]; keep_all?: boolean }[] {
   const decisions = normalizeDecisions(decisionInput);
-  const bySet = new Map<string, ReviewRow[]>();
+  const bySet = new Map<string, { stack: RowStack; source: string }[]>();
   for (const row of rows) {
-    if (row.stack === null || row.stack.hasBaseline || !decisions.has(row.stack.id)) continue;
-    const members = bySet.get(row.stack.id);
-    if (members) members.push(row);
-    else bySet.set(row.stack.id, [row]);
+    for (const stack of rowMemberships(row)) {
+      if (stack.hasBaseline || isOutstandingState(stack.decisionState)) continue;
+      if (!decisions.has(stack.id)) continue;
+      const members = bySet.get(stack.id);
+      if (members) members.push({ stack, source: row.source });
+      else bySet.set(stack.id, [{ stack, source: row.source }]);
+    }
+  }
+
+  const sets: { keeper: string | null; kind: RowStack["kind"]; sources: string[] }[] = [];
+  for (const [setId, members] of bySet) {
+    if (members.length !== members[0].stack.size) continue;
+    const keepAll = decisions.get(setId)?.kind === "keep_all";
+    const keeper = members.find((member) => member.stack.isKeeper)?.source ?? null;
+    if (!keepAll && keeper === null) continue;
+    sets.push({
+      keeper: keepAll ? null : keeper,
+      kind: members[0].stack.kind,
+      sources: members.map((member) => member.source),
+    });
+  }
+
+  // The copy each file is set aside for. Two sets may both set it aside; it can
+  // only be filed under one keeper, and content identity is the better reason.
+  const follows = new Map<string, { keeper: string; kind: RowStack["kind"] }>();
+  for (const { keeper, kind, sources } of sets) {
+    if (keeper === null) continue;
+    for (const source of sources) {
+      const known = follows.get(source);
+      if (source === keeper || (known && KIND_STRENGTH[known.kind] <= KIND_STRENGTH[kind]))
+        continue;
+      follows.set(source, { keeper, kind });
+    }
+  }
+  const keptFor = (source: string): string => {
+    let current = source;
+    for (let next = follows.get(current); next; next = follows.get(current)) current = next.keeper;
+    return current;
+  };
+  const copiesOf = new Map<string, string[]>();
+  for (const { source } of rows) {
+    if (!follows.has(source)) continue;
+    const kept = keptFor(source);
+    const copies = copiesOf.get(kept);
+    if (copies) copies.push(source);
+    else copiesOf.set(kept, [source]);
   }
 
   const reviewed: { keep: string; demote: string[]; keep_all?: boolean }[] = [];
-  for (const [setId, members] of bySet) {
-    const actionable = members.filter((row) => row.status !== "baseline");
-    if (actionable.length === 0) continue;
-    const decision = decisions.get(setId);
-    if (decision?.kind === "keep_all") {
-      reviewed.push({
-        keep: actionable[0].source,
-        demote: actionable.slice(1).map((row) => row.source),
-        keep_all: true,
-      });
+  const sent = new Set<string>();
+  for (const { keeper, sources } of sets) {
+    const kept = keeper === null ? null : keptFor(keeper);
+    if (kept !== null && copiesOf.has(kept)) {
+      if (!sent.has(kept)) reviewed.push({ keep: kept, demote: copiesOf.get(kept)! });
+      sent.add(kept);
       continue;
     }
-    const keeper = actionable.find((row) => row.stack?.isKeeper === true) ?? actionable[0];
-    reviewed.push({
-      keep: keeper.source,
-      demote: actionable.filter((row) => row !== keeper).map((row) => row.source),
-    });
+    // Kept in its own right: a "not duplicates" member, or a keeper whose only
+    // copies are filed under a byte-identical one.
+    const independent = (kept === null ? sources : [kept]).filter(
+      (source) => !follows.has(source) && !copiesOf.has(source) && !sent.has(source),
+    );
+    if (independent.length === 0) continue;
+    for (const source of independent) sent.add(source);
+    reviewed.push({ keep: independent[0], demote: independent.slice(1), keep_all: true });
   }
   return reviewed;
 }

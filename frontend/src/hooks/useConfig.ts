@@ -1,8 +1,10 @@
-import { useCallback, useMemo } from "react";
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { useCallback, useMemo, useSyncExternalStore } from "react";
+import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { api } from "@/services/api";
 import type { Config, ConfigIssue } from "@/types/api";
+import { isStatusUnavailable } from "@/hooks/usePollBackoff";
 import { useI18n } from "@/i18n/I18nContext";
+import { ConfigSaveQueue } from "@/lib/configSaveQueue";
 
 /** Group issues by the config field they target (dropping field-less ones). */
 function byField(
@@ -21,13 +23,36 @@ function byField(
 }
 
 const CONFIG_KEY = ["config"] as const;
+const VALIDATION_KEY = ["config", "validate"] as const;
+
+/** One queue per client: every screen that reads settings sees the same changes. */
+const saveQueues = new WeakMap<QueryClient, ConfigSaveQueue>();
+
+function saveQueueFor(queryClient: QueryClient): ConfigSaveQueue {
+  let queue = saveQueues.get(queryClient);
+  if (queue === undefined) {
+    queue = new ConfigSaveQueue({
+      send: (patch) => api.saveConfig(patch),
+      isTransient: isStatusUnavailable,
+      onSaved: (updated, patch) => {
+        queryClient.setQueryData(CONFIG_KEY, updated);
+        if (patch.update_check_enabled !== undefined) {
+          void queryClient.invalidateQueries({ queryKey: ["update"] });
+        }
+        void queryClient.invalidateQueries({ queryKey: VALIDATION_KEY });
+      },
+    });
+    saveQueues.set(queryClient, queue);
+  }
+  return queue;
+}
 
 export function useConfig() {
   const { t } = useI18n();
   const queryClient = useQueryClient();
 
   const {
-    data: config,
+    data: savedConfig,
     isLoading,
     error,
   } = useQuery({
@@ -35,43 +60,48 @@ export function useConfig() {
     queryFn: () => api.getConfig(),
   });
 
+  const saves = saveQueueFor(queryClient);
+  const {
+    unsaved,
+    saving: isSaving,
+    error: saveError,
+  } = useSyncExternalStore(saves.subscribe, saves.getState);
+  // What the user set, confirmed or not. Reading only confirmed values made a
+  // second quick edit to a list start from the list before the first one.
+  const config = useMemo(
+    () => (savedConfig === undefined ? undefined : { ...savedConfig, ...unsaved }),
+    [savedConfig, unsaved],
+  );
+
   const { data: validationResult } = useQuery({
-    queryKey: ["config", "validate"],
+    queryKey: VALIDATION_KEY,
     queryFn: () => api.validateConfig(),
     enabled: !!config,
   });
 
-  // Destructure mutate so the useCallback dependency is the stable function
-  // reference, not the mutation object (which changes on every render).
-  const {
-    mutate,
-    error: saveError,
-    isPending: isSaving,
-    variables: lastSavePatch,
-  } = useMutation({
-    mutationFn: (patch: Partial<Config>) => api.saveConfig(patch),
-    // Serialize saves under a shared scope so two quick edits (each a partial
-    // merge on the backend) run in call order. Without this, retries can let an
-    // earlier save's response land after a later one and clobber the newer
-    // config in the cache (the retry race).
-    scope: { id: "config-save" },
-    // A transient backend hiccup shouldn't lose a settings change; retry with
-    // exponential backoff before giving up.
-    retry: 3,
-    retryDelay: (attemptIndex) => Math.min(1000 * 2 ** attemptIndex, 8000),
-    onSuccess: (updated, patch) => {
-      queryClient.setQueryData(CONFIG_KEY, updated);
-      if (patch.update_check_enabled !== undefined) {
-        void queryClient.invalidateQueries({ queryKey: ["update"] });
-      }
-      void queryClient.invalidateQueries({ queryKey: ["config", "validate"] });
-    },
-  });
+  const updateConfig = useCallback((patch: Partial<Config>) => saves.save(patch), [saves]);
+  const retrySave = useCallback(() => saves.retry(), [saves]);
 
-  const updateConfig = useCallback((patch: Partial<Config>) => mutate(patch), [mutate]);
-  const retrySave = useCallback(() => {
-    if (lastSavePatch) mutate(lastSavePatch);
-  }, [lastSavePatch, mutate]);
+  /**
+   * Wait until the backend holds every change, then return what it says about them.
+   *
+   * Null means some change is not saved or could not be checked. A scan or preview
+   * reads the settings on the backend, so starting one before this answers would
+   * use the old ones.
+   */
+  const settleConfig = useCallback(async (): Promise<ConfigIssue[] | null> => {
+    if (!(await saves.flush())) return null;
+    try {
+      const result = await queryClient.fetchQuery({
+        queryKey: VALIDATION_KEY,
+        queryFn: () => api.validateConfig(),
+        staleTime: 0,
+      });
+      return result.errors;
+    } catch {
+      return null;
+    }
+  }, [queryClient, saves]);
 
   const resetConfig = useCallback(() => {
     void queryClient.invalidateQueries({ queryKey: CONFIG_KEY });
@@ -100,6 +130,7 @@ export function useConfig() {
     isSaving,
     updateConfig,
     retrySave,
+    settleConfig,
     resetConfig,
   };
 }

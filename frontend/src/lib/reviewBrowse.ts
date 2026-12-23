@@ -18,9 +18,19 @@
  * disagree with what selecting the folder then shows.
  */
 
-import { destinationSegments, type ReviewRow } from "@/lib/reviewRows";
+import {
+  destinationSegments,
+  rowMemberships,
+  type ReviewRow,
+  type RowStack,
+} from "@/lib/reviewRows";
 import { REVIEW_FOLDER_NAMES, type TreeNode } from "@/lib/reviewPlan";
-import { isOutstandingState, isProposedState, isUndecidedState } from "@/lib/duplicateDecisions";
+import {
+  isOutstandingState,
+  isProposedState,
+  isUndecidedState,
+  sourceFolder,
+} from "@/lib/duplicateDecisions";
 
 /** The synthetic branch holding everything the run will not place. */
 export const STAYS_PATH = "_stays";
@@ -139,34 +149,38 @@ export function duplicateSetEntries(rows: readonly ReviewRow[], root = ""): SetE
   const entries: SetEntry[] = [];
   const setIndex = new Map<string, SetEntry>();
 
-  for (const row of rows) {
-    if (row.stack === null) continue;
-
-    let entry = setIndex.get(row.stack.id);
+  const add = (row: ReviewRow, stack: RowStack): void => {
+    let entry = setIndex.get(stack.id);
     if (entry === undefined) {
       entry = {
         kind: "set",
-        key: `set:${row.stack.id}`,
-        id: row.stack.id,
-        setKind: row.stack.kind,
-        origin: row.stack.origin,
+        key: `set:${stack.id}`,
+        id: stack.id,
+        setKind: stack.kind,
+        origin: stack.origin,
         rows: [],
         keeper: null,
-        hasBaseline: row.stack.hasBaseline,
-        decisionState: row.stack.decisionState,
-        decisionKind: row.stack.decisionKind,
+        hasBaseline: stack.hasBaseline,
+        decisionState: stack.decisionState,
+        decisionKind: stack.decisionKind,
         proposedKeeper: null,
-        proposalPolicy: row.stack.proposalPolicy,
-        proposalRationale: row.stack.proposalRationale,
-        similarity: row.stack.similarity ?? null,
+        proposalPolicy: stack.proposalPolicy,
+        proposalRationale: stack.proposalRationale,
+        similarity: stack.similarity ?? null,
         folder: "",
       };
-      setIndex.set(row.stack.id, entry);
+      setIndex.set(stack.id, entry);
       entries.push(entry);
     }
     entry.rows.push(row);
-    if (row.stack.isKeeper) entry.keeper = row;
-    if (row.stack.isProposedKeeper) entry.proposedKeeper = row;
+    if (stack.isKeeper) entry.keeper = row;
+    if (stack.isProposedKeeper) entry.proposedKeeper = row;
+  };
+  for (const row of rows) {
+    for (const stack of rowMemberships(row)) {
+      // Inside a set's own entry a shared file speaks for that set.
+      add(stack === row.stack ? row : { ...row, stack }, stack);
+    }
   }
 
   for (const entry of setIndex.values()) {
@@ -201,6 +215,9 @@ export function browseEntries(rows: readonly ReviewRow[], root = ""): BrowseEntr
   const entries: BrowseEntry[] = [];
   const sets = new Map(duplicateSetEntries(rows, root).map((entry) => [entry.id, entry]));
   const emitted = new Set<string>();
+  // A file in two sets is listed once, under the set its row names. The other
+  // set still shows how many copies it has, and the queue holds all of them.
+  const listedUnder = new Map(rows.map((row) => [row.source, row.stack?.id ?? null]));
 
   for (const row of rows) {
     const division = staysDivisionOf(row);
@@ -216,10 +233,16 @@ export function browseEntries(rows: readonly ReviewRow[], root = ""): BrowseEntr
     if (emitted.has(row.stack.id)) continue;
     const entry = sets.get(row.stack.id);
     if (entry !== undefined) {
-      if (isOutstandingState(entry.decisionState) && !entry.hasBaseline) entries.push(entry);
-      else {
+      const listed = entry.rows.filter((member) => listedUnder.get(member.source) === entry.id);
+      if (isOutstandingState(entry.decisionState) && !entry.hasBaseline) {
+        entries.push(
+          listed.length === entry.rows.length
+            ? entry
+            : { ...entry, rows: listed, setSize: entry.rows.length },
+        );
+      } else {
         const byFolder = new Map<string, ReviewRow[]>();
-        for (const member of entry.rows) {
+        for (const member of listed) {
           const stays = staysDivisionOf(member);
           const folder = stays === null ? folderOf(member, root) : staysFolder(stays);
           const members = byFolder.get(folder) ?? [];
@@ -492,7 +515,7 @@ export function reviewStats(
   let setAside = 0;
   let staysPut = 0;
   let sets = 0;
-  let copies = 0;
+  const copies = new Set<string>();
   let copyBytes = 0;
   let copyBytesKnown = true;
   let undecided = 0;
@@ -512,7 +535,9 @@ export function reviewStats(
     if (entry.decisionKind === "keep_all") continue;
     for (const row of entry.rows) {
       if (row === entry.keeper) continue;
-      copies += 1;
+      // One file set aside by two sets is still one copy.
+      if (copies.has(row.source)) continue;
+      copies.add(row.source);
       if (row.sizeBytes === null) copyBytesKnown = false;
       else copyBytes += row.sizeBytes;
     }
@@ -526,11 +551,22 @@ export function reviewStats(
     setAside,
     staysPut,
     sets,
-    copies,
+    copies: copies.size,
     copyBytes: copyBytesKnown ? copyBytes : null,
     undecided,
     proposed,
     outstanding: undecided + proposed,
     share: { organized: pct(organized), setAside: pct(setAside), staysPut: pct(staysPut) },
   };
+}
+
+/** The one copy a folder names in a set, or null where it names none or many. */
+export function folderKeeper(entry: SetEntry, folder: string): string | null {
+  const candidates = entry.rows.filter(
+    (row) =>
+      row.status !== "baseline" &&
+      row.stack?.cannotKeep !== true &&
+      sourceFolder(row.source) === folder,
+  );
+  return candidates.length === 1 ? candidates[0].source : null;
 }

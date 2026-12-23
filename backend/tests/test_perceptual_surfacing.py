@@ -94,7 +94,13 @@ def indexed_identical_pixels(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
     return media
 
 
-def _similar_page(kind: str = "similar") -> Any:
+def _configured(media: Path) -> Config:
+    """The settings under which the fixture's folder is still a library input."""
+    profile = LibraryProfile(roots=[LibraryRoot(root_id="input", role="input", path=str(media))])
+    return Config(source_directory=str(media), library_profile=profile)
+
+
+def _similar_page(media: Path, kind: str = "similar") -> Any:
     """The page the review surface itself asks for, at its own default distance.
 
     The threshold matters to more than membership: band lookup is skipped once
@@ -103,13 +109,13 @@ def _similar_page(kind: str = "similar") -> Any:
     have measured a state the product never asks for.
     """
     return review_routes._list_groups(  # noqa: SLF001 - the review surface itself
-        object(), Config(), kind, 50, DEFAULT_SIMILAR_DISTANCE, [], None
+        object(), _configured(media), kind, 50, DEFAULT_SIMILAR_DISTANCE, [], None
     )
 
 
 class TestItReachesTheReviewSurface:
     def test_a_perceptual_match_is_offered_as_a_group(self, indexed: Path) -> None:
-        page = _similar_page()
+        page = _similar_page(indexed)
 
         assert len(page.groups) == 1
         members = sorted(member["relative_path"] for member in page.groups[0]["members"])
@@ -118,13 +124,13 @@ class TestItReachesTheReviewSurface:
     def test_it_is_offered_as_similar_and_not_as_exact(self, indexed: Path) -> None:
         """The distinction is the whole point: exact byte-identity keeps its
         stronger authority, and this pair is not that."""
-        assert _similar_page("similar").groups != []
-        assert _similar_page("exact").groups == []
+        assert _similar_page(indexed, "similar").groups != []
+        assert _similar_page(indexed, "exact").groups == []
 
 
 class TestItStillAuthorisesNothing:
     def test_a_keeper_policy_declines_the_group(self, indexed: Path) -> None:
-        page = _similar_page()
+        page = _similar_page(indexed)
         group = DuplicateGroup.model_validate(page.groups[0])
 
         for policy in ("best_quality", "highest_resolution", "largest", "newest"):
@@ -135,7 +141,7 @@ class TestItStillAuthorisesNothing:
             assert result.keeper_member_id is None
 
     def test_the_high_confidence_rule_is_off_and_proposes_nothing(self, indexed: Path) -> None:
-        page = _similar_page()
+        page = _similar_page(indexed)
         group = DuplicateGroup.model_validate(page.groups[0])
 
         proposal = propose_similar(group, HighConfidenceRule())
@@ -150,7 +156,7 @@ class TestItStillAuthorisesNothing:
         two encodings sit 2 bits apart, so even a consented rule declines them —
         the automatic path refuses at every level, not just the first.
         """
-        page = _similar_page()
+        page = _similar_page(indexed)
         group = DuplicateGroup.model_validate(page.groups[0])
 
         [proposal] = preview_rule(
@@ -164,7 +170,7 @@ class TestItStillAuthorisesNothing:
     def test_the_evidence_says_how_good_the_match_is(self, indexed: Path) -> None:
         """A reviewable match has to carry its own quality, or a person is being
         asked to trust a number nobody showed them."""
-        page = _similar_page()
+        page = _similar_page(indexed)
         distances = {member["evidence"]["distance"] for member in page.groups[0]["members"]}
         confidences = {member["evidence"]["confidence"] for member in page.groups[0]["members"]}
 
@@ -175,7 +181,7 @@ class TestItStillAuthorisesNothing:
 
     def test_the_files_are_all_still_there(self, indexed: Path) -> None:
         """Nothing above may have touched the library to reach its answer."""
-        _similar_page()
+        _similar_page(indexed)
 
         assert sorted(path.name for path in indexed.iterdir()) == ["keep.jpg", "reencoded.jpg"]
 
@@ -186,7 +192,7 @@ class TestTheOneCaseTheRuleCanAct:
     does there is the real test of DEC-01: propose, never mutate."""
 
     def test_off_by_default_it_waits_for_a_person(self, indexed_identical_pixels: Path) -> None:
-        group = DuplicateGroup.model_validate(_similar_page().groups[0])
+        group = DuplicateGroup.model_validate(_similar_page(indexed_identical_pixels).groups[0])
 
         proposal = propose_similar(group, HighConfidenceRule())
 
@@ -196,7 +202,7 @@ class TestTheOneCaseTheRuleCanAct:
     def test_consented_it_proposes_quarantine_and_only_quarantine(
         self, indexed_identical_pixels: Path
     ) -> None:
-        group = DuplicateGroup.model_validate(_similar_page().groups[0])
+        group = DuplicateGroup.model_validate(_similar_page(indexed_identical_pixels).groups[0])
 
         [proposal] = preview_rule(
             [group], HighConfidenceRule(max_distance=DEFAULT_SIMILAR_DISTANCE)
@@ -208,7 +214,7 @@ class TestTheOneCaseTheRuleCanAct:
         assert proposal.representative_member_id not in proposal.quarantine_member_ids
 
     def test_proposing_moves_nothing(self, indexed_identical_pixels: Path) -> None:
-        group = DuplicateGroup.model_validate(_similar_page().groups[0])
+        group = DuplicateGroup.model_validate(_similar_page(indexed_identical_pixels).groups[0])
         before = {path.name: path.read_bytes() for path in indexed_identical_pixels.iterdir()}
 
         preview_rule([group], HighConfidenceRule(max_distance=DEFAULT_SIMILAR_DISTANCE))

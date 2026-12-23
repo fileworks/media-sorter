@@ -96,7 +96,9 @@ function valueFormat(rung: KeeperRankingRung): "bytes" | "number" | "text" {
 function limitation(
   policy: KeeperPolicyId,
   unknownFacts: readonly RationaleMessage[],
+  staysInPlace: boolean,
 ): RationaleMessage | null {
+  if (staysInPlace) return { key: "review.resolve.rationale.limitation.staysInPlace" };
   if (unknownFacts.length === 0) return null;
   if (policy === "best_quality") {
     return { key: "review.resolve.rationale.limitation.unmeasuredQuality" };
@@ -160,7 +162,7 @@ export function keeperRationale(
         : decisiveRung === "stable_identity"
           ? { key: "review.resolve.rationale.tie.stableIdentity" }
           : { key: RUNG_KEYS[decisiveRung] },
-    limitation: limitation(policy, unknownFacts),
+    limitation: limitation(policy, unknownFacts, group.keepable_member_ids !== undefined),
     comparisons: group.members.map((member) => ({
       member: memberName(member),
       selected: member.member_id === memberId,
@@ -253,6 +255,182 @@ export function decisionState(
   if (decisions.has(setId)) return "decided";
   if (proposals.has(setId)) return "proposed";
   return "undecided";
+}
+
+// ── Sets that share a file ───────────────────────────────────────────────────
+
+/** One set a decision can name: every member's file, by member id. */
+export interface DecisionSet {
+  id: string;
+  members: ReadonlyMap<string, string>;
+  /** The only member ids that can be kept, when that is not all of them. */
+  keepable?: readonly string[];
+}
+
+/** Whether a decision names an outcome this set can have. */
+export function decisionFits(set: DecisionSet, decision: DuplicateDecision): boolean {
+  if (decision.kind === "keep_all") return true;
+  return set.members.has(decision.memberId) && (set.keepable?.includes(decision.memberId) ?? true);
+}
+
+interface Demotion {
+  setId: string;
+  keeper: string;
+}
+
+/** For every file a decision sets aside, which copy it follows and who said so. */
+function demotionsOf(
+  decisions: ReadonlyMap<string, DuplicateDecision>,
+  sets: ReadonlyMap<string, DecisionSet>,
+): Map<string, Demotion[]> {
+  const demotions = new Map<string, Demotion[]>();
+  for (const [setId, decision] of decisions) {
+    if (decision.kind !== "keeper") continue;
+    const members = sets.get(setId)?.members;
+    const keeper = members?.get(decision.memberId);
+    if (members === undefined || keeper === undefined) continue;
+    for (const path of members.values()) {
+      if (path === keeper) continue;
+      const known = demotions.get(path);
+      if (known) known.push({ setId, keeper });
+      else demotions.set(path, [{ setId, keeper }]);
+    }
+  }
+  return demotions;
+}
+
+/** The decision through which `from` ends up below one of `targets`, if any. */
+function demotionTowards(
+  from: string,
+  targets: ReadonlySet<string>,
+  demotions: ReadonlyMap<string, Demotion[]>,
+): string | null {
+  for (const first of demotions.get(from) ?? []) {
+    const pending = [first.keeper];
+    const seen = new Set<string>();
+    while (pending.length > 0) {
+      const path = pending.pop()!;
+      if (targets.has(path)) return first.setId;
+      if (seen.has(path)) continue;
+      seen.add(path);
+      for (const next of demotions.get(path) ?? []) pending.push(next.keeper);
+    }
+  }
+  return null;
+}
+
+/**
+ * Keep one copy of a set, reopening whichever earlier answers say the opposite.
+ *
+ * One file can be in an exact and a similar set. "B over A" and "C over A" agree,
+ * and so do "A over B" and "C over A": C stays and the other two are set aside.
+ * "A over B" and "B over A" do not. The latest choice stands and the other set
+ * goes back to being undecided, so nothing contradictory can reach a run.
+ */
+export function withKeeper(
+  current: ReadonlyMap<string, DuplicateDecision>,
+  sets: ReadonlyMap<string, DecisionSet>,
+  setId: string,
+  memberId: string,
+): Map<string, DuplicateDecision> {
+  const next = new Map(current);
+  next.delete(setId);
+  const members = sets.get(setId)?.members;
+  const keeper = members?.get(memberId);
+  if (members !== undefined && keeper !== undefined) {
+    const demoted = new Set([...members.values()].filter((path) => path !== keeper));
+    for (;;) {
+      const opposing = demotionTowards(keeper, demoted, demotionsOf(next, sets));
+      if (opposing === null) break;
+      next.delete(opposing);
+    }
+  }
+  return next.set(setId, { kind: "keeper", memberId });
+}
+
+/**
+ * The bulk form. A rule run over many sets never overturns an answer outside the
+ * batch: a set it would contradict keeps its state and stays open.
+ */
+export function withKeepers(
+  current: ReadonlyMap<string, DuplicateDecision>,
+  sets: ReadonlyMap<string, DecisionSet>,
+  choices: readonly { groupId: string; memberId: string }[],
+): Map<string, DuplicateDecision> {
+  const next = new Map(current);
+  for (const choice of choices) next.delete(choice.groupId);
+  const demotions = demotionsOf(next, sets);
+  for (const { groupId, memberId } of choices) {
+    const members = sets.get(groupId)?.members;
+    const keeper = members?.get(memberId);
+    if (members !== undefined && keeper !== undefined) {
+      const demoted = [...members.values()].filter((path) => path !== keeper);
+      if (demotionTowards(keeper, new Set(demoted), demotions) !== null) continue;
+      for (const path of demoted) {
+        const known = demotions.get(path);
+        if (known) known.push({ setId: groupId, keeper });
+        else demotions.set(path, [{ setId: groupId, keeper }]);
+      }
+    }
+    next.set(groupId, { kind: "keeper", memberId });
+  }
+  return next;
+}
+
+/** Keep every member, reopening answers that set one of them aside for another. */
+export function withKeepAll(
+  current: ReadonlyMap<string, DuplicateDecision>,
+  sets: ReadonlyMap<string, DecisionSet>,
+  setIds: readonly string[],
+): Map<string, DuplicateDecision> {
+  const next = new Map(current);
+  // A run can hold thousands of sets; look up overlaps by file, not by set pair.
+  const demotions = demotionsOf(next, sets);
+  for (const setId of setIds) {
+    const members = new Set(sets.get(setId)?.members.values() ?? []);
+    for (const path of members) {
+      for (const demotion of demotions.get(path) ?? []) {
+        if (demotion.setId !== setId && members.has(demotion.keeper)) next.delete(demotion.setId);
+      }
+    }
+  }
+  for (const setId of setIds) next.set(setId, { kind: "keep_all" });
+  return next;
+}
+
+/**
+ * Only the decisions a run can follow literally.
+ *
+ * A keeper that is not in its set, or keepers that set each other aside, are not
+ * answers. Those sets read as undecided instead of falling back to a guess.
+ */
+export function usableDecisions(
+  decisions: ReadonlyMap<string, DuplicateDecision>,
+  sets: ReadonlyMap<string, DecisionSet>,
+): Map<string, DuplicateDecision> {
+  const usable = new Map(
+    [...decisions].filter(([setId, decision]) => {
+      const set = sets.get(setId);
+      return set !== undefined && decisionFits(set, decision);
+    }),
+  );
+  const demotions = demotionsOf(usable, sets);
+  const settled = new Set<string>();
+  const settles = (path: string, active: Set<string>): boolean => {
+    if (settled.has(path)) return true;
+    if (active.has(path)) return false;
+    active.add(path);
+    const ok = (demotions.get(path) ?? []).every((next) => settles(next.keeper, active));
+    active.delete(path);
+    if (ok) settled.add(path);
+    return ok;
+  };
+  for (const [setId, decision] of [...usable]) {
+    if (decision.kind !== "keeper") continue;
+    const keeper = sets.get(setId)!.members.get(decision.memberId)!;
+    if (!settles(keeper, new Set())) usable.delete(setId);
+  }
+  return usable;
 }
 
 /** Stable set identity for catalog rows, used by folder-scoped bulk choices. */

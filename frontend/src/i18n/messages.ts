@@ -1,4 +1,16 @@
 export const en = {
+  "recovery.running": "Files from an interrupted run are being checked. This can take a moment.",
+  "recovery.check.failed": "MediaSorter could not check for interrupted runs",
+  "recovery.check.guidance":
+    "No files were changed. An earlier run may have stopped partway, so new work waits. Try the check again. If it keeps failing, look at your source folders and the destination, then continue without it. The next start checks again.",
+  "recovery.check.retry": "Check again",
+  "recovery.check.continue": "Continue without the check",
+  "recovery.check.actionFailed": "That did not work. Please try again.",
+  "recovery.acknowledgeFailed": "The confirmation could not be saved.",
+  "recovery.acknowledge": "I have checked this",
+  "recovery.guidance.unchecked":
+    "Nothing was deleted. Look at your source folders and the destination, then confirm to start new work. Confirming changes no files.",
+  "recovery.headline.unchecked": "An interrupted run could not be checked automatically",
   "stage.plan.label": "Plan",
   "stage.review.planNeeded": "Preview the changes first",
   "setup.adjustSettings": "Adjust settings (optional)",
@@ -132,6 +144,8 @@ export const en = {
   "review.stack.baselineHelp":
     "A baseline copy is compared against and never changed, so it always wins.",
   "review.resolve.alreadyKeeper": "This copy is already the keeper.",
+  "review.resolve.cannotKeep":
+    "Another copy already stays where it is and cannot be set aside. Keep that copy, or mark the set as not duplicates.",
   "review.detail.noPrevious": "This is the first file in the current scope.",
   "review.detail.noNext": "This is the last file in the current scope.",
   "review.viewer.alreadyFit": "The image already fits the window.",
@@ -141,6 +155,7 @@ export const en = {
   "review.reason.junk": "Matched the junk filter.",
   "review.reason.junkBecause": "Matched the junk filter: {rule}.",
   "review.reason.alreadyThere": "An identical file is already at the destination.",
+  "review.reason.inReference": "An identical file is already in a reference folder.",
   "review.reason.duplicatePending": "Still being compared — the run will not move it until it is.",
   "review.reason.duplicatePlain": "A duplicate of a file already in this run.",
   "review.reason.duplicateKeeper":
@@ -312,6 +327,8 @@ export const en = {
   "common.settingsUnavailable": "Settings unavailable — check the backend connection.",
   "config.saveFailed": "Settings were not saved",
   "config.saveFailedHelp": "Check the backend connection and try again.",
+  "config.unsavedBlocksPlan":
+    "Your settings could not be saved and checked, so no preview was started. Try again.",
   "config.loadFailedHelp": "Reconnect to the backend, then retry loading your settings.",
   "config.language.label": "Language",
   "config.vocabulary.restore": "Use bundled defaults",
@@ -406,6 +423,9 @@ export const en = {
   "backend.ready": "Ready",
   "backend.lost":
     "Lost connection to the MediaSorter engine. Reload to reconnect — if it keeps happening, restart the app.",
+  "backend.statusLost": "Progress cannot be read right now",
+  "backend.statusLostHelp":
+    "The operation was not stopped and may still be running. Checking again automatically.",
   "backend.browserLost":
     "Cannot reach the backend. Make sure it is running (`make backend`) and try reloading.",
   "analysis.failed": "Analysis failed",
@@ -785,6 +805,15 @@ export const en = {
   "plan.metric.issues": "Notices",
   "plan.metric.issues.help":
     "Paths the scan could not read \u2014 a folder it was refused, a link it could not follow, a drive that went away. They are recorded so nothing is silently missing; none of them stop the run.",
+  "plan.unscanned.title.one": "1 path was not scanned",
+  "plan.unscanned.title": "{count} paths were not scanned",
+  "plan.unscanned.detail":
+    "Files in these places are not part of this plan and stay where they are.",
+  "plan.unscanned.hidden": "Hidden folder",
+  "plan.unscanned.windowsSystem": "Windows system folder",
+  "plan.unscanned.configuredFolder": "Link into another folder of this library",
+  "plan.unscanned.unreadable": "Could not be read",
+  "plan.unscanned.more": "{count} more paths are not listed here.",
   "plan.checks": "Safety checks",
   "plan.check.destination": "One writable destination",
   "plan.check.destination.detail": "Every planned write has one explicit target.",
@@ -913,11 +942,11 @@ export const en = {
   "operations.next.unresolved": "Some files still need a decision before this run is complete.",
   "operations.next.quarantined": "Set-aside originals are still there; nothing was deleted.",
   "operations.openHistory": "Open in History",
-  "recovery.headline.decisions.one": "1 item from an interrupted run needs your decision",
-  "recovery.headline.decisions": "{count} items from an interrupted run need your decision",
+  "recovery.headline.decisions.one": "1 file from an interrupted run needs a look",
+  "recovery.headline.decisions": "{count} files from an interrupted run need a look",
   "recovery.headline.reconciled": "An interrupted run was reconciled automatically",
   "recovery.guidance.decisions":
-    "Nothing was deleted. Review each item and choose whether to keep or discard it before you start new work.",
+    "Nothing was deleted. Check that these files are where you expect them, then confirm to start new work. Confirming changes no files.",
   "recovery.guidance.reconciled":
     "Every leftover was matched to a verified copy. No files were lost and nothing needs to be done.",
   "recovery.automatic.one": "1 leftover was resolved automatically.",
@@ -927,9 +956,7 @@ export const en = {
   "recovery.artifact.originalVerified": "Your original, verified and untouched.",
   "recovery.artifact.setAside": "Set aside. It can be restored at any time.",
   "recovery.artifact.needsDecision":
-    "This could not be matched to a verified copy, so it is kept until you decide what it is.",
-  "recovery.keep": "Keep",
-  "recovery.discard": "Discard",
+    "No verified copy was found for this file, so it was left untouched.",
   "recovery.openReport": "Open the report",
   "progress.stopping": "Stopping at the next safe point…",
   "progress.stalled": "No change for {seconds} s. This can happen on network drives.",
@@ -1233,6 +1260,9 @@ export const en = {
     "The reviewed plan could not be verified and saved. Nothing can run until retry succeeds.",
   "review.persistence.recoveryFailed":
     "The saved reviewed plan is no longer recoverable. Generate a new preview.",
+  "review.persistence.recoveryTitle": "The saved plan could not be restored",
+  "review.persistence.recoveryUnavailable":
+    "The saved plan could not be checked right now. It is kept, with your choices. Starting a new scan or preview replaces it.",
   "review.persistence.stale":
     "The saved reviewed plan no longer matches its configuration or evidence. Generate a new preview.",
   "review.destination.pending": "Recalculating the reviewed destination…",
@@ -1373,6 +1403,8 @@ export const en = {
     "Members without a usable modification date are excluded from this date proposal.",
   "review.resolve.rationale.limitation.undatedLast":
     "Unknown modification dates remain unknown and rank after known dates.",
+  "review.resolve.rationale.limitation.staysInPlace":
+    "At least one copy already stays where it is, so the rule only considered copies that can be kept.",
   "review.compare.unit.standalone": "Standalone file",
   "review.compare.unit.primary": "Main photo/video: associated files follow its destination.",
   "review.compare.unit.member": "Associated file: follows its main photo/video.",
@@ -1411,6 +1443,7 @@ export const en = {
   "review.plannedStatus.suspiciousDate": "Will be set aside because the date is suspicious",
   "review.plannedStatus.futureDate": "Will be set aside because the date is in the future",
   "review.plannedStatus.alreadyThere": "Already exists at the destination",
+  "review.plannedStatus.inReference": "Already exists in a reference folder",
   "review.plannedStatus.unreadable": "Could not be read",
   "review.plannedStatus.baseline": "Protected reference copy",
   "review.plannedStatus.unknown": "Planned result unknown",
@@ -1691,6 +1724,19 @@ export const en = {
 export type MessageKey = keyof typeof en;
 
 export const de: Record<MessageKey, string> = {
+  "recovery.running":
+    "Dateien aus einem unterbrochenen Durchlauf werden geprüft. Das kann einen Moment dauern.",
+  "recovery.check.failed": "MediaSorter konnte nicht nach unterbrochenen Durchläufen suchen",
+  "recovery.check.guidance":
+    "Es wurden keine Dateien verändert. Ein früherer Durchlauf könnte mittendrin abgebrochen sein, deshalb wartet neue Arbeit. Prüfe erneut. Schlägt das immer wieder fehl, sieh in deinen Quellordnern und im Ziel nach und fahre dann ohne Prüfung fort. Beim nächsten Start wird wieder geprüft.",
+  "recovery.check.retry": "Erneut prüfen",
+  "recovery.check.continue": "Ohne Prüfung fortfahren",
+  "recovery.check.actionFailed": "Das hat nicht geklappt. Bitte versuche es noch einmal.",
+  "recovery.acknowledgeFailed": "Die Bestätigung konnte nicht gespeichert werden.",
+  "recovery.acknowledge": "Ich habe das geprüft",
+  "recovery.guidance.unchecked":
+    "Nichts wurde gelöscht. Sieh in deinen Quellordnern und im Ziel nach und bestätige dann, um weiterzuarbeiten. Das Bestätigen verändert keine Dateien.",
+  "recovery.headline.unchecked": "Ein unterbrochener Durchlauf ließ sich nicht automatisch prüfen",
   "stage.plan.label": "Plan",
   "stage.review.planNeeded": "Zuerst die Änderungen berechnen",
   "setup.adjustSettings": "Einstellungen anpassen (optional)",
@@ -1823,6 +1869,8 @@ export const de: Record<MessageKey, string> = {
   "review.stack.baselineHelp":
     "Eine Referenzkopie wird nur verglichen und nie verändert, sie gewinnt daher immer.",
   "review.resolve.alreadyKeeper": "Diese Kopie wird bereits behalten.",
+  "review.resolve.cannotKeep":
+    "Eine andere Kopie bleibt bereits an ihrem Ort und kann nicht beiseitegelegt werden. Behalte jene Kopie oder markiere die Gruppe als „keine Duplikate“.",
   "review.detail.noPrevious": "Dies ist die erste Datei im aktuellen Bereich.",
   "review.detail.noNext": "Dies ist die letzte Datei im aktuellen Bereich.",
   "review.viewer.alreadyFit": "Das Bild passt bereits ins Fenster.",
@@ -1832,6 +1880,7 @@ export const de: Record<MessageKey, string> = {
   "review.reason.junk": "Vom Ausschussfilter erfasst.",
   "review.reason.junkBecause": "Vom Ausschussfilter erfasst: {rule}.",
   "review.reason.alreadyThere": "Eine identische Datei liegt bereits im Zielordner.",
+  "review.reason.inReference": "Eine identische Datei liegt bereits in einem Referenzordner.",
   "review.reason.duplicatePending":
     "Wird noch verglichen — bis dahin verschiebt der Durchlauf sie nicht.",
   "review.reason.duplicatePlain": "Ein Duplikat einer Datei aus diesem Durchlauf.",
@@ -2013,6 +2062,8 @@ export const de: Record<MessageKey, string> = {
   "common.settingsUnavailable": "Einstellungen nicht verfügbar — Backend-Verbindung prüfen.",
   "config.saveFailed": "Einstellungen wurden nicht gespeichert",
   "config.saveFailedHelp": "Prüfe die Backend-Verbindung und versuche es erneut.",
+  "config.unsavedBlocksPlan":
+    "Deine Einstellungen konnten nicht gespeichert und geprüft werden, daher wurde keine Vorschau gestartet. Versuche es erneut.",
   "config.loadFailedHelp":
     "Stelle die Backend-Verbindung wieder her und lade die Einstellungen erneut.",
   "config.language.label": "Sprache",
@@ -2111,6 +2162,9 @@ export const de: Record<MessageKey, string> = {
   "backend.ready": "Bereit",
   "backend.lost":
     "Verbindung zur MediaSorter-Engine verloren. Zum erneuten Verbinden neu laden; falls das wiederholt passiert, die App neu starten.",
+  "backend.statusLost": "Der Fortschritt kann gerade nicht gelesen werden",
+  "backend.statusLostHelp":
+    "Der Vorgang wurde nicht gestoppt und läuft möglicherweise weiter. Die Abfrage wird automatisch wiederholt.",
   "backend.browserLost":
     "Backend nicht erreichbar. Stelle sicher, dass es läuft (`make backend`), und lade neu.",
   "analysis.failed": "Analyse fehlgeschlagen",
@@ -2499,6 +2553,15 @@ export const de: Record<MessageKey, string> = {
   "plan.metric.issues": "Hinweise",
   "plan.metric.issues.help":
     "Pfade, die der Scan nicht lesen konnte — ein verweigerter Ordner, ein Link, dem er nicht folgen konnte, ein verschwundenes Laufwerk. Sie werden festgehalten, damit nichts stillschweigend fehlt; keiner davon hält den Lauf auf.",
+  "plan.unscanned.title.one": "1 Pfad wurde nicht gescannt",
+  "plan.unscanned.title": "{count} Pfade wurden nicht gescannt",
+  "plan.unscanned.detail":
+    "Dateien an diesen Orten gehören nicht zu diesem Plan und bleiben, wo sie sind.",
+  "plan.unscanned.hidden": "Versteckter Ordner",
+  "plan.unscanned.windowsSystem": "Windows-Systemordner",
+  "plan.unscanned.configuredFolder": "Verknüpfung in einen anderen Ordner dieser Bibliothek",
+  "plan.unscanned.unreadable": "Nicht lesbar",
+  "plan.unscanned.more": "{count} weitere Pfade sind hier nicht aufgeführt.",
   "plan.checks": "Sicherheitsprüfungen",
   "plan.check.destination": "Ein beschreibbares Ziel",
   "plan.check.destination.detail": "Jeder Schreibvorgang besitzt genau ein eindeutiges Ziel.",
@@ -2636,13 +2699,11 @@ export const de: Record<MessageKey, string> = {
   "operations.next.quarantined":
     "Beiseitegelegte Originale sind noch vorhanden; nichts wurde gelöscht.",
   "operations.openHistory": "Im Verlauf öffnen",
-  "recovery.headline.decisions.one":
-    "1 Element aus einem unterbrochenen Lauf braucht deine Entscheidung",
-  "recovery.headline.decisions":
-    "{count} Elemente aus einem unterbrochenen Lauf brauchen deine Entscheidung",
+  "recovery.headline.decisions.one": "1 Datei aus einem unterbrochenen Durchlauf bitte prüfen",
+  "recovery.headline.decisions": "{count} Dateien aus einem unterbrochenen Durchlauf bitte prüfen",
   "recovery.headline.reconciled": "Ein unterbrochener Lauf wurde automatisch abgeglichen",
   "recovery.guidance.decisions":
-    "Nichts wurde gelöscht. Prüfe jedes Element und entscheide, ob du es behältst oder verwirfst, bevor du neue Arbeit startest.",
+    "Nichts wurde gelöscht. Prüfe, ob diese Dateien dort liegen, wo du sie erwartest, und bestätige dann, um weiterzuarbeiten. Das Bestätigen verändert keine Dateien.",
   "recovery.guidance.reconciled":
     "Jeder Rest wurde einer geprüften Kopie zugeordnet. Keine Datei ging verloren, und es ist nichts zu tun.",
   "recovery.automatic.one": "1 Rest wurde automatisch aufgelöst.",
@@ -2653,9 +2714,7 @@ export const de: Record<MessageKey, string> = {
   "recovery.artifact.originalVerified": "Dein Original, geprüft und unverändert.",
   "recovery.artifact.setAside": "Beiseitegelegt. Es kann jederzeit wiederhergestellt werden.",
   "recovery.artifact.needsDecision":
-    "Das ließ sich keiner geprüften Kopie zuordnen und bleibt daher erhalten, bis du entscheidest, was es ist.",
-  "recovery.keep": "Behalten",
-  "recovery.discard": "Verwerfen",
+    "Für diese Datei wurde keine geprüfte Kopie gefunden, deshalb blieb sie unangetastet.",
   "recovery.openReport": "Bericht öffnen",
   "progress.stopping": "Wird am nächsten sicheren Punkt angehalten …",
   "progress.stalled": "Seit {seconds} s keine Änderung. Das kann bei Netzlaufwerken vorkommen.",
@@ -2971,6 +3030,9 @@ export const de: Record<MessageKey, string> = {
     "Der geprüfte Plan konnte nicht verifiziert und gespeichert werden. Bis ein erneuter Versuch erfolgreich ist, kann nichts ausgeführt werden.",
   "review.persistence.recoveryFailed":
     "Der gespeicherte geprüfte Plan kann nicht mehr wiederhergestellt werden. Erstelle eine neue Vorschau.",
+  "review.persistence.recoveryTitle": "Der gespeicherte Plan konnte nicht wiederhergestellt werden",
+  "review.persistence.recoveryUnavailable":
+    "Der gespeicherte Plan konnte gerade nicht geprüft werden. Er bleibt mit deinen Entscheidungen erhalten. Ein neuer Scan oder eine neue Vorschau ersetzt ihn.",
   "review.persistence.stale":
     "Der gespeicherte geprüfte Plan passt nicht mehr zu Konfiguration oder Nachweisen. Erstelle eine neue Vorschau.",
   "review.destination.pending": "Ziel für deine Entscheidung wird berechnet…",
@@ -3114,6 +3176,8 @@ export const de: Record<MessageKey, string> = {
     "Dateien ohne verwendbares Änderungsdatum sind von diesem Datumsvorschlag ausgeschlossen.",
   "review.resolve.rationale.limitation.undatedLast":
     "Unbekannte Änderungsdaten bleiben unbekannt und folgen auf bekannte Daten.",
+  "review.resolve.rationale.limitation.staysInPlace":
+    "Mindestens eine Kopie bleibt bereits an ihrem Ort. Die Regel hat daher nur Kopien berücksichtigt, die behalten werden können.",
   "review.compare.unit.standalone": "Eigenständige Datei",
   "review.compare.unit.primary": "Hauptfoto/-video: Begleitdateien folgen seiner Zielentscheidung.",
   "review.compare.unit.member": "Begleitdatei: folgt ihrem Hauptfoto/-video.",
@@ -3151,6 +3215,7 @@ export const de: Record<MessageKey, string> = {
   "review.plannedStatus.suspiciousDate": "Wird wegen auffälligen Datums beiseitegelegt",
   "review.plannedStatus.futureDate": "Wird wegen zukünftigen Datums beiseitegelegt",
   "review.plannedStatus.alreadyThere": "Ist bereits im Ziel vorhanden",
+  "review.plannedStatus.inReference": "Ist bereits in einem Referenzordner vorhanden",
   "review.plannedStatus.unreadable": "Konnte nicht gelesen werden",
   "review.plannedStatus.baseline": "Geschützte Referenzkopie",
   "review.plannedStatus.unknown": "Geplantes Ergebnis unbekannt",

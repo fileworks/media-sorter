@@ -66,6 +66,9 @@ Complete every item for each package form in a fresh Windows VM:
 - Double-click launch opens no console and starts the backend without a system
   Python or ffmpeg. The loading screen appears before backend readiness; closing
   it stops pending startup. Record first-window and backend-ready times separately.
+- Close the window during a copy of a large file: a question appears, "Keep working"
+  changes nothing, and "Stop and quit" closes only after that file is complete at the
+  destination. Repeat with Cmd-Q on macOS. With no active task no question appears.
 - Ordinary window close stops the backend, active workers and spawned tools.
   Retain handles to fixture-owned processes to verify their exit; leave an unrelated
   control process running. Repeat early close and a forced shell exit on Windows

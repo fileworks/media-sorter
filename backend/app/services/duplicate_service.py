@@ -65,6 +65,9 @@ class DuplicateMatch:
     # The SHA-256 computed during this check, when exact matching ran. Callers
     # reuse it to authorize the file's placement without a second full read.
     content_sha256: str | None = None
+    # What the matched destination file must hash to when it is not a byte copy
+    # but the file an earlier run made from this content, such as a conversion.
+    keeper_sha256: str | None = None
 
 
 @dataclass
@@ -149,6 +152,9 @@ class DuplicateRegistry:
     #: persistent catalog's index instead of holding every hash in memory,
     #: which is the difference between a large library working and not.
     exact_lookup: Callable[[str], str | None] | None = field(default=None, repr=False)
+    #: Original content -> the library file an earlier run made from it, and
+    #: that file's own checksum.
+    derived: dict[str, tuple[str, str]] = field(default_factory=dict)
 
     def find_exact(self, sha256: str) -> str | None:
         """First-seen path for this content, from memory or from the catalog."""
@@ -250,7 +256,7 @@ class DuplicateService:
                 return DuplicateMatch(False)
             if destination_registry is not None:
                 already_there = destination_registry.find_exact(h)
-                if already_there is not None:
+                if already_there is not None and self._still_holds(already_there, h, cancel_token):
                     # Carry the digest. It is the source's, and for an exact
                     # match it is also what the destination keeper must still
                     # hash to — which is what `P1-FS-008` re-checks before
@@ -258,6 +264,18 @@ class DuplicateService:
                     # nothing to compare against.
                     return DuplicateMatch(
                         True, "exact", 100, already_there, scope="destination", content_sha256=h
+                    )
+                made_from_this = destination_registry.derived.get(h)
+                if made_from_this is not None and self._still_holds(*made_from_this, cancel_token):
+                    path, keeper_sha256 = made_from_this
+                    return DuplicateMatch(
+                        True,
+                        "exact",
+                        100,
+                        path,
+                        scope="destination",
+                        content_sha256=h,
+                        keeper_sha256=keeper_sha256,
                     )
             seen_this_run = registry.find_exact(h)
             # A file is never a duplicate of itself. In an ordinary run the
@@ -353,6 +371,18 @@ class DuplicateService:
             registry.exact[h] = str(file_path)
         return DuplicateMatch(False, content_sha256=h)
 
+    def _still_holds(self, path: str, sha256: str, cancel_token: CancellationToken | None) -> bool:
+        """Whether a library file still has the bytes the index remembers.
+
+        The index recognises unchanged files by size and date, and it keeps rows
+        for folders it could not read. Leaving an original out of the library
+        needs more than that.
+        """
+        try:
+            return self.compute_hash(Path(path), cancel_token=cancel_token) == sha256
+        except OSError:
+            return False
+
     def _match_and_label(
         self,
         matcher: Callable[[list[_S], bool], DuplicateMatch | None],
@@ -376,6 +406,7 @@ class DuplicateService:
             match = matcher(sigs, scope == "destination")
             if match is not None:
                 match.scope = scope
+                match.content_sha256 = h
                 if h is not None:
                     # C-15: map this digest to *this* file, never to the keeper.
                     # The old mapping pointed the hashed file's digest at the

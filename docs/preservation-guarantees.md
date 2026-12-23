@@ -35,6 +35,20 @@ alone decides the date, route, rename, collision suffix, and duplicate outcome. 
 commits first; each companion then uses the same destination stem and the same
 verified-transfer contract.
 
+A unit takes one name as a whole. If either the main file's or a companion's name is
+taken, the complete unit gets the same `_001` suffix, so two equally named sidecars both
+arrive.
+
+When a later run finds the main file already in the library, it compares each companion
+by content. A companion that is missing beside the unit's own earlier placement is
+planned explicitly and added by copy, also in Move mode. A different file under that name
+is never overwritten, and a companion is never attached to an identical file from another
+origin; both cases stay in the source and are reported.
+
+Repeating a copy run adds nothing to the review folders either. A file whose identical
+content is already at its place in `_undated`, `_junk`, `_corrupted` or `_copies`, plain
+or with a collision suffix, is reported as already in the library.
+
 If a companion cannot be verified, already committed members remain valid, the failing
 source is retained in Move mode, and the report names an `incomplete_unit`. A crash
 between members uses the existing manifest/journal reconciliation; it does not rely on a
@@ -85,7 +99,9 @@ A suggestion alone authorizes nothing. Every outstanding duplicate set must be
 resolved before execution. “Not duplicates” keeps each member at its own planned
 destination. A protected reference remains at its source path. **No file action
 planned** means there is no transfer for that file; deduplicate-only mode also
-leaves unique files at their source. Unsupported decisions are refused rather than
+leaves unique files at their source. A decision about files that need no transfer, for
+example on a second run, changes nothing for them. Two decisions that contradict each
+other about one file are refused before anything runs. Unsupported decisions are refused rather than
 silently turning a no-action file into a sorting operation.
 
 Extra copies are preserved, so moving them into `_copies/` on the same disk does
@@ -129,6 +145,19 @@ different directory is reported as unmatched. `leave_in_place` deliberately spli
 units; `ignore` restores media-only behavior. Conversion preserves companion bytes but
 cannot rewrite references stored inside them, so Preview shows that limitation before
 execution.
+
+**What a scan does not look at is named.** An entry that cannot be inspected, such as a
+path over the Windows length limit or a dangling link, is recorded as an issue and makes
+the scan partial. Hidden folders (names starting with a dot) and the Windows folders
+`$RECYCLE.BIN` and `System Volume Information` at the root of a drive are not entered.
+Preview counts and lists them, and the run result repeats them; they are deliberate, so
+they do not make a scan partial. Folders matching your own exclusions are only counted.
+
+**A link never opens another folder of your library.** A symlink or Windows junction inside
+an input is followed, unless it leads into, or contains, a reference, the destination,
+another input or an excluded folder. That also holds for folders you skip for one run: a
+skipped reference is left out of the comparison but stays read-only. Preview lists such
+links with the skipped folders.
 
 ## Turning mutation on
 
@@ -182,10 +211,15 @@ On the next start, MediaSorter reads what it had authorized (the manifest) and h
 it got (the journal), then hashes what is actually on disk. It finishes records it can
 prove, and it refuses to clean up anything it cannot. In particular it will not delete
 an original unless the destination hashes correctly
-*and* the commit was recorded before the crash.
+*and* the commit was completely recorded before the crash, and never inside a folder that is
+now a reference.
 
-Anything ambiguous is left exactly as it is and reported for you to decide about, via
-`GET /api/diagnostics` → `operations_needing_review`. Full behavior:
+If the original is verified intact and nothing was published, there is nothing to decide and
+the interrupted run resolves itself. Anything ambiguous is left exactly as it is and
+reported for you to decide about, via `GET /api/diagnostics` →
+`operations_needing_review`, after every restart until you acknowledge it or the files
+settle it. The check runs in the background; changes to files wait for it, and if it cannot
+run at all they wait until you repeat it or choose to continue without it. Full behavior:
 [`state-and-recovery.md`](state-and-recovery.md#interrupted-media-operations).
 
 ## Where the evidence lives
@@ -211,6 +245,7 @@ These are executable, not aspirational:
 | Corruption and interruption never reach the destination | `backend/tests/test_integrity_baseline.py` |
 | A verified copy survives interruption at every boundary | `backend/tests/test_fault_injection.py` |
 | Restart classification and safe cleanup | `backend/tests/test_reconciliation.py` |
+| Recovery removes nothing without durable evidence or inside a reference | `backend/tests/test_recovery_evidence.py` |
 | Copy/move on either volume layout, full disk, locked files, mixed batches, migration, rollback | `backend/tests/test_transfer_end_to_end.py` |
 | No credential, path, or media byte reaches an event | `backend/tests/test_events.py` |
 | No optimizer runs before its contract is validated | `backend/tests/test_optimization_contracts.py` |

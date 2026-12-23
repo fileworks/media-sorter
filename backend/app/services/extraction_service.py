@@ -1,9 +1,11 @@
 """Date extraction service — EXIF → video metadata → filename → filesystem."""
 
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from pathlib import Path
+from typing import Any
 
 from app.core.logging_config import get_logger
 from app.services.filesystem_service import load_exif_dict
@@ -14,10 +16,21 @@ logger = get_logger(__name__)
 
 DateResult = tuple[date | None, str]  # (date, source)
 
-_FILENAME_PATTERNS = [
-    re.compile(r"(\d{4})[_\-](\d{2})[_\-](\d{2})"),  # YYYY-MM-DD / YYYY_MM_DD
-    re.compile(r"(\d{4})(\d{2})(\d{2})"),  # YYYYMMDD
-]
+# A time of day written straight after the date: HHMM, HHMMSS or HHMMSSmmm.
+_TIME_SUFFIX = r"(?:(?:[01]\d|2[0-3])[0-5]\d(?:[0-5]\d(?:\d{3})?)?)?"
+
+# (pattern, first plausible year). The date must be the whole run of digits, apart
+# from a valid time: eight digits taken out of an epoch timestamp are not a date.
+_DELIMITED_DATE = re.compile(  # YYYY-MM-DD / YYYY_MM_DD
+    rf"(?<!\d)(\d{{4}})[_\-](\d{{2}})[_\-](\d{{2}}){_TIME_SUFFIX}(?!\d)"
+)
+_COMPACT_DATE = re.compile(  # YYYYMMDD
+    rf"(?<!\d)(\d{{4}})(\d{{2}})(\d{{2}}){_TIME_SUFFIX}(?!\d)"
+)
+# Scans carry the date of the photograph, so the range starts well before digital
+# cameras. Bare digits are weaker evidence than a written-out date.
+_FIRST_DELIMITED_YEAR = 1826
+_FIRST_COMPACT_YEAR = 1900
 
 # Common camera-reset sentinel dates (year, month, day) that indicate the
 # clock was never set — a genuine photo taken on these exact dates is
@@ -45,6 +58,31 @@ class ExtractionResult:
     candidates: tuple[DateCandidate, ...] = ()
 
 
+def parse_exif_capture_time(exif: Mapping[str, Any]) -> tuple[datetime | None, int]:
+    """Return the first readable EXIF date and how many set tags were unreadable before it.
+
+    Every tag is parsed on its own: a camera that zeroes ``DateTimeOriginal`` often
+    still writes a correct ``DateTimeDigitized`` or ``DateTime``.
+    """
+    import piexif
+
+    rejected = 0
+    for ifd, tag in (
+        ("Exif", piexif.ExifIFD.DateTimeOriginal),
+        ("Exif", piexif.ExifIFD.DateTimeDigitized),
+        ("0th", piexif.ImageIFD.DateTime),
+    ):
+        raw = (exif.get(ifd) or {}).get(tag)
+        if not raw:
+            continue
+        try:
+            text = raw.decode("ascii").strip("\x00 ")
+            return datetime.strptime(text, "%Y:%m:%d %H:%M:%S"), rejected
+        except (AttributeError, ValueError):
+            rejected += 1
+    return None, rejected
+
+
 class DateExtractionService:
     """Extract creation dates from media files with a multi-source fallback chain.
 
@@ -57,33 +95,20 @@ class DateExtractionService:
     # Private extraction methods                                            #
     # ------------------------------------------------------------------ #
 
-    def _from_exif(self, path: Path) -> DateResult:
-        found_value = False
+    def _from_exif(self, path: Path) -> tuple[date | None, str, int]:
+        """Return (date, source, number of unreadable date tags passed over)."""
+        rejected = 0
         try:
-            import piexif
-
             exif_data = load_exif_dict(path)
             if exif_data is None:
-                return None, "none"
-
-            for tag in (piexif.ExifIFD.DateTimeOriginal, piexif.ExifIFD.DateTimeDigitized):
-                raw = exif_data.get("Exif", {}).get(tag)
-                if raw:
-                    found_value = True
-                    dt = datetime.strptime(raw.decode(), "%Y:%m:%d %H:%M:%S")
-                    return dt.date(), "exif"
-
-            # Fallback to IFD0 DateTime
-            raw = exif_data.get("0th", {}).get(piexif.ImageIFD.DateTime)
-            if raw:
-                found_value = True
-                dt = datetime.strptime(raw.decode(), "%Y:%m:%d %H:%M:%S")
-                return dt.date(), "exif"
-
+                return None, "none", 0
+            captured, rejected = parse_exif_capture_time(exif_data)
+            if captured is not None:
+                return captured.date(), "exif", rejected
         except Exception as exc:
             logger.debug("EXIF extraction failed", path=str(path), error=str(exc))
 
-        return (None, "exif_unparseable") if found_value else (None, "none")
+        return None, "exif_unparseable" if rejected else "none", rejected
 
     def _from_video(self, path: Path) -> DateResult:
         found_value = False
@@ -108,15 +133,22 @@ class DateExtractionService:
     def _from_filename(self, path: Path) -> DateResult:
         name = path.stem
         matched = False
-        for pattern in _FILENAME_PATTERNS:
-            m = pattern.search(name)
-            if m:
+        last_compact_year = datetime.now(timezone.utc).year + 1
+        for pattern, first_year, last_year in (
+            # A written-out future date stays a date, so the file is set aside
+            # for review as `future_date` instead of silently getting its mtime.
+            (_DELIMITED_DATE, _FIRST_DELIMITED_YEAR, date.max.year),
+            (_COMPACT_DATE, _FIRST_COMPACT_YEAR, last_compact_year),
+        ):
+            for m in pattern.finditer(name):
                 matched = True
+                year = int(m.group(1))
+                if not first_year <= year <= last_year:
+                    continue
                 try:
-                    d = date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
-                    return d, "filename"
+                    return date(year, int(m.group(2)), int(m.group(3))), "filename"
                 except ValueError:
-                    pass
+                    continue
         return (None, "filename_unparseable") if matched else (None, "none")
 
     def _from_filesystem(self, path: Path) -> DateResult:
@@ -136,8 +168,10 @@ class DateExtractionService:
         candidates: list[DateCandidate] = []
 
         if is_image(file_path):
-            raw_date, raw_source = self._from_exif(file_path)
+            raw_date, raw_source, unreadable_tags = self._from_exif(file_path)
             if raw_date is not None:
+                if unreadable_tags:
+                    candidates.append(DateCandidate("exif", None, False, "unparseable"))
                 suspicious = self._resolve_suspicious_date(
                     file_path, raw_date, raw_source, check_suspicious
                 )

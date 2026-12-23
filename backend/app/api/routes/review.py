@@ -10,16 +10,20 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import Mapping
 from itertools import chain
 from pathlib import Path
 from typing import Annotated, Any
 
 from fastapi import APIRouter, HTTPException, Query
-from pydantic import BaseModel, Field
+from pydantic import AfterValidator, BaseModel, Field
 
-from app.api.deps import ConfigDep, ContainerDep
+from app.api.deps import MEDIA_CHANGE_GUARD, ConfigDep, ContainerDep
+from app.core.config import Config
 from app.core.config_fingerprint import config_fingerprint
 from app.core.duplicate_plans import BulkImpact, BulkScopeId, DecisionAction, DuplicateGroup
+from app.core.exceptions import ConflictError
+from app.core.library_profiles import LibraryProfile
 from app.core.logging_config import get_logger
 from app.core.paths import resolve_app_paths
 from app.core.run_scope import apply_run_scope
@@ -42,6 +46,7 @@ from app.services.catalog_views import (
     encode_cursor,
     query_page,
 )
+from app.services.dedup_index import is_covered_by
 from app.services.duplicate_grouping import burst_groups, exact_groups, similar_groups
 from app.services.keeper_policies import (
     HighConfidenceRule,
@@ -61,9 +66,15 @@ from app.services.review_plan import (
     PlanError,
     ReferenceImmutableError,
     ReviewPlan,
+    plan_path,
+    validate_plan_id,
 )
+from app.utils.path_utils import canonicalize_target
 
 router = APIRouter()
+
+#: Refused with 422 before it can reach the filesystem.
+PlanId = Annotated[str, AfterValidator(validate_plan_id)]
 logger = get_logger(__name__)
 
 #: The perceptual distance the listing endpoint defaults to. The plan registers
@@ -99,8 +110,11 @@ def _plan(
             return plan
         del _PLANS[plan_id]
     if plan is None:
-        path = _plans_directory() / f"{plan_id}.json"
-        plan = ReviewPlan.load(path) if path.is_file() else ReviewPlan(plan_id=plan_id)
+        try:
+            path = plan_path(_plans_directory(), plan_id)
+            plan = ReviewPlan.load(path) if path.is_file() else ReviewPlan(plan_id=plan_id)
+        except PlanError as exc:
+            raise ConflictError(str(exc), details={"reason": "invalid_plan_id"}) from exc
     if catalog_generation is not None and plan.catalog_generation != catalog_generation:
         plan = ReviewPlan(plan_id=plan_id, catalog_generation=catalog_generation)
     plan.transfer_mode = transfer_mode  # type: ignore[assignment]
@@ -214,8 +228,8 @@ def _list_groups(
     excluded_roots: list[str],
     cursor: str | None = None,
 ) -> GroupPage:
-    excluded_ids = frozenset(apply_run_scope(config, excluded_roots).excluded_root_ids)
-    identity = _group_query_identity(kind, max_distance, excluded_ids)
+    active_roots = _active_roots(apply_run_scope(config, excluded_roots).config)
+    identity = _group_query_identity(kind, max_distance, active_roots)
     with _catalog(container) as catalog:
         index = CatalogDuplicateIndex(catalog)
         generation = catalog.current_generation()
@@ -252,7 +266,7 @@ def _list_groups(
                 ),
             )
         after = _resume_after(cursor, identity=identity, generation=generation)
-        scoped_groups, truncated = _take_scoped_groups(produced, excluded_ids, limit, after=after)
+        scoped_groups, truncated = _take_scoped_groups(produced, active_roots, limit, after=after)
         partial_index = catalog.has_partial_generation()
     if kind == "burst" and getattr(config, "burst_detection_enabled", False):
         for group in scoped_groups:
@@ -280,14 +294,28 @@ def _list_groups(
     )
 
 
-def _group_query_identity(kind: str, max_distance: int, excluded_ids: frozenset[str]) -> str:
+def _active_roots(config: Config) -> dict[str, Path]:
+    """The configured folders of this run, by the id the catalog files them under."""
+    profile = config.library_profile or LibraryProfile.from_legacy(
+        source_directory=config.source_directory,
+        target_directory=config.target_directory,
+        copy_instead_of_move=config.copy_instead_of_move,
+    )
+    return {root.root_id: canonicalize_target(root.path) for root in profile.roots}
+
+
+def _group_query_identity(kind: str, max_distance: int, active_roots: Mapping[str, Path]) -> str:
     """Two group queries with the same identity may share a cursor; others may not.
 
     `max_distance` is part of it for every kind, not only `similar`: a cursor
     that survived a threshold change would resume a list that no longer exists.
     """
     return json.dumps(
-        {"kind": kind, "max_distance": max_distance, "excluded": sorted(excluded_ids)},
+        {
+            "kind": kind,
+            "max_distance": max_distance,
+            "roots": sorted((root_id, str(path)) for root_id, path in active_roots.items()),
+        },
         sort_keys=True,
     )
 
@@ -310,12 +338,16 @@ def _resume_after(cursor: str | None, *, identity: str, generation: int) -> str 
 
 def _take_scoped_groups(
     groups: Any,
-    excluded_root_ids: frozenset[str],
+    active_roots: Mapping[str, Path],
     limit: int,
     *,
     after: str | None = None,
 ) -> tuple[list[DuplicateGroup], bool]:
-    """Drop excluded-root members before they can influence a review decision.
+    """Keep only members of the active folders, before they influence a decision.
+
+    The catalog remembers every folder it ever indexed. A folder that was
+    removed, skipped, or whose path changed is not part of this run, and a
+    decision about its files could not be carried out.
 
     Returns the page and whether more groups follow it. Truncation is detected
     by taking one group past the limit and dropping it, so "the page is full"
@@ -336,7 +368,10 @@ def _take_scoped_groups(
                 resuming = False
             continue
         members = tuple(
-            member for member in group.members if member.root_id not in excluded_root_ids
+            member
+            for member in group.members
+            if (root := active_roots.get(member.root_id)) is not None
+            and is_covered_by(member.observed_path, (root,))
         )
         if len(members) < 2:
             continue
@@ -366,7 +401,7 @@ def _take_scoped_groups(
 
 
 class DecisionRequest(BaseModel):
-    plan_id: str = Field(default="default", min_length=1, max_length=128)
+    plan_id: PlanId = "default"
     group_id: str = Field(min_length=1)
     member_id: str = Field(min_length=1)
     action: DecisionAction
@@ -389,7 +424,7 @@ async def decide(body: DecisionRequest, container: ContainerDep) -> dict[str, An
 
 
 class AllExceptRequest(BaseModel):
-    plan_id: str = "default"
+    plan_id: PlanId = "default"
     group_id: str
     keep_member_ids: list[str] = Field(default_factory=list)
 
@@ -407,7 +442,7 @@ async def quarantine_all_except(body: AllExceptRequest, container: ContainerDep)
 
 
 class UndoRequest(BaseModel):
-    plan_id: str = "default"
+    plan_id: PlanId = "default"
     group_id: str
 
 
@@ -423,7 +458,7 @@ async def undo(body: UndoRequest, container: ContainerDep) -> dict[str, Any]:
 
 
 class PolicyRequest(BaseModel):
-    plan_id: str = "default"
+    plan_id: PlanId = "default"
     group_ids: list[str] = Field(default_factory=list)
     # Omitted means "use the configured default keep rule", so a caller that
     # does not care never has to restate the user's own preference.
@@ -548,7 +583,7 @@ async def preview_similar_rule(body: SimilarRuleRequest, container: ContainerDep
 
 
 class SnapshotRequest(BaseModel):
-    plan_id: str = "default"
+    plan_id: PlanId = "default"
     acknowledge_source_mutations: bool = False
 
 
@@ -622,7 +657,7 @@ async def cleanup_preview(body: CleanupRequest) -> dict[str, Any]:
     }
 
 
-@router.post("/quarantine/cleanup")
+@router.post("/quarantine/cleanup", dependencies=[MEDIA_CHANGE_GUARD])
 async def cleanup(body: CleanupRequest) -> dict[str, Any]:
     """Permanently remove quarantined files. Separate, journalled, and final."""
     store = store_for_state_root(resolve_app_paths().data_dir)

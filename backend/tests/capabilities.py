@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import os
 import stat
+import sys
 import tempfile
 from pathlib import Path
 
@@ -71,3 +72,16 @@ requires_posix_modes = pytest.mark.skipif(
 requires_long_paths = pytest.mark.skipif(
     not LONG_PATHS, reason="host refuses long paths (Windows: enable LongPathsEnabled)"
 )
+
+
+def link_directory(link: Path, target: Path) -> None:
+    """Make ``link`` another way into ``target``: a junction on Windows, else a symlink.
+
+    Junctions need no privilege, so these tests run on every Windows host.
+    """
+    if sys.platform == "win32":
+        import _winapi
+
+        _winapi.CreateJunction(str(target), str(link))
+    else:
+        link.symlink_to(target, target_is_directory=True)

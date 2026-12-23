@@ -3,12 +3,11 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import os
 import tempfile
 import time
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -16,16 +15,20 @@ from typing import TYPE_CHECKING, Any
 from app.core.config import Config
 from app.core.config_fingerprint import config_fingerprint
 from app.core.database import DatabaseManager
-from app.core.destination_paths import contextualize_copy, initial_transfer_destination
+from app.core.destination_paths import (
+    contextualize_copy,
+    initial_transfer_destination,
+    reservation_key,
+)
 from app.core.exceptions import IntegrityTransferError, PlanAuthorizationError
 from app.core.integrity_policy import authorize_config_mutations
 from app.core.library_validation import validate_configured_library
 from app.core.logging_config import get_logger
 from app.core.media_units import MediaUnit
 from app.core.paths import path_identity_key, resolve_app_paths
-from app.core.rules import normalized_key
+from app.core.root_guard import configured_roots, protected_roots
 from app.core.run_scope import apply_run_scope
-from app.core.sort_plan import FrozenSortPlan, destination_fingerprint
+from app.core.sort_plan import FrozenSortPlan
 from app.services.ai.ai_tagging_service import AITaggingService
 from app.services.ai.category_classifier_service import CategoryClassifierService, CategoryResult
 from app.services.ai.video_sampling import InferenceCancelled, stop_check
@@ -43,10 +46,15 @@ from app.services.conversion_service import (
     predicted_image_suffix,
     predicted_video_suffix,
 )
-from app.services.dedup_index import DedupIndex, resolve_index_path
+from app.services.dedup_index import (
+    DedupIndex,
+    comparison_registry,
+    is_covered_by,
+    remember_derived_result,
+    resolve_index_path,
+)
 from app.services.destination import (
     build_dest_dir,
-    companion_destination,
     copy_destination,
     predicted_filename,
     quarantine_dir,
@@ -74,16 +82,22 @@ from app.services.repair_service import RepairService
 from app.services.rule_engine_service import RuleEngineService
 from app.services.sorting_support import (
     SortingSupportMixin,
+    as_reviewed,
+    merge_tags,
     operation_outcome,
+    path_digest,
     planned_category,
+    require_destination_not_vanished,
+    require_reviewed_destination,
+    result_sha256,
     reviewed_ai_tags,
     root_identifier,
 )
+from app.services.task_progress import transition_task, update_task
 from app.services.transfer_failures import (
     record_integrity_transfer_failure,
     record_plan_authorization_failure,
 )
-from app.services.verified_transfer import TransferResult
 from app.utils.media_utils import is_image, is_video
 from app.utils.path_utils import (
     canonicalize_target,
@@ -99,69 +113,12 @@ logger = get_logger(__name__)
 _operation_outcome = operation_outcome
 
 
-def _transition_task(task: Any, phase: str, *, total: int = 0) -> None:
-    transition = getattr(task, "transition", None)
-    if callable(transition):
-        transition(phase, total=total)
-        return
-    task.progress.phase = phase
-    task.progress.current = 0
-    task.progress.total = max(0, total)
-    task.progress.percentage = 0.0
-
-
-def _update_task(
-    task: Any,
-    current: int,
-    *,
-    total: int | None = None,
-    eta_seconds: float | None = None,
-    bytes_done: int | None = None,
-) -> None:
-    update = getattr(task, "update_progress", None)
-    if callable(update):
-        try:
-            update(current, total=total, eta_seconds=eta_seconds, bytes_done=bytes_done)
-        except TypeError:
-            # A simpler task object (tests, CLI) may not accept byte counters.
-            update(current, total=total, eta_seconds=eta_seconds)
-        return
-    if total is not None:
-        task.progress.total = max(0, total)
-    task.progress.current = max(0, current)
-    task.progress.percentage = (
-        round(task.progress.current / task.progress.total * 100, 1) if task.progress.total else 0.0
-    )
-    task.progress.estimated_time_remaining_seconds = eta_seconds
-
-
 # Which sort-record status a duplicate match's scope produces; the same key
 # selects the quarantine folder in QUARANTINE_FOLDERS.
 _DUPLICATE_STATUS_BY_SCOPE = {
     "destination": "already_in_destination",
     "run": "duplicate",
 }
-
-
-def _digest(path: Path) -> str:
-    """Short stable identifier for a path, for action ids that have no manifest."""
-    return hashlib.sha256(str(path).encode("utf-8")).hexdigest()[:16]
-
-
-def _result_sha256(result: TransferResult) -> str | None:
-    return result.integrity.observed_result_sha256 if result.integrity is not None else None
-
-
-def _merge_tags(tags: list[str]) -> list[str]:
-    """De-duplicate normalized tags while preserving first spelling and order."""
-    merged: list[str] = []
-    seen: set[str] = set()
-    for tag in tags:
-        key = normalized_key(tag)
-        if key and key not in seen:
-            seen.add(key)
-            merged.append(tag)
-    return merged
 
 
 class SortingService(SortingSupportMixin):
@@ -263,7 +220,8 @@ class SortingService(SortingSupportMixin):
         - Already at destination  → report only; no write
         """
         started_at = datetime.now(timezone.utc)
-        scope = apply_run_scope(self._config_service.get(), excluded_roots)
+        saved = self._config_service.get()
+        scope = apply_run_scope(saved, excluded_roots)
         config = scope.config
         if frozen_plan is not None and frozen_plan.config_fingerprint != config_fingerprint(config):
             raise ValueError(
@@ -277,10 +235,15 @@ class SortingService(SortingSupportMixin):
             else None
         )
         cancel_signal = getattr(task, "cancel_token", task.cancel_event)
-        _transition_task(task, "validating")
+        transition_task(task, "validating")
         authorization = authorize_config_mutations(config)
         library = await asyncio.to_thread(validate_configured_library, config)
         source_root = library.inputs[0].canonical_path
+        if frozen_plan is not None and not dry_run:
+            # Before the folder is created below, which would hide its absence.
+            await asyncio.to_thread(
+                require_destination_not_vanished, frozen_plan, config.target_directory
+            )
         if dry_run:
             if not config.target_directory.strip():
                 dest_root = await asyncio.to_thread(
@@ -299,7 +262,7 @@ class SortingService(SortingSupportMixin):
         library = await asyncio.to_thread(validate_configured_library, config)
         source_root = library.inputs[0].canonical_path
 
-        _transition_task(task, "scanning_source")
+        transition_task(task, "scanning_source")
         # Every configured input contributes files, each remembering the root
         # it came from so relative layout and quarantine structure stay correct.
         enumerated = await self._fs.traverse_roots(
@@ -312,6 +275,7 @@ class SortingService(SortingSupportMixin):
             cancel_token=cancel_signal,
             task=rich_task,
             companion_handling=config.companion_handling,
+            configured_roots=await asyncio.to_thread(configured_roots, saved),
         )
         traversal = enumerated.result
         root_of = enumerated.root_of
@@ -326,7 +290,7 @@ class SortingService(SortingSupportMixin):
             total=len(files),
             action="copy" if config.copy_instead_of_move else "move",
         )
-        _update_task(task, 0, total=len(files))
+        update_task(task, 0, total=len(files))
         stats: dict[str, Any] = {
             "total": len(files),
             "sorted": 0,
@@ -334,17 +298,21 @@ class SortingService(SortingSupportMixin):
             "skipped": traversal.excluded_by_pattern + traversal.excluded_by_size,
             "partial": traversal.partial,
             "issues": [issue.to_dict() for issue in traversal.issues],
+            "skipped_directories": [item.to_dict() for item in traversal.skipped_directories],
             "duplicates": 0,
             "future_dates": 0,
             "unknown_dates": 0,
             "corrupted": 0,
             "junk": 0,
             "already_in_destination": 0,
+            "already_in_reference": 0,
             "media_units": len(units),
             "companion_files": sum(len(unit.companions) for unit in units),
             "unmatched_companions": len(traversal.unmatched_companions),
             "remaining": 0,
+            "not_processed": 0,
             "incomplete_units": 0,
+            "uncovered_companions": 0,
             "operation_id": None,
             "review_only": len(units) if not config.sort else 0,
             # Mode-appropriate names: in deduplicate_only the interface must not
@@ -368,19 +336,13 @@ class SortingService(SortingSupportMixin):
         # than re-counted from zero on every file.
         self._collisions_planned = 0
         collisions_reported = 0
-        protected_roots = tuple(item.canonical_path for item in library.references)
+        # From the saved library: a reference skipped for this run stays read-only.
+        references = await asyncio.to_thread(protected_roots, saved)
         if frozen_plan is not None and not dry_run:
-            if frozen_plan.destination_fingerprint is None:
-                raise ValueError(
-                    "The reviewed plan has no destination-freshness evidence; "
-                    "generate and review a new plan."
-                )
-            live_destination = await asyncio.to_thread(destination_fingerprint, dest_root)
-            if live_destination != frozen_plan.destination_fingerprint:
-                raise ValueError(
-                    "The destination changed while execution was preparing; "
-                    "generate and review a new plan."
-                )
+            transition_task(task, "validating")
+            await asyncio.to_thread(
+                require_reviewed_destination, frozen_plan, dest_root, cancel_signal, rich_task
+            )
         execution = (
             None
             if dry_run
@@ -390,7 +352,7 @@ class SortingService(SortingSupportMixin):
                 preservation=config.preservation_profile,
                 authorization=authorization,
                 effective_config_sha256=config_fingerprint(config),
-                protected_roots=protected_roots,
+                protected_roots=references,
                 frozen_plan=frozen_plan,
             )
         )
@@ -443,28 +405,17 @@ class SortingService(SortingSupportMixin):
                 else:
                     index_path = resolve_index_path(config)
                 index = DedupIndex(index_path)
-                await asyncio.to_thread(
-                    index.refresh,
-                    dest_root,
+                # References are only read here, never themselves organized.
+                dest_registry = await asyncio.to_thread(
+                    comparison_registry,
+                    index,
+                    library,
                     self._duplicates,
                     perceptual=config.duplicate_perceptual_enabled,
                     sample_video=True,
                     cancel_event=cancel_signal,
                     task=rich_task,
                 )
-                for reference in library.references:
-                    # Comparison-only: the reference library is read to decide
-                    # what is already covered, and is never itself organized.
-                    await asyncio.to_thread(
-                        index.refresh,
-                        reference.canonical_path,
-                        self._duplicates,
-                        perceptual=config.duplicate_perceptual_enabled,
-                        sample_video=True,
-                        cancel_event=cancel_signal,
-                        task=rich_task,
-                    )
-                dest_registry = await asyncio.to_thread(index.load_registry)
             finally:
                 if temporary_index is not None:
                     temporary_index.cleanup()
@@ -511,6 +462,17 @@ class SortingService(SortingSupportMixin):
             if frozen_plan is not None
             else {}
         )
+        # Which copy each planned file follows, or None when it is placed as its
+        # own file. The reviewed answer wins over what this run would conclude.
+        planned_keepers: dict[str, str | None] = (
+            {
+                action.source_path: action.keeper_path
+                for action in frozen_plan.actions
+                if action.companion_role is None
+            }
+            if frozen_plan is not None
+            else {}
+        )
         # Files the preview could not resolve as duplicate or not stay in place:
         # the plan holds no reviewed destination for them (MS-01).
         unresolved_sources: set[str] = (
@@ -538,7 +500,7 @@ class SortingService(SortingSupportMixin):
 
         # Per-file phase — reset the counter so the bar restarts cleanly from 0.
         if not cancel_signal.is_set():
-            _transition_task(task, "sorting", total=len(units))
+            transition_task(task, "sorting", total=len(units))
 
         if execution is not None:
             execution.emit("operation.phase_changed", phase="sorting", total=len(units))
@@ -570,6 +532,7 @@ class SortingService(SortingSupportMixin):
                 dest_registry=dest_registry,
                 reserved_destinations=reserved_destinations,
                 planned_destinations=planned_destinations,
+                planned_keepers=planned_keepers,
                 operation_rules=operation_rules,
                 operation_ai=operation_ai,
                 operation_classifier=operation_classifier,
@@ -601,8 +564,15 @@ class SortingService(SortingSupportMixin):
                 stats["junk"] += 1
             elif status == "already_in_destination":
                 stats["already_in_destination"] += 1
+                stats["already_in_reference"] += int(
+                    is_covered_by(str(record["duplicate_of"]), references)
+                )
             else:
                 stats["failed"] += 1
+            if status == "already_in_destination":
+                stats["uncovered_companions"] += sum(
+                    item["status"] == "companion_left_in_place" for item in unit_records
+                )
             if any(item["status"] == "incomplete_unit" for item in unit_records):
                 stats["incomplete_units"] += 1
 
@@ -626,7 +596,7 @@ class SortingService(SortingSupportMixin):
                 remaining = len(units) - (rank + 1)
                 eta = remaining / rate
             bytes_done += int(record.get("file_size") or 0)
-            _update_task(task, rank + 1, eta_seconds=eta, bytes_done=bytes_done)
+            update_task(task, rank + 1, eta_seconds=eta, bytes_done=bytes_done)
 
         # Drop any unprocessed slots (e.g. after a cancel); keep original order.
         file_records = [
@@ -661,6 +631,23 @@ class SortingService(SortingSupportMixin):
             }
             for finding in traversal.unmatched_companions
         )
+        if (
+            execution is not None
+            and execution.plan_guard is not None
+            and not cancel_signal.is_set()
+        ):
+            unprocessed = await asyncio.to_thread(
+                self._unprocessed_plan_records,
+                execution.plan_guard.remaining,
+                file_records,
+                traversal.issues,
+                operation_id,
+                execution,
+            )
+            missing = self._count_unprocessed(unprocessed, stats)
+            file_records.extend(unprocessed)
+            if rich_task is not None and missing:
+                rich_task.record_outcome("failed", count=missing)
         # Every reported record is either changed, deliberately left alone, or
         # needs attention. A cancellation leaves no record for work that never
         # started, which makes this an honest remaining-work count.
@@ -676,6 +663,10 @@ class SortingService(SortingSupportMixin):
                 if execution.unresolved and not cancel_signal.is_set()
                 else _operation_outcome(stats, cancelled=cancel_signal.is_set())
             )
+            settled = await asyncio.to_thread(execution.retry_leftover_stages)
+            for record in file_records:
+                if kept := record.get("preservation_warnings"):
+                    record["preservation_warnings"] = [w for w in kept if w not in settled]
             report_path = await asyncio.to_thread(execution.store_report, operation_outcome)
             execution.finish(operation_outcome)
             stats["outcome"] = operation_outcome
@@ -720,6 +711,7 @@ class SortingService(SortingSupportMixin):
         execution: OperationExecution | None,
         force_distinct: bool = False,
         left_unresolved: bool = False,
+        planned_keepers: Mapping[str, str | None] | None = None,
     ) -> list[dict[str, Any]]:
         """Process a primary first, then place its companions beside the result."""
         if left_unresolved:
@@ -728,6 +720,7 @@ class SortingService(SortingSupportMixin):
             return self._unresolved_unit_records(unit, operation_id, config, source_root)
         if planned_destinations is None:
             planned_destinations = {}
+        primary_was_planned = str(unit.primary) in planned_destinations
         primary = self._process_file(
             file_path=unit.primary,
             source_root=source_root,
@@ -739,6 +732,7 @@ class SortingService(SortingSupportMixin):
             dest_registry=dest_registry,
             reserved_destinations=reserved_destinations,
             planned_destinations=planned_destinations,
+            planned_keepers=planned_keepers,
             operation_rules=operation_rules,
             operation_ai=operation_ai,
             operation_classifier=operation_classifier,
@@ -748,6 +742,11 @@ class SortingService(SortingSupportMixin):
             unit_id=unit.unit_id,
             unit_primary_path=str(unit.primary),
             force_distinct=force_distinct,
+            companions=(
+                [member.path for member in unit.companions]
+                if config.companion_handling == "keep_with_primary"
+                else ()
+            ),
             preserve_tag_sidecar=config.companion_handling == "keep_with_primary"
             and any(
                 path_identity_key(str(member.path)) == path_identity_key(str(unit.primary) + ".xmp")
@@ -759,90 +758,22 @@ class SortingService(SortingSupportMixin):
             companion_role=None,
             unit_primary_path=str(unit.primary),
         )
-        records = [primary]
-        if not unit.companions:
-            return records
-
-        primary_destination = primary.get("dest_path")
-        can_place = primary["status"] not in {"failed", "cancelled", "corrupted"} and bool(
-            primary_destination
-        )
-        for member in unit.companions:
-            companion = self._new_companion_record(
-                member.path,
-                member.companion_role,
+        return [
+            primary,
+            *self._place_companions(
+                primary,
                 unit,
-                operation_id,
-                config,
-                source_root,
-            )
-            records.append(companion)
-            if primary["status"] in {"already_in_destination", "kept_in_place"}:
-                companion["status"] = "kept_in_place"
-                continue
-            if config.companion_handling == "leave_in_place":
-                companion.update(
-                    status="companion_left_in_place",
-                    error_message="Companion intentionally left in source; unit split.",
-                )
-                continue
-            if not can_place or cancel_signal.is_set():
-                companion.update(
-                    status="incomplete_unit",
-                    error_message=(
-                        "The primary or an earlier unit member did not commit."
-                        if not can_place
-                        else "Operation interrupted after the unit primary committed."
-                    ),
-                )
-                can_place = False
-                continue
-
-            destination = companion_destination(
-                Path(str(primary_destination)), member.path, unit.primary
-            )
-            companion["dest_path"] = str(destination)
-            companion["would_be_destination"] = str(destination)
-            if dry_run:
-                companion["status"] = "success"
-                continue
-            try:
-                placement = self._place(
-                    member.path,
-                    destination,
-                    kind="copy" if config.copy_instead_of_move else "move",
-                    config=config,
-                    execution=execution,
-                    source_root=source_root,
-                    unit_id=unit.unit_id,
-                    companion_role=member.companion_role,
-                    unit_primary_path=str(unit.primary),
-                )
-                companion.update(
-                    status="success",
-                    content_sha256=_result_sha256(placement),
-                    commit_method=placement.commit_method,
-                    source_safety=placement.source_safety,
-                    preservation_warnings=list(placement.warnings),
-                )
-            except Exception as exc:
-                logger.error(
-                    "Companion placement failed",
-                    unit_id=unit.unit_id,
-                    path=str(member.path),
-                    error=str(exc),
-                )
-                companion.update(status="incomplete_unit", error_message=str(exc))
-                if execution is not None:
-                    execution.record_failure(
-                        action_id=f"unit_{unit.unit_id}",
-                        source_path=member.path,
-                        code="incomplete_unit",
-                        diagnostic_code=type(exc).__name__,
-                    )
-                can_place = False
-                continue
-        return records
+                source_root=source_root,
+                dest_root=dest_root,
+                config=config,
+                dry_run=dry_run,
+                operation_id=operation_id,
+                planned_destinations=planned_destinations,
+                primary_was_planned=primary_was_planned,
+                cancel_signal=cancel_signal,
+                execution=execution,
+            ),
+        ]
 
     def _process_file(
         self,
@@ -866,6 +797,8 @@ class SortingService(SortingSupportMixin):
         unit_primary_path: str | None = None,
         force_distinct: bool = False,
         preserve_tag_sidecar: bool = False,
+        planned_keepers: Mapping[str, str | None] | None = None,
+        companions: Sequence[Path] = (),
     ) -> dict[str, Any]:
         """Process a single file through the full sort pipeline.
 
@@ -941,6 +874,17 @@ class SortingService(SortingSupportMixin):
                     if planned_destinations is not None
                     else None
                 )
+                if self._recognise_set_aside(
+                    record,
+                    file_path,
+                    "junk",
+                    dest_root,
+                    source_root,
+                    config,
+                    planned_junk,
+                    planned_destinations,
+                ):
+                    return record
                 dest = self._quarantine_auto(
                     file_path,
                     "junk",
@@ -1030,6 +974,11 @@ class SortingService(SortingSupportMixin):
                     content_sha256=match.content_sha256,
                 )
 
+            if planned_keepers and str(file_path) in planned_keepers:
+                match = as_reviewed(match, planned_keepers[str(file_path)])
+                if match.is_duplicate:
+                    record["duplicate_of"] = match.original_path
+
             if match.is_duplicate:
                 duplicate_category_result = CategoryResult(None, 0.0, 0.0)
                 duplicate_category: str | None = None
@@ -1109,7 +1058,9 @@ class SortingService(SortingSupportMixin):
                     # I-02: a cached hash is a candidate hint, never proof. So
                     # the keeper is re-read here rather than trusted.
                     keeper_path = Path(str(match.original_path))
-                    if destination_keeper_still_holds(keeper_path, record.get("content_sha256")):
+                    if destination_keeper_still_holds(
+                        keeper_path, match.keeper_sha256 or record.get("content_sha256")
+                    ):
                         # Identical verified content is already present. Report
                         # the skip, but do not manufacture another copy of it.
                         record.update(
@@ -1137,16 +1088,6 @@ class SortingService(SortingSupportMixin):
                     )
 
                 keeper = Path(str(match.original_path))
-                keeper_destination = (planned_destinations or {}).get(str(keeper))
-                if keeper_destination is None:
-                    keeper_destination = self._predict_keeper_destination(
-                        keeper,
-                        source_root,
-                        dest_root,
-                        config,
-                        rules,
-                        classifier,
-                    )
                 reviewed_copy = (
                     planned_destinations.get(str(file_path))
                     if planned_destinations is not None
@@ -1155,10 +1096,18 @@ class SortingService(SortingSupportMixin):
                 if reviewed_copy is not None:
                     dest = reviewed_copy
                     if reserved_destinations is not None:
-                        reserved_destinations.add(
-                            path_identity_key(str(dest.resolve(strict=False)))
-                        )
+                        reserved_destinations.add(reservation_key(dest))
                 else:
+                    keeper_destination = (planned_destinations or {}).get(str(keeper))
+                    if keeper_destination is None:
+                        keeper_destination = self._predict_keeper_destination(
+                            keeper,
+                            source_root,
+                            dest_root,
+                            config,
+                            rules,
+                            classifier,
+                        )
                     proposed = copy_destination(
                         keeper_destination,
                         keeper,
@@ -1166,10 +1115,16 @@ class SortingService(SortingSupportMixin):
                         source_root,
                         destination_root=dest_root,
                     )
+                    if self._already_placed(
+                        record, file_path, proposed, config, planned_destinations
+                    ):
+                        return record
                     reservations = (
                         reserved_destinations if reserved_destinations is not None else set()
                     )
-                    dest = reserve_destination(proposed, reservations)
+                    dest = reserve_destination(
+                        proposed, reservations, source=file_path, companions=companions
+                    )
 
                 provenance = contextualize_copy(
                     provenance,
@@ -1202,6 +1157,17 @@ class SortingService(SortingSupportMixin):
                     if planned_destinations is not None
                     else None
                 )
+                if self._recognise_set_aside(
+                    record,
+                    file_path,
+                    "junk",
+                    dest_root,
+                    source_root,
+                    config,
+                    reviewed_junk,
+                    planned_destinations,
+                ):
+                    return record
                 dest = self._quarantine_auto(
                     file_path,
                     "junk",
@@ -1223,6 +1189,17 @@ class SortingService(SortingSupportMixin):
                 )
                 return record
 
+            if (
+                extracted_date is None
+                and config.run_mode == "deduplicate_only"
+                and result.suspicious
+                and str(file_path) not in (planned_destinations or {})
+            ):
+                # Preview leaves a file whose date is not believable alone here:
+                # it is not a copy, so in this mode it stays where it is.
+                record["status"] = "kept_in_place"
+                return record
+
             # Unknown date — quarantined respecting the copy-mode invariant.
             if extracted_date is None:
                 reviewed_unknown = (
@@ -1230,6 +1207,17 @@ class SortingService(SortingSupportMixin):
                     if planned_destinations is not None
                     else None
                 )
+                if self._recognise_set_aside(
+                    record,
+                    file_path,
+                    "unknown",
+                    dest_root,
+                    source_root,
+                    config,
+                    reviewed_unknown,
+                    planned_destinations,
+                ):
+                    return record
                 dest = self._quarantine_auto(
                     file_path,
                     "unknown",
@@ -1257,6 +1245,17 @@ class SortingService(SortingSupportMixin):
                     if planned_destinations is not None
                     else None
                 )
+                if self._recognise_set_aside(
+                    record,
+                    file_path,
+                    "future",
+                    dest_root,
+                    source_root,
+                    config,
+                    reviewed_future,
+                    planned_destinations,
+                ):
+                    return record
                 dest = self._quarantine_auto(
                     file_path,
                     "future",
@@ -1316,9 +1315,7 @@ class SortingService(SortingSupportMixin):
             if reviewed_final is not None:
                 planned_final = reviewed_final
                 if reserved_destinations is not None:
-                    reserved_destinations.add(
-                        path_identity_key(str(planned_final.resolve(strict=False)))
-                    )
+                    reserved_destinations.add(reservation_key(planned_final))
                 initial_dest = initial_transfer_destination(planned_final, file_path)
             else:
                 initial_dest, planned_final = self._plan_dest(
@@ -1331,6 +1328,7 @@ class SortingService(SortingSupportMixin):
                     sanitize_path_segment(raw_camera or ""),
                     route_suffix,
                     reserved_destinations,
+                    companions,
                 )
             dest = initial_dest
             record["would_be_destination"] = str(planned_final)
@@ -1381,7 +1379,8 @@ class SortingService(SortingSupportMixin):
                     provenance=provenance,
                 )
                 dest = placement.destination_path
-                record["content_sha256"] = _result_sha256(placement)
+                original_sha256 = result_sha256(placement)
+                record["content_sha256"] = original_sha256
                 record["commit_method"] = placement.commit_method
                 record["source_safety"] = placement.source_safety
                 record["preservation_warnings"] = list(placement.warnings)
@@ -1456,12 +1455,12 @@ class SortingService(SortingSupportMixin):
                 # and before validation (so a bad write is still caught).
                 reviewed_tags = reviewed_ai_tags(execution, file_path)
                 if reviewed_tags is not None:
-                    record["tags"] = _merge_tags([*record["tags"], *reviewed_tags])
+                    record["tags"] = merge_tags([*record["tags"], *reviewed_tags])
                 elif config.ai_tagging_enabled and ai is not None:
                     try:
                         ai_tags = ai.tag_file(dest, stop_check(cancel_signal))
                         if ai_tags:
-                            record["tags"] = _merge_tags([*record["tags"], *ai_tags])
+                            record["tags"] = merge_tags([*record["tags"], *ai_tags])
                     except InferenceCancelled:
                         logger.info("AI tagging skipped after cancellation", path=str(dest))
                     except Exception as exc:
@@ -1516,6 +1515,8 @@ class SortingService(SortingSupportMixin):
             # set error_message above — clear it so success records never carry
             # failure evidence (the `suspicious` fields keep the reason).
             record.update(status="success", dest_path=str(dest), error_message=None)
+            if authorization.requested and config.remove_duplicates and not dry_run:
+                remember_derived_result(config, original_sha256, dest)
 
         except (DuplicateCheckCancelled, InferenceCancelled):
             record["status"] = "cancelled"
@@ -1526,7 +1527,7 @@ class SortingService(SortingSupportMixin):
                 file_path=file_path,
                 record=record,
                 execution=execution,
-                action_id=f"unplanned_{_digest(file_path)}",
+                action_id=f"unplanned_{path_digest(file_path)}",
             )
             return record
         except IntegrityTransferError as exc:
@@ -1535,7 +1536,7 @@ class SortingService(SortingSupportMixin):
                 file_path=file_path,
                 record=record,
                 execution=execution,
-                fallback_action_id=f"integrity_{_digest(file_path)}",
+                fallback_action_id=f"integrity_{path_digest(file_path)}",
             )
             return record
         except Exception as exc:
@@ -1556,6 +1557,17 @@ class SortingService(SortingSupportMixin):
                     if planned_destinations is not None
                     else None
                 )
+                if self._recognise_set_aside(
+                    record,
+                    file_path,
+                    "failed",
+                    dest_root,
+                    source_root,
+                    config,
+                    reviewed_failed,
+                    planned_destinations,
+                ):
+                    return record
                 dest = self._quarantine_auto(
                     file_path,
                     "failed",

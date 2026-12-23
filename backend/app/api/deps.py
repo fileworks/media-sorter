@@ -35,3 +35,12 @@ def get_config(request: Request) -> Config:
 
 ContainerDep = Annotated[ServiceContainer, Depends(get_container)]
 ConfigDep = Annotated[Config, Depends(get_config)]
+
+
+def require_media_changes_allowed(container: ContainerDep) -> None:
+    """Refuse a route that changes media while startup recovery is running."""
+    container.recovery.require_finished()
+
+
+#: For ``dependencies=[...]`` on every route that moves, writes or deletes media.
+MEDIA_CHANGE_GUARD = Depends(require_media_changes_allowed)

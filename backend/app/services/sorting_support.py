@@ -5,31 +5,56 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import os
+import time
 import uuid
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import replace
 from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from app.core.config import Config
-from app.core.exceptions import MutationPolicyError
-from app.core.integrity import MutationActionKind, OperationOutcomeCode, PreservationProfile
+from app.core.exceptions import ConflictError, MutationPolicyError
+from app.core.integrity import (
+    MutationActionKind,
+    OperationOutcomeCode,
+    PreservationProfile,
+    SourceSafetyState,
+)
 from app.core.integrity_policy import MutationAuthorization
 from app.core.logging_config import get_logger
 from app.core.media_units import CompanionRole, MediaUnit
+from app.core.paths import path_identity_key
 from app.core.provenance import OutcomeProvenance
+from app.core.rules import normalized_key
+from app.core.sort_plan import (
+    MISSING_DESTINATION,
+    FrozenSortAction,
+    FrozenSortPlan,
+    destination_still_as_planned,
+    measure_destination,
+    stale_destination_error,
+)
 from app.services.ai.category_classifier_service import (
     CategoryClassifierService,
     CategoryResult,
 )
+from app.services.companion_coverage import (
+    CompanionCoverage,
+    companion_coverage,
+    existing_placement,
+)
 from app.services.destination import (
     build_dest_dir,
+    companion_destination,
     normalized_suffix,
     predicted_filename,
     quarantine_dir,
     rename_stem,
     reserve_destination,
 )
+from app.services.duplicate_service import DuplicateMatch
 from app.services.extraction_service import DateExtractionService
 from app.services.junk_filter import classify_junk
 from app.services.operation_execution import OperationExecution
@@ -39,12 +64,56 @@ from app.utils.media_utils import is_video
 from app.utils.path_utils import sanitize_path_segment
 
 if TYPE_CHECKING:
+    from app.background_tasks.task_manager import Task
     from app.core.database import DatabaseManager
     from app.services.config_service import ConfigService
-    from app.services.filesystem_service import FileSystemService
+    from app.services.filesystem_service import FileSystemService, TraversalIssue
     from app.services.metadata_service import MetadataService
 
 logger = get_logger(__name__)
+
+
+def require_destination_not_vanished(plan: FrozenSortPlan, target: str) -> None:
+    """Refuse a destination that existed during preview and is gone now.
+
+    The run is about to create a missing destination. For a disconnected volume
+    that would start a second, empty library in place of the reviewed one.
+    """
+    planned = plan.destination_fingerprint
+    if planned is not None and planned != MISSING_DESTINATION and not Path(target).exists():
+        raise stale_destination_error(plan.plan_id)
+
+
+def require_reviewed_destination(
+    plan: FrozenSortPlan,
+    destination: Path,
+    cancel_signal: Any,
+    task: Task | None,
+) -> None:
+    """Prove by content that the destination is still the reviewed one.
+
+    This is the only full read of the destination in a start. It runs in the
+    task so it can be watched and cancelled, and before the operation opens its
+    journal, so nothing has been changed when it refuses.
+    """
+    if plan.destination_fingerprint is None:
+        raise ConflictError(
+            "The reviewed plan has no destination-freshness evidence; "
+            "generate and review a new plan.",
+            details={"reason": "destination_evidence_missing", "plan_id": plan.plan_id},
+        )
+    reported = 0.0
+
+    def report(files: int, bytes_read: int) -> None:
+        nonlocal reported
+        now = time.monotonic()
+        if task is not None and now - reported >= 0.5:
+            reported = now
+            task.update_progress(files, bytes_done=bytes_read)
+
+    live = measure_destination(destination, is_cancelled=cancel_signal.is_set, on_progress=report)
+    if not destination_still_as_planned(plan.destination_fingerprint, live.fingerprint):
+        raise stale_destination_error(plan.plan_id)
 
 
 def operation_outcome(stats: dict[str, Any], *, cancelled: bool) -> OperationOutcomeCode:
@@ -62,6 +131,7 @@ def operation_outcome(stats: dict[str, Any], *, cancelled: bool) -> OperationOut
         or stats["issues"]
         or stats["partial"]
         or stats.get("unmatched_companions")
+        or stats.get("uncovered_companions")
     ):
         return "completed_with_warnings"
     return "completed"
@@ -120,6 +190,49 @@ def reviewed_ai_tags(execution: OperationExecution | None, source: Path) -> list
     if action is None:
         return None
     return list(action.ai_tags or ())
+
+
+def result_sha256(result: TransferResult) -> str | None:
+    return result.integrity.observed_result_sha256 if result.integrity is not None else None
+
+
+def as_reviewed(match: DuplicateMatch, keeper: str | None) -> DuplicateMatch:
+    """Let the reviewed plan decide whether a file is set aside, and behind what.
+
+    Review can demote a file that merely looks like the kept one, and keep one
+    that this run would call a copy. Both are the user's decision; the run only
+    supplies evidence. Identical content already in the library still wins,
+    because it means that nothing has to be written at all.
+    """
+    if match.is_duplicate and match.scope == "destination":
+        return match
+    if match.is_duplicate == (keeper is not None) and match.original_path == keeper:
+        return match
+    if keeper is None and not match.is_duplicate:
+        return match
+    return replace(
+        match,
+        is_duplicate=keeper is not None,
+        original_path=keeper if keeper is not None else match.original_path,
+        scope="run" if keeper is not None else None,
+    )
+
+
+def merge_tags(tags: list[str]) -> list[str]:
+    """De-duplicate normalized tags while preserving first spelling and order."""
+    merged: list[str] = []
+    seen: set[str] = set()
+    for tag in tags:
+        key = normalized_key(tag)
+        if key and key not in seen:
+            seen.add(key)
+            merged.append(tag)
+    return merged
+
+
+def path_digest(path: Path) -> str:
+    """Short stable identifier for a path, for action ids that have no manifest."""
+    return hashlib.sha256(str(path).encode("utf-8")).hexdigest()[:16]
 
 
 class SortingSupportMixin:
@@ -201,6 +314,225 @@ class SortingSupportMixin:
             )
         return records
 
+    def _place_companions(
+        self,
+        primary: Mapping[str, Any],
+        unit: MediaUnit,
+        *,
+        source_root: Path,
+        dest_root: Path,
+        config: Config,
+        dry_run: bool,
+        operation_id: str,
+        planned_destinations: Mapping[str, Path],
+        primary_was_planned: bool,
+        cancel_signal: Any,
+        execution: OperationExecution | None,
+    ) -> list[dict[str, Any]]:
+        """Place companions beside their processed primary, or say why not."""
+        records: list[dict[str, Any]] = []
+        if not unit.companions:
+            return records
+
+        primary_destination = primary.get("dest_path")
+        can_place = primary["status"] not in {"failed", "cancelled", "corrupted"} and bool(
+            primary_destination
+        )
+        coverage: dict[Path, CompanionCoverage] = {}
+        if (
+            primary["status"] == "already_in_destination"
+            and config.companion_handling == "keep_with_primary"
+        ):
+            would_be = primary["would_be_destination"]
+            coverage = companion_coverage(
+                unit.primary,
+                [member.path for member in unit.companions],
+                Path(str(primary["duplicate_of"])),
+                would_be=Path(str(would_be)) if would_be else None,
+                source_root=source_root,
+                destination_root=dest_root,
+            )
+        for member in unit.companions:
+            companion = self._new_companion_record(
+                member.path,
+                member.companion_role,
+                unit,
+                operation_id,
+                config,
+                source_root,
+            )
+            records.append(companion)
+            repair = (
+                planned_destinations.get(str(member.path))
+                if coverage and not primary_was_planned
+                else None
+            )
+            if repair is None and primary["status"] in {"already_in_destination", "kept_in_place"}:
+                covered = coverage.get(member.path)
+                companion["status"] = "kept_in_place"
+                if covered is not None and covered.state != "covered":
+                    companion.update(
+                        status="companion_left_in_place",
+                        error_message=(
+                            "The main file is already in the library but this companion is "
+                            "not; preview again to add it."
+                            if covered.state == "missing"
+                            else covered.explanation
+                        ),
+                    )
+                continue
+            if config.companion_handling == "leave_in_place":
+                companion.update(
+                    status="companion_left_in_place",
+                    error_message="Companion intentionally left in source; unit split.",
+                )
+                continue
+            if (not can_place and repair is None) or cancel_signal.is_set():
+                companion.update(
+                    status="incomplete_unit",
+                    error_message=(
+                        "The primary or an earlier unit member did not commit."
+                        if not can_place
+                        else "Operation interrupted after the unit primary committed."
+                    ),
+                )
+                can_place = False
+                continue
+
+            destination = repair or companion_destination(
+                Path(str(primary_destination)), member.path, unit.primary
+            )
+            if repair is not None:
+                companion["action"] = "copy"
+            companion["dest_path"] = str(destination)
+            companion["would_be_destination"] = str(destination)
+            if dry_run:
+                companion["status"] = "success"
+                continue
+            try:
+                placement = self._place(
+                    member.path,
+                    destination,
+                    kind="copy" if repair is not None or config.copy_instead_of_move else "move",
+                    config=config,
+                    execution=execution,
+                    source_root=source_root,
+                    move=False if repair is not None else None,
+                    unit_id=unit.unit_id,
+                    companion_role=member.companion_role,
+                    unit_primary_path=str(unit.primary),
+                )
+                companion.update(
+                    status="success",
+                    content_sha256=result_sha256(placement),
+                    commit_method=placement.commit_method,
+                    source_safety=placement.source_safety,
+                    preservation_warnings=list(placement.warnings),
+                )
+            except Exception as exc:
+                logger.error(
+                    "Companion placement failed",
+                    unit_id=unit.unit_id,
+                    path=str(member.path),
+                    error=str(exc),
+                )
+                companion.update(status="incomplete_unit", error_message=str(exc))
+                if execution is not None:
+                    execution.record_failure(
+                        action_id=f"unit_{unit.unit_id}",
+                        source_path=member.path,
+                        code="incomplete_unit",
+                        diagnostic_code=type(exc).__name__,
+                    )
+                can_place = False
+                continue
+        return records
+
+    @staticmethod
+    def _count_unprocessed(unprocessed: Sequence[Mapping[str, Any]], stats: dict[str, Any]) -> int:
+        """Add unprocessed records to the totals; return how many main files failed."""
+        missing: int = sum(record["status"] == "failed" for record in unprocessed)
+        stats["failed"] += missing
+        stats["incomplete_units"] += len(
+            {
+                (record["source_root"], record["unit_id"])
+                for record in unprocessed
+                if record["companion_role"]
+            }
+        )
+        stats["not_processed"] = len(unprocessed)
+        # They were part of the reviewed run although the scan never saw them.
+        stats["total"] += len(unprocessed)
+        return missing
+
+    def _unprocessed_plan_records(
+        self,
+        remaining: Iterable[FrozenSortAction],
+        records: Iterable[Mapping[str, Any]],
+        issues: Iterable[TraversalIssue],
+        operation_id: str,
+        execution: OperationExecution,
+    ) -> list[dict[str, Any]]:
+        """Report every reviewed action this run neither did nor explained.
+
+        The run works on what it finds now. A file that went away after preview
+        is never enumerated, so without this the plan promised a placement that
+        silently did not happen while the run called itself complete.
+        """
+        # Another spelling of the same name counts, unless the plan knows that
+        # spelling as a file of its own: on a case-sensitive disk it is one.
+        guard = execution.plan_guard
+        planned = {action.source_path for action in guard.plan.actions} if guard else set()
+        exact = {str(record["source_path"]) for record in records}
+        respelled = {path_identity_key(path) for path in exact - planned}
+        unread = [Path(issue.path) for issue in issues]
+        unprocessed: list[dict[str, Any]] = []
+        for action in remaining:
+            source = Path(action.source_path)
+            if action.source_path in exact or path_identity_key(action.source_path) in respelled:
+                continue
+            if any(source == path or path in source.parents for path in unread):
+                reason = "source_unreadable"
+                message = "The folder of this file could not be read; it was not transferred."
+            elif not os.path.lexists(source):
+                reason = "source_missing"
+                message = "The file is no longer where preview found it; it was not transferred."
+            else:
+                reason = "source_not_enumerated"
+                message = "The file no longer matches this run's selection; it was not transferred."
+            safety: SourceSafetyState = (
+                "source_retained" if reason == "source_not_enumerated" else "ambiguous"
+            )
+            logger.error("Planned file was not processed", path=str(source), reason=reason)
+            execution.record_failure(
+                action_id=f"unprocessed_{action.identity[:16]}",
+                source_path=source,
+                code="failed",
+                diagnostic_code=reason,
+                source_safety=safety,
+            )
+            unprocessed.append(
+                {
+                    "id": str(uuid.uuid4()),
+                    "operation_id": operation_id,
+                    "source_path": action.source_path,
+                    "dest_path": None,
+                    "extracted_date": action.resolved_date,
+                    "metadata_source": None,
+                    "action": "copy" if action.source_effect == "retained" else "move",
+                    "status": "failed" if action.companion_role is None else "incomplete_unit",
+                    "error_message": message,
+                    "file_size": action.expected_size_bytes,
+                    "file_type": source.suffix.lower(),
+                    "unit_id": action.unit_id,
+                    "companion_role": action.companion_role,
+                    "source_root": action.source_root,
+                    "source_safety": safety,
+                    "would_be_destination": action.reviewed_destination_path,
+                }
+            )
+        return unprocessed
+
     def _refuse_protected_without_execution(self, source: Path, destination: Path) -> None:
         """C-14: never touch a reference root on the unguarded path.
 
@@ -254,9 +586,11 @@ class SortingSupportMixin:
         companion_role: CompanionRole | None = None,
         unit_primary_path: str | None = None,
         provenance: OutcomeProvenance | None = None,
+        move: bool | None = None,
     ) -> TransferResult:
         """Place media through the authorized, journalled, verified executor."""
-        move = not config.copy_instead_of_move
+        if move is None:
+            move = not config.copy_instead_of_move
         if execution is None:
             self._refuse_protected_without_execution(source, destination)
             return (
@@ -382,6 +716,7 @@ class SortingSupportMixin:
         camera: str = "",
         route_suffix: str | None = None,
         reserved_destinations: set[str] | None = None,
+        companions: Sequence[Path] = (),
     ) -> tuple[Path, Path]:
         """Compute a collision-free destination path without mutating storage."""
         dest_dir = build_dest_dir(
@@ -396,7 +731,9 @@ class SortingSupportMixin:
         )
         wanted = dest_dir / predicted_filename(file_path, extracted_date, config)
         if reserved_destinations is not None:
-            final = reserve_destination(wanted, reserved_destinations)
+            final = reserve_destination(
+                wanted, reserved_destinations, source=file_path, companions=companions
+            )
         else:
             final = self._fs.find_available_filename(wanted)
         self._collisions_planned += int(final != wanted)
@@ -417,6 +754,53 @@ class SortingSupportMixin:
         new_path = self._fs.find_available_filename(path.parent / new_name)
         path.rename(new_path)
         return new_path
+
+    def _recognise_set_aside(
+        self,
+        record: dict[str, Any],
+        file_path: Path,
+        reason: str,
+        dest_root: Path,
+        source_root: Path,
+        config: Config,
+        reviewed: Path | None,
+        planned_destinations: dict[str, Path] | None,
+    ) -> bool:
+        """Whether an earlier run already put this file in its review folder."""
+        if reviewed is not None:
+            return False
+        proposed = quarantine_dir(dest_root, reason, file_path, source_root) / file_path.name
+        if not self._already_placed(record, file_path, proposed, config, planned_destinations):
+            return False
+        record["would_be_destination"] = str(proposed)
+        return True
+
+    @staticmethod
+    def _already_placed(
+        record: dict[str, Any],
+        file_path: Path,
+        proposed: Path,
+        config: Config,
+        planned_destinations: dict[str, Path] | None,
+    ) -> bool:
+        """Settle ``record`` when identical content is already at ``proposed``."""
+        if not (config.remove_duplicates and config.duplicate_exact_enabled):
+            return False
+        found = existing_placement(file_path, proposed)
+        if found is None:
+            return False
+        if planned_destinations is not None:
+            # Copies of this file are set aside behind the name it really has.
+            planned_destinations[str(file_path)] = found
+        record.update(
+            status="already_in_destination",
+            dest_path=None,
+            duplicate_type="exact",
+            duplicate_similarity=None,
+            duplicate_of=str(found),
+            error_message=None,
+        )
+        return True
 
     def _quarantine_auto(
         self,

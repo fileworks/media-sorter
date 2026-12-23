@@ -20,7 +20,7 @@ from app.core.media_units import CompanionHandling, bind_media_units
 from app.services.catalog import MediaCatalog, ObservedFile, bounded_sample_sha256
 from app.services.pipeline import batched
 from app.utils.media_utils import is_media
-from app.utils.path_utils import path_relationship
+from app.utils.path_utils import is_directory_link, is_windows_system_directory, path_relationship
 
 logger = get_logger(__name__)
 
@@ -46,6 +46,8 @@ class TraversalRules:
         if not self.recursive and depth > 0:
             return True
         if self.max_depth is not None and depth > self.max_depth:
+            return True
+        if is_windows_system_directory(directory):
             return True
         if any(_is_within(directory, exclusion, root) for exclusion in self.exclusions):
             return True
@@ -129,7 +131,7 @@ def walk(
         observed_entries: list[tuple[Path, os.stat_result]] = []
         for entry in entries:
             try:
-                if entry.is_symlink() and not rules.follow_symlinks:
+                if is_directory_link(entry) and not rules.follow_symlinks:
                     stats.excluded += 1
                     continue
                 if entry.is_dir():

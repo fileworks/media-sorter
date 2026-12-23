@@ -1,6 +1,6 @@
 /** Enrich — optional conversion, tagging, and repair work. */
 
-import { clampConfidence, clampMargin, clampMaxTags } from "@/components/config/constants";
+import { numberInRange } from "@/components/config/constants";
 import type { SectionProps } from "@/components/config/constants";
 import { AiCapabilityChip, ModelTierSelect } from "@/components/config/fields/AiEngine";
 import { AiTagsInput } from "@/components/config/fields/AiTagsInput";
@@ -9,7 +9,7 @@ import { CategorySuggestions } from "@/components/config/fields/CategorySuggesti
 import { CategoryTagsInput } from "@/components/config/fields/CategoryTagsInput";
 import { RuleBuilderInline } from "@/components/RuleBuilder";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
+import { NumberInput } from "@/components/ui/number-input";
 import { Select, SelectItem } from "@/components/ui/select";
 import { Disclosure } from "@/components/ui/disclosure";
 import { Segmented, SettingGroup, SettingRow, SubSetting } from "@/components/ui/setting-row";
@@ -283,20 +283,13 @@ export function EnrichGroup({ config, updateConfig, onReset }: SectionProps) {
                 stacked
                 last
               >
-                <Input
+                <NumberInput
                   id="ai-max-tags"
-                  type="number"
                   min={1}
                   max={50}
                   value={config.ai_tagging_max_tags}
-                  onChange={(event) =>
-                    updateConfig({
-                      ai_tagging_max_tags: clampMaxTags(
-                        event.target.value,
-                        config.ai_tagging_max_tags,
-                      ),
-                    })
-                  }
+                  parse={numberInRange(1, 50, true)}
+                  onCommit={(value) => updateConfig({ ai_tagging_max_tags: value })}
                 />
               </SettingRow>
               <SettingRow
@@ -306,21 +299,14 @@ export function EnrichGroup({ config, updateConfig, onReset }: SectionProps) {
                 stacked
                 last
               >
-                <Input
+                <NumberInput
                   id="ai-confidence"
-                  type="number"
                   min={0}
                   max={1}
                   step={0.05}
                   value={config.ai_tagging_confidence_threshold}
-                  onChange={(event) =>
-                    updateConfig({
-                      ai_tagging_confidence_threshold: clampConfidence(
-                        event.target.value,
-                        config.ai_tagging_confidence_threshold,
-                      ),
-                    })
-                  }
+                  parse={numberInRange(0, 1)}
+                  onCommit={(value) => updateConfig({ ai_tagging_confidence_threshold: value })}
                 />
               </SettingRow>
             </div>
@@ -401,21 +387,14 @@ export function EnrichGroup({ config, updateConfig, onReset }: SectionProps) {
             stacked
             last
           >
-            <Input
+            <NumberInput
               id="categorize-margin"
-              type="number"
               min={0}
               max={0.5}
               step={0.05}
               value={config.categorize_min_margin}
-              onChange={(event) =>
-                updateConfig({
-                  categorize_min_margin: clampMargin(
-                    event.target.value,
-                    config.categorize_min_margin,
-                  ),
-                })
-              }
+              parse={numberInRange(0, 0.5)}
+              onCommit={(value) => updateConfig({ categorize_min_margin: value })}
               className="max-w-[8rem]"
             />
           </SettingRow>
@@ -479,25 +458,18 @@ export function EnrichGroup({ config, updateConfig, onReset }: SectionProps) {
         htmlFor="index-workers"
       >
         <div className="flex items-center gap-2">
-          <Input
+          <NumberInput
             id="index-workers"
-            type="number"
             min={0}
             max={32}
             // 0 and empty both mean "ask the machine", which is what the
             // placeholder says. Storing null rather than a number is what keeps
             // the setting automatic on a machine with a different core count.
-            value={config.index_workers ?? ""}
+            value={config.index_workers}
             placeholder={t("config.indexWorkers.auto")}
-            onChange={(event) => {
-              const raw = Number(event.target.value);
-              updateConfig({
-                index_workers:
-                  event.target.value === "" || !Number.isFinite(raw) || raw <= 0
-                    ? null
-                    : Math.min(32, Math.trunc(raw)),
-              });
-            }}
+            parse={numberInRange(0, 32, true)}
+            onCommit={(value) => updateConfig({ index_workers: value === 0 ? null : value })}
+            onClear={() => updateConfig({ index_workers: null })}
             className="w-28"
           />
           {config.index_workers === null && (
@@ -520,18 +492,15 @@ export function EnrichGroup({ config, updateConfig, onReset }: SectionProps) {
               description={t("config.thumbnailCache.budgetHelp")}
               htmlFor="thumbnail-cache-budget"
             >
-              <Input
+              <NumberInput
                 id="thumbnail-cache-budget"
-                type="number"
                 min={16}
                 max={16384}
                 step={16}
                 value={Math.round(config.thumbnail_cache_budget_bytes / (1024 * 1024))}
-                onChange={(event) =>
-                  updateConfig({
-                    thumbnail_cache_budget_bytes:
-                      Math.max(16, Number(event.target.value) || 16) * 1024 * 1024,
-                  })
+                parse={numberInRange(16, 16384, true)}
+                onCommit={(value) =>
+                  updateConfig({ thumbnail_cache_budget_bytes: value * 1024 * 1024 })
                 }
                 className="w-28"
               />

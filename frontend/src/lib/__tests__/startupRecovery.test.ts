@@ -108,6 +108,14 @@ describe("startBlock", () => {
     expect(startBlock([finished]).blocked).toBe(false);
   });
 
+  it("blocks when the check failed before it could name a file", () => {
+    for (const reason of ["recovery_failed", "authorization_missing"] as const) {
+      const blocked = startBlock([operation({ artifacts: [], reason })]);
+      expect(blocked.blocked).toBe(true);
+      expect(blocked.headlineKey).toBe("recovery.headline.unchecked");
+    }
+  });
+
   it("is not blocked by an empty list", () => {
     expect(startBlock([]).blocked).toBe(false);
   });

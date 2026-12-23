@@ -5,6 +5,11 @@ import type { ViewMode } from "@/components/screens/review/ReviewToolbar";
 import {
   keeperProposals,
   keeperRecommendations,
+  withKeepAll,
+  withKeeper,
+  withKeepers,
+  decisionFits,
+  type DecisionSet,
   type DuplicateDecision,
 } from "@/lib/duplicateDecisions";
 import { planDuplicateSets, reviewedSetsFrom, toReviewRows } from "@/lib/reviewRows";
@@ -411,22 +416,27 @@ export function useReviewSurface(
    * re-enter itself. Reading the catalog alone dropped every decision made on a
    * set only the dry run found, the moment it was made.
    */
-  const liveMembersBySet = useMemo(() => {
-    const members = new Map<string, Set<string>>();
+  const liveSets = useMemo(() => {
+    const sets = new Map<string, DecisionSet>();
     for (const group of stacks) {
-      members.set(
-        group.group_id,
-        new Set(
+      sets.set(group.group_id, {
+        id: group.group_id,
+        members: new Map(
           group.members
             .filter((member) => member.role !== "reference")
-            .map((member) => member.member_id),
+            .map((member) => [member.member_id, member.observed_path]),
         ),
-      );
+        keepable: group.keepable_member_ids,
+      });
     }
     for (const set of planDuplicateSets(result.items)) {
-      members.set(set.id, new Set(set.memberPaths));
+      sets.set(set.id, {
+        id: set.id,
+        members: new Map(set.memberPaths.map((path) => [path, path])),
+        keepable: set.keepable,
+      });
     }
-    return members;
+    return sets;
   }, [result.items, stacks]);
 
   const protectedSetIds = useMemo(
@@ -447,12 +457,12 @@ export function useReviewSurface(
       if (current.size === 0) return current;
       const valid = [...current].filter(([id, decision]) => {
         if (protectedSetIds.has(id)) return false;
-        const members = liveMembersBySet.get(id);
+        const set = liveSets.get(id);
         // Catalog sets arrive asynchronously. Preserve their durable choices
         // until that catalog has either loaded or failed visibly; plan-derived
         // ids can be checked immediately against the frozen preview.
-        if (members === undefined) return !catalogReady && !id.startsWith("plan:");
-        return decision.kind === "keep_all" || members.has(decision.memberId);
+        if (set === undefined) return !catalogReady && !id.startsWith("plan:");
+        return decisionFits(set, decision);
       });
       return valid.length === current.size ? current : new Map(valid);
     });
@@ -460,59 +470,48 @@ export function useReviewSurface(
       const valid = [...current].filter(
         (id) =>
           !protectedSetIds.has(id) &&
-          (liveMembersBySet.has(id) || (!catalogReady && !id.startsWith("plan:"))),
+          (liveSets.has(id) || (!catalogReady && !id.startsWith("plan:"))),
       );
       return valid.length === current.size ? current : new Set(valid);
     });
     setQueueSetId((current) => {
       if (current === null) return current;
-      return liveMembersBySet.has(current) || (!catalogReady && !current.startsWith("plan:"))
+      return liveSets.has(current) || (!catalogReady && !current.startsWith("plan:"))
         ? current
         : null;
     });
-  }, [catalogReady, liveMembersBySet, protectedSetIds]);
+  }, [catalogReady, liveSets, protectedSetIds]);
 
   const chooseKeeper = useCallback(
     (groupId: string, memberId: string) => {
       if (protectedSetIds.has(groupId)) return;
-      setDecisions((current) => new Map(current).set(groupId, { kind: "keeper", memberId }));
+      setDecisions((current) => withKeeper(current, liveSets, groupId, memberId));
     },
-    [protectedSetIds],
+    [liveSets, protectedSetIds],
   );
 
   const chooseKeepers = useCallback(
     (choices: readonly { groupId: string; memberId: string }[]) => {
-      setDecisions((current) => {
-        const next = new Map(current);
-        for (const choice of choices) {
-          if (protectedSetIds.has(choice.groupId)) continue;
-          next.set(choice.groupId, { kind: "keeper", memberId: choice.memberId });
-        }
-        return next;
-      });
+      const editable = choices.filter((choice) => !protectedSetIds.has(choice.groupId));
+      setDecisions((current) => withKeepers(current, liveSets, editable));
     },
-    [protectedSetIds],
+    [liveSets, protectedSetIds],
   );
 
   const markNotDuplicates = useCallback(
     (groupId: string) => {
       if (protectedSetIds.has(groupId)) return;
-      setDecisions((current) => new Map(current).set(groupId, { kind: "keep_all" }));
+      setDecisions((current) => withKeepAll(current, liveSets, [groupId]));
     },
-    [protectedSetIds],
+    [liveSets, protectedSetIds],
   );
 
   const markManyNotDuplicates = useCallback(
     (groupIds: readonly string[]) => {
-      setDecisions((current) => {
-        const next = new Map(current);
-        for (const groupId of groupIds) {
-          if (!protectedSetIds.has(groupId)) next.set(groupId, { kind: "keep_all" });
-        }
-        return next;
-      });
+      const editable = groupIds.filter((groupId) => !protectedSetIds.has(groupId));
+      setDecisions((current) => withKeepAll(current, liveSets, editable));
     },
-    [protectedSetIds],
+    [liveSets, protectedSetIds],
   );
 
   const clearDecision = useCallback((groupId: string) => {
@@ -534,15 +533,10 @@ export function useReviewSurface(
   }, []);
 
   const acceptAllProposals = useCallback(() => {
-    setDecisions((current) => {
-      const next = new Map(current);
-      for (const [groupId, proposal] of proposals) {
-        if (protectedSetIds.has(groupId)) continue;
-        next.set(groupId, { kind: "keeper", memberId: proposal.memberId });
-      }
-      return next;
-    });
-  }, [proposals, protectedSetIds]);
+    chooseKeepers(
+      [...proposals].map(([groupId, proposal]) => ({ groupId, memberId: proposal.memberId })),
+    );
+  }, [chooseKeepers, proposals]);
 
   const toggleSetSelection = useCallback((groupId: string) => {
     setSelectedSetIds((current) => {

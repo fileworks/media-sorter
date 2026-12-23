@@ -332,7 +332,7 @@ export function ResolveQueue({
   const chooseByNumber = useCallback(
     (position: number): boolean => {
       const row = candidates[position];
-      if (row === undefined || row.status === "baseline") return false;
+      if (row === undefined || row.status === "baseline" || row.stack?.cannotKeep) return false;
       keepCopy(row.source);
       return true;
     },
@@ -756,14 +756,14 @@ export function ResolveQueue({
 
                 {/* Keep each duplicate set as one vertical comparison list. */}
                 <ul className="grid gap-2">
-                  {candidates.map((row) => {
+                  {candidates.map((row, index) => {
                     const partner = comparePartner(current, row);
                     return (
                       <li key={row.source}>
                         <CopyRow
                           row={row}
-                          // Shortcut numbers follow stable set order.
-                          position={current.rows.indexOf(row)}
+                          // The number key picks from this order, so it is announced from it.
+                          position={index}
                           kept={currentDistinct || soleKeeper === row.source}
                           keepDisabled={soleKeeper === row.source}
                           isProposed={row.stack?.isProposedKeeper === true}

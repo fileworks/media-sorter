@@ -24,15 +24,15 @@ describe("RecoveryBanner in German (MS-06)", () => {
   it("words counts, guidance and actions in the active locale", () => {
     render(
       <I18nProvider initialLocale="de">
-        <RecoveryBanner operation={interrupted} onDecide={() => {}} onOpenReport={() => {}} />
+        <RecoveryBanner operation={interrupted} onAcknowledge={() => {}} onOpenReport={() => {}} />
       </I18nProvider>,
     );
 
     expect(
-      screen.getByText("1 Element aus einem unterbrochenen Lauf braucht deine Entscheidung"),
+      screen.getByText("1 Datei aus einem unterbrochenen Durchlauf bitte prüfen"),
     ).toBeTruthy();
     expect(screen.getByText("2 Reste wurden automatisch aufgelöst.")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Behalten" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Ich habe das geprüft" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Bericht öffnen" })).toBeTruthy();
     expect(screen.queryByText(/leftover|Keep|Discard/)).toBeNull();
   });

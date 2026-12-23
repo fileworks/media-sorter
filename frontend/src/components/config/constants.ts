@@ -14,22 +14,13 @@ export function clampFileSize(raw: string): number | null {
   return Math.min(Math.max(0, Math.round(n)), MAX_FILE_SIZE_INPUT);
 }
 
-export function clampMaxTags(raw: string, fallback: number): number {
-  const n = Math.round(Number(raw));
-  if (!Number.isFinite(n)) return fallback;
-  return Math.min(Math.max(1, n), 50);
-}
-
-export function clampConfidence(raw: string, fallback: number): number {
-  const n = Number(raw);
-  if (!Number.isFinite(n)) return fallback;
-  return Math.min(Math.max(0, n), 1);
-}
-
-export function clampMargin(raw: string, fallback: number): number {
-  const n = Number(raw);
-  if (!Number.isFinite(n)) return fallback;
-  return Math.min(Math.max(0, n), 0.5);
+/** A parser for one number field's range; null when the text is not a number. */
+export function numberInRange(min: number, max: number, integer = false) {
+  return (raw: string): number | null => {
+    const n = Number(raw);
+    if (raw.trim() === "" || !Number.isFinite(n)) return null;
+    return Math.min(Math.max(min, integer ? Math.round(n) : n), max);
+  };
 }
 
 /*

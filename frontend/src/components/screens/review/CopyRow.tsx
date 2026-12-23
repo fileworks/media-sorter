@@ -42,7 +42,7 @@ export function CopyRow({
   locale,
 }: {
   row: ReviewRow;
-  /** Stable position in the set, which is also the keyboard shortcut. */
+  /** Position in the order shown, which is also the keyboard shortcut. */
   position: number;
   /** This copy survives the set's decision — as its keeper, or as one of all. */
   kept: boolean;
@@ -66,6 +66,7 @@ export function CopyRow({
 }) {
   const { t } = useI18n();
   const locked = row.status === "baseline";
+  const cannotKeep = !locked && row.stack?.cannotKeep === true;
   const keepLabel = keepDisabled
     ? t("review.resolve.kept")
     : kept
@@ -146,6 +147,9 @@ export function CopyRow({
           {facts.join(" · ")}
         </p>
 
+        {cannotKeep && (
+          <p className="mt-0.5 text-3xs text-muted-foreground">{t("review.resolve.cannotKeep")}</p>
+        )}
         {note !== null && (
           <p
             className={cn(
@@ -174,9 +178,15 @@ export function CopyRow({
           <Button
             size="sm"
             variant={kept ? "outline" : "default"}
-            disabled={keepDisabled}
+            disabled={keepDisabled || cannotKeep}
             aria-label={`${keepLabel}: ${t("review.resolve.keepThis", { name: row.name, number: position + 1 })}`}
-            aria-description={keepDisabled ? t("review.resolve.alreadyKeeper") : undefined}
+            aria-description={
+              keepDisabled
+                ? t("review.resolve.alreadyKeeper")
+                : cannotKeep
+                  ? t("review.resolve.cannotKeep")
+                  : undefined
+            }
             onClick={onKeep}
           >
             {keepLabel}

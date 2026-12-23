@@ -195,14 +195,8 @@ class DurableActionJournal:
 
         A crash-truncated trailing record is dropped from the file *before* it is
         read, so an appended reconciliation record can never be glued onto half
-        of an earlier one — and so the reopened timeline is exactly the durable
-        one. The two definitions of "complete" are not the same: `read_journal`
-        accepts any parseable line, while durability is only established by the
-        terminating newline that follows a successful `fsync`. Reading first let
-        a record that was parseable but never newline-terminated into
-        `_entries`, and the truncation then removed it from disk — leaving the
-        journal claiming a stage the file no longer recorded, and numbering the
-        next append past a sequence nothing would ever contain.
+        of an earlier one. The reader ignores the same tail, so the timeline
+        recovery decided on and the one it continues are identical.
         """
         _truncate_to_last_complete_record(path)
         stored = read_journal(path)
@@ -330,28 +324,22 @@ class DurableActionJournal:
 def read_journal(path: Path) -> ActionJournal:
     """Reconstruct a journal from disk, discarding a crash-truncated last line.
 
+    A record counts only with its terminating newline, even when the text before
+    it parses: it is the last byte written, and recovery deletes files on the
+    strength of what is read here.
+
     A journal without a terminal record describes an interrupted operation and
     is returned as ``active`` so reconciliation, not this reader, decides what
     the surviving artifacts mean.
     """
-    lines = path.read_text(encoding="utf-8").splitlines()
     header: dict[str, Any] | None = None
     entries: list[JournalEntry] = []
     state: JournalState = "active"
-    for index, line in enumerate(lines):
-        if not line.strip():
-            continue
+    for number, line in _complete_records(path):
         try:
             payload = json.loads(line)
-        except json.JSONDecodeError:
-            if index != len(lines) - 1:
-                raise ValueError(f"Corrupt action journal record at {path}:{index + 1}") from None
-            logger.warning(
-                "Discarded crash-truncated journal record",
-                journal=str(path),
-                line=index + 1,
-            )
-            break
+        except ValueError:
+            raise ValueError(f"Corrupt action journal record at {path}:{number}") from None
         record = payload.pop("record", None)
         if record == "header":
             header = payload
@@ -371,12 +359,43 @@ def read_journal(path: Path) -> ActionJournal:
     )
 
 
+def journal_is_closed(path: Path) -> bool:
+    """Whether the operation reached a terminal state, read from the end only.
+
+    Startup asks this of every journal ever written, so it must not cost a full
+    parse. Anything but a readable closing record is "no": the full reader then
+    decides what the journal means.
+    """
+    with path.open("rb") as handle:
+        handle.seek(0, os.SEEK_END)
+        handle.seek(max(0, handle.tell() - 4096))
+        tail = handle.read()
+    if not tail.endswith(b"\n"):
+        return False
+    for line in reversed(tail.splitlines()):
+        if not line.strip():
+            continue
+        try:
+            payload = json.loads(line)
+        except ValueError:
+            return False
+        return isinstance(payload, dict) and payload.get("record") == "state"
+    return False
+
+
 def list_journals(root: Path) -> tuple[Path, ...]:
-    """Return every journal file below ``root`` in stable order."""
+    """Return every journal file below ``root`` in stable order.
+
+    Raises ``OSError`` when the folder exists but cannot be listed. ``glob``
+    would report that as "no journals", which reads as "nothing interrupted".
+    """
     directory = root / JOURNAL_DIRECTORY_NAME
-    if not directory.is_dir():
+    try:
+        with os.scandir(directory) as found:
+            names = [entry.name for entry in found if entry.name.endswith(JOURNAL_SUFFIX)]
+    except FileNotFoundError:
         return ()
-    return tuple(sorted(directory.glob(f"*{JOURNAL_SUFFIX}")))
+    return tuple(directory / name for name in sorted(names))
 
 
 def unresolved_journals(root: Path) -> tuple[ActionJournal, ...]:
@@ -459,24 +478,36 @@ def read_manifest_actions(root: Path, operation_id: str) -> tuple[MutationManife
     """Return every durably authorized action of a streaming operation.
 
     A crash-truncated final line is discarded: an action that never became
-    durable also never reached the filesystem.
+    durable also never reached the filesystem. A damaged record before it is an
+    error, because leaving out the actions behind it would settle them unseen.
     """
     path = action_log_path(root, operation_id)
     try:
-        lines = path.read_text(encoding="utf-8").splitlines()
+        records = _complete_records(path)
     except OSError:
         return ()
     actions: list[MutationManifestAction] = []
-    for index, line in enumerate(lines):
-        if not line.strip():
-            continue
+    for number, line in records:
         try:
             actions.append(MutationManifestAction.model_validate_json(line))
         except ValueError:
-            if index != len(lines) - 1:
-                logger.warning("Corrupt manifest action record", log=str(path), line=index + 1)
-            break
+            raise ValueError(f"Corrupt manifest action record at {path}:{number}") from None
     return tuple(actions)
+
+
+def _complete_records(path: Path) -> list[tuple[int, bytes]]:
+    """Return the numbered, non-empty lines whose newline reached the file.
+
+    Split as bytes: ``str.splitlines`` also breaks at characters such as U+2028,
+    which are legal inside a JSON string and therefore in a recorded file name.
+    """
+    raw = path.read_bytes()
+    complete = raw[: raw.rfind(b"\n") + 1]
+    if len(complete) != len(raw):
+        logger.warning("Discarded crash-truncated record", path=str(path))
+    return [
+        (number, line) for number, line in enumerate(complete.split(b"\n"), start=1) if line.strip()
+    ]
 
 
 def _truncate_to_last_complete_record(path: Path) -> None:

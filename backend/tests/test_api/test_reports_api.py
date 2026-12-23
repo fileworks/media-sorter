@@ -211,3 +211,10 @@ def test_export_exposes_content_disposition_header(
     headers = {k.lower(): v for k, v in response.headers.items()}
     assert "content-disposition" in headers
     assert "attachment" in headers["content-disposition"]
+
+
+def test_list_reports_forwards_the_search(client: TestClient) -> None:
+    listing = AsyncMock(return_value={"operations": [], "total": 0, "limit": 20, "offset": 0})
+    with patch("app.services.report_service.ReportService.list_operations", new=listing):
+        assert client.get("/api/reports", params={"search": "phone"}).status_code == 200
+    listing.assert_awaited_once_with(limit=20, offset=0, search="phone")

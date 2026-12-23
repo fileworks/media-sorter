@@ -44,8 +44,15 @@ export function companionStatusLabel(status: string | null | undefined, t: Trans
   return key ? t(key) : t("companion.status.unknownValue", { value: status });
 }
 
-export function plannedStatusLabel(status: string | null | undefined, t: Translate): string {
+export function plannedStatusLabel(
+  status: string | null | undefined,
+  t: Translate,
+  coveredBy?: "reference" | "destination" | null,
+): string {
   if (status === null || status === undefined) return t("review.plannedStatus.unknown");
+  if (status === "already_there" && coveredBy === "reference") {
+    return t("review.plannedStatus.inReference");
+  }
   const key = PLANNED_STATUS_KEYS[status];
   return key ? t(key) : t("review.plannedStatus.unknownValue", { value: status });
 }

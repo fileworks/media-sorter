@@ -153,10 +153,10 @@ def test_absent_sentinel_and_filename_winner_have_distinct_explanations(
     for path in (filesystem_only, sentinel, filename):
         path.write_bytes(b"fixture")
 
-    monkeypatch.setattr(service, "_from_exif", lambda _path: (None, "none"))
+    monkeypatch.setattr(service, "_from_exif", lambda _path: (None, "none", 0))
     absent = service.extract_detailed(filesystem_only)
     filename_result = service.extract_detailed(filename)
-    monkeypatch.setattr(service, "_from_exif", lambda _path: (date(2000, 1, 1), "exif"))
+    monkeypatch.setattr(service, "_from_exif", lambda _path: (date(2000, 1, 1), "exif", 0))
     sentinel_result = service.extract_detailed(sentinel)
 
     assert [(item.source, item.reason) for item in absent.candidates[:2]] == [

@@ -142,6 +142,14 @@ impl BackendStartup {
         }
     }
 
+    /// The session of a ready engine this window owns, without waiting for one.
+    pub(super) fn running_session(&self) -> Option<ApiSession> {
+        let inner = self.inner.lock().expect("backend startup mutex");
+        // An external development server keeps running, so it has no say here.
+        inner.child.as_ref()?;
+        inner.session.as_ref()?.as_ref().ok().cloned()
+    }
+
     pub(super) fn is_closed(&self) -> bool {
         self.inner.lock().expect("backend startup mutex").closed
     }
@@ -186,6 +194,17 @@ mod tests {
         let session = waiter.join().expect("waiter").expect("ready session");
         assert_eq!(session.port, 1234);
         assert_eq!(session.capability, "fixture-capability");
+    }
+
+    #[test]
+    fn only_an_owned_engine_has_a_running_session() {
+        let state = BackendStartup::default();
+        assert!(state.running_session().is_none());
+        state.finish(Ok(ApiSession {
+            port: 8000,
+            capability: "external-development-server".into(),
+        }));
+        assert!(state.running_session().is_none());
     }
 
     #[test]

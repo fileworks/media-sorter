@@ -583,13 +583,20 @@ export function CompareModal({
                       )}
                     </span>
                     {/* State the selection in words, never by border colour alone. */}
-                    <span className="mt-0.5 block truncate text-3xs text-muted-foreground">
+                    <span
+                      className={cn(
+                        "mt-0.5 block text-3xs text-muted-foreground",
+                        !file.cannotKeep && "truncate",
+                      )}
+                    >
                       {facts}
                       {decisionEnabled &&
                         ` · ${
-                          selected
-                            ? t("review.compare.willBeKept")
-                            : t("review.compare.notSelected")
+                          file.cannotKeep
+                            ? t("review.resolve.cannotKeep")
+                            : selected
+                              ? t("review.compare.willBeKept")
+                              : t("review.compare.notSelected")
                         }`}
                     </span>
                   </span>
@@ -598,6 +605,7 @@ export function CompareModal({
                       type="radio"
                       name="review-compare-keeper"
                       checked={selected}
+                      disabled={file.cannotKeep}
                       onChange={() => setDraftId(file.id)}
                       className="h-4 w-4 shrink-0 border-border-strong text-primary focus-visible:outline-none"
                     />
@@ -728,8 +736,8 @@ export function CompareModal({
           },
           {
             id: "result",
-            left: a.plannedStatus ? plannedStatusLabel(a.plannedStatus, t) : unknown,
-            right: b.plannedStatus ? plannedStatusLabel(b.plannedStatus, t) : unknown,
+            left: a.plannedStatus ? plannedStatusLabel(a.plannedStatus, t, a.coveredBy) : unknown,
+            right: b.plannedStatus ? plannedStatusLabel(b.plannedStatus, t, b.coveredBy) : unknown,
           },
           {
             id: "confidence",

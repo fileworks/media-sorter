@@ -52,6 +52,7 @@ import asyncio
 import csv
 import io
 import json
+import unicodedata
 from typing import Any, Literal
 
 from app.core.database import DatabaseManager
@@ -227,11 +228,22 @@ class ReportService:
     # List operations (History panel)                                       #
     # ------------------------------------------------------------------ #
 
-    def _list_operations_sync(self, limit: int, offset: int) -> dict[str, Any]:
+    def _list_operations_sync(
+        self, limit: int, offset: int, search: str | None = None
+    ) -> dict[str, Any]:
         """Synchronous core for list_operations — must be called via asyncio.to_thread."""
+        needle = _search_key(search or "")
+        where = "WHERE history_matches(source_path, dest_path, source_roots)" if needle else ""
         with self._db._connect() as conn:
+            if needle:
+                # LIKE folds only ASCII and would see the JSON-escaped root paths.
+                conn.create_function(
+                    "history_matches",
+                    3,
+                    lambda source, dest, roots: _history_matches(needle, source, dest, roots),
+                )
             rows = conn.execute(
-                """
+                f"""
                 SELECT id, execution_date, started_at, finished_at, outcome,
                        run_mode, transfer_mode,
                        source_path, source_roots, dest_path,
@@ -241,12 +253,13 @@ class ReportService:
                        incomplete_units, unmatched_companions,
                        remaining_files, duration_seconds
                 FROM operations
+                {where}
                 ORDER BY execution_date DESC
                 LIMIT ? OFFSET ?
                 """,
                 (limit, offset),
             ).fetchall()
-            total = conn.execute("SELECT COUNT(*) FROM operations").fetchone()[0]
+            total = conn.execute(f"SELECT COUNT(*) FROM operations {where}").fetchone()[0]
 
         operations = []
         for row in rows:
@@ -261,9 +274,11 @@ class ReportService:
             "offset": offset,
         }
 
-    async def list_operations(self, limit: int = 20, offset: int = 0) -> dict[str, Any]:
+    async def list_operations(
+        self, limit: int = 20, offset: int = 0, search: str | None = None
+    ) -> dict[str, Any]:
         """Return paginated list of past sorting operations, newest first."""
-        return await asyncio.to_thread(self._list_operations_sync, limit, offset)
+        return await asyncio.to_thread(self._list_operations_sync, limit, offset, search)
 
     def _clear_all_history_sync(self) -> dict[str, Any]:
         """Synchronous core for clear_all_history — must be called via asyncio.to_thread."""
@@ -275,6 +290,18 @@ class ReportService:
     async def clear_all_history(self) -> dict[str, Any]:
         """Delete every operation and its file records from the database."""
         return await asyncio.to_thread(self._clear_all_history_sync)
+
+
+def _search_key(value: str) -> str:
+    # macOS hands out decomposed paths, keyboards type composed ones.
+    return unicodedata.normalize("NFC", value).casefold().strip()
+
+
+def _history_matches(needle: str, source: Any, dest: Any, roots: Any) -> bool:
+    haystack = [source, dest]
+    for root in _json_objects(roots):
+        haystack += [root.get("path"), root.get("display_name")]
+    return any(needle in _search_key(str(item)) for item in haystack if item)
 
 
 def _json_list(value: Any) -> list[str]:

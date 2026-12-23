@@ -10,6 +10,7 @@ import sqlite3
 import tempfile
 import time
 from collections.abc import Iterable, Sequence
+from dataclasses import replace
 from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
@@ -17,13 +18,14 @@ from typing import TYPE_CHECKING, Any
 
 from app.core.config import Config
 from app.core.config_fingerprint import config_fingerprint
-from app.core.destination_paths import contextualize_copy
+from app.core.destination_paths import contextualize_copy, reservation_key
 from app.core.exceptions import ConfigError
 from app.core.integrity_policy import authorize_config_mutations
 from app.core.library_validation import validate_configured_library
 from app.core.logging_config import get_logger
 from app.core.paths import resolve_app_paths
 from app.core.plan_store import InvalidPlanStoreError, PlanStore, StoredPlan, store_for_state_root
+from app.core.root_guard import configured_roots
 from app.core.run_scope import apply_run_scope
 from app.core.sort_plan import (
     PLANNED_QUARANTINE_STATUSES,
@@ -34,7 +36,17 @@ from app.services.ai.ai_tagging_service import AITaggingService
 from app.services.ai.category_classifier_service import CategoryClassifierService, CategoryResult
 from app.services.ai.video_sampling import InferenceCancelled, StopCheck, stop_check
 from app.services.catalog_indexing import index_library_roots
-from app.services.dedup_index import DedupIndex
+from app.services.companion_coverage import (
+    CompanionCoverage,
+    companion_coverage,
+    existing_placement,
+)
+from app.services.dedup_index import (
+    DedupIndex,
+    comparison_registry,
+    is_covered_by,
+    resolve_index_path,
+)
 from app.services.destination import (
     build_dest_dir,
     companion_destination,
@@ -70,6 +82,9 @@ logger = get_logger(__name__)
 #: deliberately excluded: in `deduplicate_only` a file with no usable date is
 #: not a duplicate, so it stays exactly where it was found.
 _QUARANTINE_STATUSES = (PLANNED_QUARANTINE_STATUSES | {"corrupted", "failed"}) - {"suspicious_date"}
+
+#: Everything placed in a review folder, which the comparison index leaves out.
+_SET_ASIDE_STATUSES = PLANNED_QUARANTINE_STATUSES | {"corrupted", "failed"}
 
 
 class PreviewOutcomeStore:
@@ -255,6 +270,7 @@ class PreviewService:
         0%.
         """
         scope = apply_run_scope(config, excluded_roots)
+        saved_roots = await asyncio.to_thread(configured_roots, config)
         config = scope.config
         # Phase 1 — directory scan (no incremental count available, so the UI
         # shows an indeterminate "Scanning folder…" bar).
@@ -279,6 +295,7 @@ class PreviewService:
             cancel_token=task.cancel_token if task is not None else None,
             task=task,
             companion_handling=config.companion_handling,
+            configured_roots=saved_roots,
         )
         traversal = enumerated.result
         root_of = enumerated.root_of
@@ -301,6 +318,7 @@ class PreviewService:
             "excluded_files": traversal.excluded_files,
             "partial": traversal.partial,
             "issue_count": len(traversal.issues),
+            "skipped_directories": len(traversal.skipped_directories),
             "will_sort": 0,
             "will_fail": 0,
             "will_quarantine_unknown": 0,
@@ -308,6 +326,8 @@ class PreviewService:
             "will_skip_duplicate": 0,
             "will_quarantine_junk": 0,
             "will_skip_already_in_destination": 0,
+            # The part of the line above that a reference covers.
+            "will_skip_already_in_reference": 0,
             "duplicate_unknown": 0,
             # Sorted files that fell below the categorization confidence bar and
             # are predicted to land in _uncategorized/ (always present; 0 when the
@@ -323,8 +343,9 @@ class PreviewService:
 
         # Destination-aware dedup uses an ephemeral index so preview stays
         # read-only while still comparing every existing destination item.
-        # Missing video signatures are not computed here (no ffmpeg on preview).
+        # It starts from the library's own index, so unchanged files are not read again.
         dest_registry: DuplicateRegistry | None = None
+        reference_roots = [item.canonical_path for item in library.references]
         if (
             config.remove_duplicates
             and self._dups is not None
@@ -332,16 +353,17 @@ class PreviewService:
         ):
             with tempfile.TemporaryDirectory(prefix="mediasort-preview-index-") as index_dir:
                 index = DedupIndex(Path(index_dir) / "dedup.sqlite3")
-                await asyncio.to_thread(
-                    index.refresh,
-                    dest_root,
+                await asyncio.to_thread(index.seed_from, resolve_index_path(config))
+                dest_registry = await asyncio.to_thread(
+                    comparison_registry,
+                    index,
+                    library,
                     self._dups,
                     perceptual=config.duplicate_perceptual_enabled,
-                    sample_video=False,
+                    sample_video=True,
                     cancel_event=task.cancel_event if task is not None else None,
                     task=task,
                 )
-                dest_registry = await asyncio.to_thread(index.load_registry)
 
         if task is not None and task.cancel_token.is_set():
             return {
@@ -423,9 +445,38 @@ class PreviewService:
             except InferenceCancelled:
                 break
             slots[idx] = item
+            if (
+                config.remove_duplicates
+                and config.duplicate_exact_enabled
+                and item.get("destination")
+                and item["status"] in _SET_ASIDE_STATUSES
+            ):
+                found = await asyncio.to_thread(
+                    existing_placement, units[idx].primary, Path(item["destination"])
+                )
+                if found is not None:
+                    item.update(
+                        status="already_in_destination",
+                        destination=None,
+                        quarantine_reason=None,
+                        duplicate_type="exact",
+                        duplicate_similarity=None,
+                        duplicate_of=str(found),
+                    )
+                    if isinstance(item.get("provenance"), dict):
+                        item["provenance"]["path"] = []
             if item.get("destination"):
                 proposed = Path(item["destination"])
-                reserved = reserve_destination(proposed, reserved_destinations)
+                reserved = reserve_destination(
+                    proposed,
+                    reserved_destinations,
+                    source=units[idx].primary,
+                    companions=(
+                        [member.path for member in units[idx].companions]
+                        if config.companion_handling == "keep_with_primary"
+                        else ()
+                    ),
+                )
                 item["destination"] = str(reserved)
                 if reserved != proposed:
                     provenance = item.get("provenance")
@@ -439,6 +490,11 @@ class PreviewService:
                             }
                         )
             planned_items[str(item["source"])] = item
+            item["covered_by"] = None
+            if item["status"] == "already_in_destination" and item.get("duplicate_of"):
+                in_reference = is_covered_by(str(item["duplicate_of"]), reference_roots)
+                item["covered_by"] = "reference" if in_reference else "destination"
+                stats["will_skip_already_in_reference"] += int(in_reference)
             unit = units[idx]
             unit_warnings: list[str] = []
             companions: list[dict[str, Any]] = []
@@ -452,8 +508,26 @@ class PreviewService:
                     "after conversion."
                 )
                 stats["conversion_companion_warnings"] += 1
+            coverage: dict[Path, CompanionCoverage] = {}
+            if (
+                item["status"] == "already_in_destination"
+                and unit.companions
+                and config.companion_handling == "keep_with_primary"
+            ):
+                coverage = await asyncio.to_thread(
+                    companion_coverage,
+                    unit.primary,
+                    [member.path for member in unit.companions],
+                    Path(str(item["duplicate_of"])),
+                    would_be=(
+                        Path(item["would_be_destination"]) if item["would_be_destination"] else None
+                    ),
+                    source_root=root_of.get(unit.primary, source_root),
+                    destination_root=dest_root,
+                )
             for member in unit.companions:
                 destination: str | None = None
+                repair = False
                 status = "attached"
                 warning: str | None = None
                 if config.companion_handling == "leave_in_place":
@@ -466,6 +540,19 @@ class PreviewService:
                             Path(str(item["destination"])), member.path, unit.primary
                         )
                     )
+                elif member.path in coverage:
+                    covered = coverage[member.path]
+                    key = reservation_key(covered.path)
+                    if covered.state == "missing" and key in reserved_destinations:
+                        covered = replace(covered, state="conflict")
+                    warning = covered.explanation
+                    if covered.state == "missing":
+                        repair = True
+                        destination = str(covered.path)
+                        reserved_destinations.add(key)
+                    elif covered.state != "covered":
+                        status = "left_in_place"
+                        stats["companion_split_warnings"] += 1
                 member_date: str | None = None
                 with contextlib.suppress(Exception):
                     detail = self._extraction.extract_detailed(member.path, check_suspicious=False)
@@ -479,6 +566,7 @@ class PreviewService:
                         "role": member.companion_role,
                         "status": status,
                         "warning": warning,
+                        "repair": repair,
                         "extracted_date": member_date,
                         "placement_date_source": str(unit.primary),
                     }
@@ -555,8 +643,13 @@ class PreviewService:
         self._outcomes.replace(items)
         # C-04: stamp the plan with the catalog generation it was computed
         # against, so `/sorting/start` can tell that the destination moved on.
-        plan = build_frozen_sort_plan(
-            items, config, catalog_generation=_catalog_generation_for(config)
+        # Off the event loop: it reads the whole destination for its evidence.
+        plan = await asyncio.to_thread(
+            build_frozen_sort_plan,
+            items,
+            config,
+            catalog_generation=_catalog_generation_for(config),
+            is_cancelled=task.cancel_event.is_set if task is not None else None,
         )
         # Only the current reviewed plan remains executable in memory. A stale
         # identifier can therefore never silently select an older set of
@@ -573,6 +666,7 @@ class PreviewService:
             "stats": stats,
             "partial": traversal.partial,
             "issues": [issue.to_dict() for issue in traversal.issues],
+            "skipped_directories": [item.to_dict() for item in traversal.skipped_directories],
             "unmatched_companions": [
                 {
                     "source": str(item.path),
@@ -609,7 +703,7 @@ class PreviewService:
             stats["will_quarantine_junk"] += 1
         elif status == "already_in_destination":
             stats["will_skip_already_in_destination"] += 1
-        else:  # unknown_date / suspicious_date both land in _undated
+        elif status in {"unknown_date", "suspicious_date"}:  # both land in _undated
             stats["will_quarantine_unknown"] += 1
 
     def _preview_file(
@@ -805,22 +899,39 @@ class PreviewService:
                 # organize path is still recorded as `would_be_destination` so
                 # duplicate copies can use the same contextual `_copies`
                 # placement as the executor without pretending the keeper moves.
+                # A keeper an earlier run already set aside keeps its real name
+                # there, including a collision suffix.
                 keeper_destination = (
-                    keeper_item.get("destination") or keeper_item.get("would_be_destination")
+                    keeper_item.get("destination")
+                    or (
+                        keeper_item.get("duplicate_of")
+                        if keeper_item.get("covered_by") == "destination"
+                        else None
+                    )
+                    or keeper_item.get("would_be_destination")
                     if keeper_item
                     else None
                 )
                 if not keeper_destination or dup_of is None:
-                    raise RuntimeError("duplicate keeper has no planned destination")
-                dest = str(
-                    copy_destination(
-                        Path(str(keeper_destination)),
-                        Path(dup_of),
-                        file_path,
-                        source_root,
-                        destination_root=dest_root,
+                    # The kept copy has no reviewed place of its own yet (its
+                    # frames were not compared), so its copies cannot follow it.
+                    # The exact match stays recorded; both files stay put.
+                    status = "duplicate_unknown"
+                    dest = None
+                    dup_evaluation = "unknown"
+                    dup_unknown_reason = (
+                        keeper_item.get("duplicate_unknown_reason") if keeper_item else None
+                    ) or "keeper_unresolved"
+                else:
+                    dest = str(
+                        copy_destination(
+                            Path(str(keeper_destination)),
+                            Path(dup_of),
+                            file_path,
+                            source_root,
+                            destination_root=dest_root,
+                        )
                     )
-                )
             logger.info(
                 "Preview: duplicate detected",
                 path=file_path.name,
@@ -892,7 +1003,13 @@ class PreviewService:
             status = "review_only"
             dest = None
 
-        if config.run_mode == "deduplicate_only" and status not in _QUARANTINE_STATUSES:
+        unresolved_copy = status == "duplicate_unknown" and match.is_duplicate
+        if (
+            config.run_mode == "deduplicate_only"
+            and status not in _QUARANTINE_STATUSES
+            # Still a copy, just without a place yet: the run must not act on it.
+            and not unresolved_copy
+        ):
             # Nothing that is not a duplicate or junk moves at all. A null
             # destination is the whole promise of this mode: the input tree is
             # left exactly as it was found.
@@ -1081,9 +1198,8 @@ class PreviewService:
     ) -> DuplicateMatch:
         """Non-destructive duplicate check via DuplicateService.
 
-        Passes ``sample_video=False`` so the preview path never shells out to
-        ffmpeg for per-video frame extraction.  Image perceptual checks (cheap)
-        still run.
+        Videos are compared here too. The run may only place what this check
+        finished, so skipping them left every video behind in its source folder.
         """
         if self._dups is None:
             return DuplicateMatch(False)
@@ -1094,7 +1210,6 @@ class PreviewService:
                 exact=exact,
                 perceptual=perceptual,
                 threshold=threshold,
-                sample_video=False,
                 destination_registry=destination_registry,
                 cancel_token=cancel_token,
             )

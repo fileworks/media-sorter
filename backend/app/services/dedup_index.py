@@ -15,8 +15,9 @@ destination tree itself — only to its own database file.
 from __future__ import annotations
 
 import json
+import shutil
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -26,6 +27,7 @@ from typing import TYPE_CHECKING, Any
 from app.background_tasks.task_manager import CancellationToken
 from app.core.config import Config
 from app.core.logging_config import get_logger
+from app.core.paths import path_identity_key
 from app.services.destination import CONTEXTUAL_COPY_FOLDER, RECOGNIZED_SET_ASIDE_FOLDERS
 from app.services.duplicate_service import (
     DuplicateCheckCancelled,
@@ -35,10 +37,13 @@ from app.services.duplicate_service import (
     _VideoSig,
 )
 from app.services.filesystem_service import TraversalIssue
+from app.services.verified_transfer import stream_sha256
 from app.utils.media_utils import is_image, is_media, is_video
+from app.utils.path_utils import is_directory_link, is_windows_system_directory
 
 if TYPE_CHECKING:
     from app.background_tasks.task_manager import Task
+    from app.core.library_validation import ValidatedLibraryProfile
 
 logger = get_logger(__name__)
 
@@ -57,6 +62,21 @@ def resolve_index_path(config: Config) -> Path:
     if config.dedup_index_path:
         return Path(config.dedup_index_path)
     return Path(config.target_directory) / DEFAULT_INDEX_FILENAME
+
+
+def remember_derived_result(config: Config, source_sha256: str | None, result: Path) -> None:
+    """Let later runs recognise an original whose library file was converted.
+
+    Without this, running the same conversion again would add every photo a
+    second time. The file is already placed, so a failure here only costs that
+    recognition and never the result.
+    """
+    if source_sha256 is None:
+        return
+    try:
+        DedupIndex(resolve_index_path(config)).record_derived(source_sha256, result)
+    except (OSError, sqlite3.Error) as exc:
+        logger.warning("Converted file not remembered", path=str(result), error=str(exc))
 
 
 @dataclass(frozen=True)
@@ -81,6 +101,61 @@ def _is_within(candidate: str, root: Path) -> bool:
         return Path(candidate).resolve(strict=False).is_relative_to(root.resolve(strict=False))
     except (OSError, ValueError):
         return False
+
+
+def _scope_key(path: str | Path) -> str:
+    # Rows are written from canonical roots, so a spelling comparison is exact
+    # and costs nothing, unlike resolving every indexed file again.
+    return path_identity_key(str(path)).replace("\\", "/").rstrip("/")
+
+
+def _scope_rank(path: str, roots: Sequence[str] | None, excluded: Sequence[str]) -> int | None:
+    key = _scope_key(path)
+    if any(key == item or key.startswith(f"{item}/") for item in excluded):
+        return None
+    if roots is None:
+        return 0
+    return next(
+        (rank for rank, root in enumerate(roots) if key.startswith(f"{root}/")),
+        None,
+    )
+
+
+def is_covered_by(path: str, roots: Sequence[Path]) -> bool:
+    """Whether an indexed file lies in one of ``roots``."""
+    return _scope_rank(path, [_scope_key(root) for root in roots], ()) is not None
+
+
+def comparison_registry(
+    index: DedupIndex,
+    library: ValidatedLibraryProfile,
+    duplicates: DuplicateService,
+    *,
+    perceptual: bool,
+    sample_video: bool,
+    cancel_event: CancellationToken | None = None,
+    task: Task | None = None,
+) -> DuplicateRegistry:
+    """Everything a file may already be covered by: the destination, then references.
+
+    Preview and run both build it here. They once disagreed about references, so
+    Review promised copies that the run then did not make.
+    """
+    roots = [item for item in (library.destination, *library.references) if item is not None]
+    for item in roots:
+        index.refresh(
+            item.canonical_path,
+            duplicates,
+            perceptual=perceptual,
+            sample_video=sample_video,
+            cancel_event=cancel_event,
+            task=task,
+            exclusions=item.exclusions,
+        )
+    return index.load_registry(
+        [item.canonical_path for item in roots],
+        exclusions=[path for item in roots for path in item.exclusions],
+    )
 
 
 class DedupIndex:
@@ -126,7 +201,44 @@ class DedupIndex:
                     indexed_at TEXT NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS idx_files_sha256 ON files(sha256);
+                CREATE TABLE IF NOT EXISTS derived (
+                    source_sha256 TEXT NOT NULL,
+                    path TEXT NOT NULL,
+                    result_sha256 TEXT NOT NULL,
+                    PRIMARY KEY (source_sha256, path)
+                );
                 """
+            )
+
+    def seed_from(self, library_index: Path) -> None:
+        """Start a throw-away index from the library's own, which is only read.
+
+        Unchanged files keep their signatures, so a preview neither reads the
+        whole library again nor forgets which files were converted. A library
+        index another process is writing, or one that cannot be read, is left
+        out: the refresh then simply computes everything itself.
+        """
+        wal = library_index.with_name(library_index.name + "-wal")
+        try:
+            if not library_index.is_file() or (wal.exists() and wal.stat().st_size):
+                return
+            shutil.copyfile(library_index, self._path)
+            self._init_schema()
+        except (OSError, sqlite3.Error) as exc:
+            logger.info("Library index not reused for the preview", error=str(exc))
+            self._path.unlink(missing_ok=True)
+            self._init_schema()
+
+    def record_derived(self, source_sha256: str, path: Path) -> None:
+        """Remember that ``path`` was made from this original content."""
+        result_sha256, _size = stream_sha256(path)
+        if result_sha256 == source_sha256:
+            return
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO derived (source_sha256, path, result_sha256) "
+                "VALUES (?, ?, ?)",
+                (source_sha256, str(path), result_sha256),
             )
 
     # ------------------------------------------------------------------ #
@@ -142,6 +254,7 @@ class DedupIndex:
         sample_video: bool,
         cancel_event: CancellationToken | None = None,
         task: Task | None = None,
+        exclusions: Sequence[Path] = (),
     ) -> RefreshStats:
         """Bring the index in line with what is actually in the destination.
 
@@ -156,6 +269,7 @@ class DedupIndex:
         media, issues, enumeration_cancelled = self._destination_media(
             dest_root,
             cancel_event=cancel_event,
+            exclusions=exclusions,
         )
         if task is not None:
             task.update_progress(0, total=len(media))
@@ -344,6 +458,7 @@ class DedupIndex:
         dest_root: Path,
         *,
         cancel_event: CancellationToken | None = None,
+        exclusions: Sequence[Path] = (),
     ) -> tuple[list[Path], list[TraversalIssue], bool]:
         """All media files under the destination, minus quarantine outcomes."""
         if not dest_root.is_dir():
@@ -351,11 +466,20 @@ class DedupIndex:
         results: list[Path] = []
         issues: list[TraversalIssue] = []
         stack: list[tuple[Path, bool]] = [(dest_root, True)]
-        while stack:
-            current, is_root = stack.pop()
+        # Linked folders wait until every real one was read, so a file is
+        # recorded under its real name and a link cycle ends where it began.
+        links: list[Path] = []
+        visited: set[tuple[int, int]] = set()
+        excluded = {_scope_key(path) for path in exclusions}
+        while stack or links:
+            current, is_root = stack.pop() if stack else (links.pop(), False)
             if cancel_event is not None and cancel_event.is_set():
                 return results, issues, True
             try:
+                marker = current.stat()
+                if (marker.st_dev, marker.st_ino) in visited:
+                    continue
+                visited.add((marker.st_dev, marker.st_ino))
                 entries: list[Path] = []
                 for entry in current.iterdir():
                     if cancel_event is not None and cancel_event.is_set():
@@ -379,12 +503,17 @@ class DedupIndex:
                     entry.name == CONTEXTUAL_COPY_FOLDER
                 ):
                     continue
+                if excluded and _scope_key(entry) in excluded:
+                    continue
                 try:
                     if entry.is_file():
                         if is_media(entry):
                             results.append(entry)
-                    elif entry.is_dir():
-                        stack.append((entry, False))
+                    elif entry.is_dir() and not is_windows_system_directory(entry):
+                        if is_directory_link(entry):
+                            links.append(entry)
+                        else:
+                            stack.append((entry, False))
                 except OSError as exc:
                     issues.append(TraversalIssue(str(entry), type(exc).__name__, str(exc)))
         return sorted(results), issues, False
@@ -439,15 +568,31 @@ class DedupIndex:
     # Loading                                                               #
     # ------------------------------------------------------------------ #
 
-    def load_registry(self) -> DuplicateRegistry:
-        """Materialise the index as a read-only DuplicateRegistry."""
+    def load_registry(
+        self, roots: Sequence[Path] | None = None, *, exclusions: Sequence[Path] = ()
+    ) -> DuplicateRegistry:
+        """Materialise the rows of the given roots as a read-only registry.
+
+        The index outlives a configuration: it still holds rows of a reference
+        that was removed or skipped, and of an earlier destination. Those files
+        cover nothing any more, so a match against them would silently leave a
+        source unsorted. Earlier roots win when content exists in several.
+        Without ``roots`` every row is returned, whatever it belonged to.
+        """
         import imagehash
 
         registry = DuplicateRegistry()
+        scope = None if roots is None else [_scope_key(root) for root in roots]
+        excluded = [_scope_key(path) for path in exclusions]
         with self._connect() as conn:
-            for row in conn.execute(
-                "SELECT path, sha256, phash, mean_rgb, video_frames FROM files ORDER BY path"
-            ):
+            rows = [
+                (rank, row)
+                for row in conn.execute(
+                    "SELECT path, sha256, phash, mean_rgb, video_frames FROM files ORDER BY path"
+                )
+                if (rank := _scope_rank(row["path"], scope, excluded)) is not None
+            ]
+            for _rank, row in sorted(rows, key=lambda item: item[0]):
                 path = row["path"]
                 # Stable lexical order gives deterministic destination tie-breaking.
                 registry.exact.setdefault(row["sha256"], path)
@@ -473,6 +618,17 @@ class DedupIndex:
                                 )
                             )
                     registry.videos.append(_VideoSig(frames=frames, path=path))
+            # Only while the made file still exists with the bytes the run wrote.
+            # An edited or replaced file no longer stands for the original.
+            for row in conn.execute(
+                "SELECT derived.source_sha256, derived.path, derived.result_sha256 "
+                "FROM derived JOIN files ON files.path = derived.path "
+                "AND files.sha256 = derived.result_sha256 ORDER BY derived.path"
+            ):
+                if _scope_rank(row["path"], scope, excluded) is not None:
+                    registry.derived.setdefault(
+                        row["source_sha256"], (row["path"], row["result_sha256"])
+                    )
         registry.build_perceptual_indexes()
         return registry
 

@@ -14,6 +14,7 @@
     "dependency-audit",
     "docs-links",
     "native",
+    "native (Windows)",
     "release-integrity",
     "Backend — macOS transfer and path semantics",
     "a11y — browser-level WCAG checks",

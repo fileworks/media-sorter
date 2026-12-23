@@ -28,9 +28,14 @@ async def list_reports(
     # negative offset slips through, so cap them at the query layer.
     limit: int = Query(default=20, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
+    search: str | None = Query(default=None, max_length=4096),
 ) -> dict[str, Any]:
-    """List all past sorting operations, newest first."""
-    return await container.report_service.list_operations(limit=limit, offset=offset)
+    """List past sorting operations, newest first.
+
+    ``search`` matches source and destination folders across the whole history;
+    ``total`` then counts the matches, so paging stays correct.
+    """
+    return await container.report_service.list_operations(limit=limit, offset=offset, search=search)
 
 
 @router.get("/reports/{operation_id}")

@@ -36,7 +36,8 @@ uniform.
 ## Long-running Operations
 1. `POST /{analysis|scan|preview}/start` or `/sorting/start` accepts a caller
    `idempotency_key` and promptly returns the task identity. Replaying the same
-   kind/key returns that task; a different start while any operation is active
+   kind/key returns that task, before anything about the request is validated again:
+   the run it started has usually changed the destination by then. A different start while any operation is active
    returns 409 with the active task identity and kind.
 2. Poll the matching task URL with optional `after_sequence`. The response
    includes operation kind, status, phase-local progress, ordered bounded events,
@@ -44,14 +45,52 @@ uniform.
 3. POST the matching `/{task_id}/cancel` route. Cancellation is idempotent and
    cooperative: blocking traversal/signature work observes a thread-safe token;
    an in-flight verified file operation is allowed to finish consistently.
-4. `GET /sorting/{task_id}/report` → 409 while not completed, 404 if completed without a result.
+4. `/sorting/start` refuses with 409 before a task exists for everything it can judge
+   without reading media: `plan_required`, `missing_plan`, `stale_preview`, `stale_plan`,
+   `stale_catalog`, `destination_evidence_missing`, `stale_destination`,
+   `invalid_reviewed_tags` and `insufficient_space`. `stale_destination` covers entries
+   added, removed, renamed or resized since the preview, and a destination that is gone.
+   Proving that no file was rewritten needs every byte, so the task does that once, in
+   phase `validating`, with byte progress and cancellation, before it opens its journal or
+   changes a file. Drift found there ends the task as `failed` with
+   `failure.code: "CONFLICT"` and `failure.details.reason: "stale_destination"`. A
+   destination that did not exist during preview may exist by then if it is empty; an
+   existing destination that disappeared never passes. Plan recovery compares names and
+   sizes only and relies on the same proof at start.
+5. `GET /sorting/{task_id}/report` → 409 while not completed, 404 if completed without a result.
 
-Video preview items can report `duplicate_evaluation: "unknown"` with
-`duplicate_unknown_reason: "video_perceptual_not_computed"`. They have no reviewed
-destination, so the frozen plan lists them in `unresolved_sources` and execution leaves
-each one (with its companions) in place as `kept_in_place` with
-`kept_reason: "duplicate_check_unresolved"`. They never block Execute and never fail
-as unplanned actions; a later preview can sort them.
+Preview compares videos as well as photos, so a video gets a reviewed destination like any
+other file; one whose frames cannot be read is compared by content only. If a duplicate check
+could not finish, the item reports `duplicate_evaluation: "unknown"`, the frozen plan lists it
+in `unresolved_sources`, and execution leaves it (with its companions) in place as
+`kept_in_place` with `kept_reason: "duplicate_check_unresolved"`.
+
+An original whose library file was made by conversion in an earlier run is reported as
+`already_in_destination` while that file still has the bytes the run wrote.
+
+## Interrupted runs
+
+`GET /diagnostics` lists runs that need a decision in `operations_needing_review` (ids) and
+`recovery_operations`; its `recovery` object reports the background check: `state`
+(`idle`, `running`, `completed`, `interrupted`, `failed`), `blocks_mutations`,
+`operations_total`/`operations_checked`, `actions_total`/`actions_checked` (the total grows
+as runs are opened), `acknowledged_operations` and `auto_resolved_operations`. While
+`blocks_mutations` is true, routes that change media return 409 with
+`details.reason: "recovery_in_progress"` and the same counters; dry runs are allowed.
+
+With `state: "failed"` and `blocks_mutations: true` the check itself failed and the reason is
+`recovery_check_failed`, without counters. `POST /recovery/retry` repeats it, and
+`POST /recovery/continue-unchecked` lifts the block for this process without changing a file;
+`state` then stays `failed`. Both take no body, return the `recovery` object and do nothing in
+any other state.
+
+`POST /recovery/operations/{operation_id}/acknowledge` takes no body and returns the
+decision with `status: "acknowledged"`. It is idempotent, changes no file, does not claim a
+resolution, and moves the run to `recovery.acknowledged_operations`. Unknown or resolved ids
+return 404. A decision's `reason` is `needs_decision`, `recovery_failed` or
+`authorization_missing`. The last carries no artifacts, and `recovery_failed` only when the
+files were examined but the journal could not be written. See
+[state and recovery](state-and-recovery.md#decisions-that-stay-open).
 
 ## Reviewed content tags
 
@@ -81,12 +120,47 @@ and filesystem are unchanged. Missing plans and changed source/config scope
 return the same 409 conflicts as impact. Execution still enforces its additional
 source, destination, space and mutation-authorization gates.
 
+`reviewed_sets` may name files for which the plan has no transfer (already in the
+destination or a reference, kept in place, duplicate check unresolved). A set in which
+nothing is transferred has no effect and never blocks a run. Otherwise a file without a
+transfer keeps its source, and the decision is refused if it would need one for it: such a
+file can be the keeper, but it cannot be demoted. Review offers only the keepers that remain.
+These
+409 `details.reason` values apply to `/sorting/impact`, `/sorting/placements` and
+`/sorting/start`, before anything is written:
+
+| `details.reason` | Meaning |
+|---|---|
+| `unplanned_review_decision` | the preview never saw `source_path` |
+| `unsupported_no_action_decision` | `source_path` has no transfer, but the decision needs one |
+| `incomplete_review_decision` | the kept `source_path` is a copy of `missing_path`, which the decision does not set aside |
+| `contradictory_review_decisions` | two sets give `source_path` different outcomes; send one agreed decision |
+| `incompatible_companions` | the two sides carry different companion files |
+
+The run follows the derived plan: a file Review set aside goes to `_copies/` even when it
+only looks like the kept file.
+
 The frontend query is keyed by plan, scope and decisions. It clears old reviewed
 destinations while resolving a new choice, blocks execution on pending/error
 resolution, and refreshes open comparisons without changing their pair order.
 No-action/reference rows retain their source and never invent a placement.
 
+## Recovering a reviewed plan
+
+`GET /sorting/plans/{plan_id}/recovery` restores the scope the plan was previewed with:
+it re-applies the skipped folders stored in the snapshot before comparing configuration,
+destination and sources, and returns them as `excluded_root_ids` and `excluded_roots`.
+Clients must send those ids as `excluded_roots` with every later impact, placements and
+start request. A skipped folder that was removed or points elsewhere returns 409
+`details.reason: "stale_plan_scope"`.
+
 ## Desktop shutdown
+
+`GET /health/active-task` returns the running task's identity or `null`, from memory.
+Before its window closes, the shell asks this route. If a task runs or the answer is
+missing, the user decides. After "Stop and quit" the shell cancels the task through
+`POST /sorting/{task_id}/cancel`, which accepts every operation kind, waits until no
+task is active, and only then starts the shutdown below.
 
 `POST /health/shutdown` has the normal capability and exact-origin protections.
 Only a shell-owned uvicorn server installs a shutdown callback; a shared/external
@@ -103,6 +177,9 @@ bounds live at the query layer:
 limit: int = Query(default=20, ge=1, le=500)
 offset: int = Query(default=0, ge=0)
 ```
+
+The optional `search` matches source and destination folders, case-insensitively,
+before paging. `total` then counts the matches.
 
 Response: `{"operations": [...], "total": n, "limit": l, "offset": o}`.
 

@@ -6,8 +6,6 @@ import secrets
 import threading
 from collections.abc import AsyncGenerator, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
-from datetime import datetime, timezone
-from pathlib import Path
 from typing import TYPE_CHECKING
 
 from fastapi import FastAPI, Request
@@ -48,6 +46,7 @@ if TYPE_CHECKING:
     from app.services.library_audit import LibraryAuditService
     from app.services.metadata_service import MetadataService
     from app.services.preview_service import PreviewService
+    from app.services.recovery_coordinator import RecoveryCoordinator
     from app.services.repair_service import RepairService
     from app.services.report_service import ReportService
     from app.services.rule_engine_service import RuleEngineService
@@ -66,6 +65,7 @@ class ServiceContainer:
     def __init__(self, config: Config) -> None:
         self._config = config
         self._logger = get_logger(__name__)
+        self._state_root = resolve_app_paths().data_dir
 
         self.db_manager = DatabaseManager()
         self.db_manager.init_schema()
@@ -100,6 +100,7 @@ class ServiceContainer:
         self._burst_detection_service: BurstDetectionService | None = None
         self._destination_reconciliation_service: DestinationReconciliationService | None = None
         self._ai_model_store: AiModelStore | None = None
+        self._recovery: RecoveryCoordinator | None = None
         self.shutdown_callback: Callable[[], None] | None = None
 
     def request_shutdown(self) -> None:
@@ -445,6 +446,18 @@ class ServiceContainer:
         return self._category_suggestion_service
 
     @property
+    def recovery(self) -> "RecoveryCoordinator":
+        if self._recovery is None:
+            from app.core.root_guard import protected_roots
+            from app.services.recovery_coordinator import RecoveryCoordinator
+
+            # A callable: settings can change while recovery is still hashing.
+            self._recovery = RecoveryCoordinator(
+                self._state_root, protected_roots=lambda: protected_roots(self._config)
+            )
+        return self._recovery
+
+    @property
     def analysis_service(self) -> "AnalysisService":
         if self._analysis_service is None:
             from app.services.analysis_service import AnalysisService
@@ -479,95 +492,8 @@ class ServiceContainer:
         return self._thumbnail_cache
 
 
-def _reconcile_interrupted_operations(
-    logger: BoundLogger,
-    state_root: Path,
-) -> tuple[list[str], list[dict[str, object]]]:
-    """Resolve what a previous crash left behind and report what still needs a user.
-
-    Only cleanup the journal already justifies is applied; anything ambiguous is
-    preserved and surfaced. Startup must never fail because of this step — an
-    unreadable record is itself something the user needs to be told about.
-    """
-    from app.services.reconciliation import apply_safe_recovery, reconcile_pending_operations
-
-    needs_review: list[str] = []
-    recovery_operations: list[dict[str, object]] = []
-    try:
-        reports = reconcile_pending_operations(state_root)
-    except Exception:
-        logger.warning("Could not scan for interrupted operations", exc_info=True)
-        return needs_review, recovery_operations
-
-    for report in reports:
-        outcome = apply_safe_recovery(state_root, report)
-        logger.info(
-            "Reconciled interrupted operation",
-            operation_id=report.operation_id,
-            recovery_state=report.recovery_state,
-            discarded_stages=len(outcome.discarded_stages),
-            removed_sources=len(outcome.removed_sources),
-            unresolved=len(outcome.unresolved_actions),
-        )
-        if outcome.unresolved_actions:
-            needs_review.append(report.operation_id)
-            unresolved = set(outcome.unresolved_actions)
-            artifacts: list[dict[str, object]] = []
-            for item in report.actions:
-                if item.action_id not in unresolved:
-                    continue
-                artifacts.extend(
-                    (
-                        {
-                            "action_id": f"{item.action_id}:source",
-                            "kind": "original",
-                            "path": str(item.source_path),
-                            "verified": item.source_matches_manifest,
-                            "redundant": item.destination_verified or bool(item.verified_stages),
-                        },
-                        {
-                            "action_id": f"{item.action_id}:destination",
-                            "kind": "result",
-                            "path": str(item.destination_path),
-                            "verified": item.destination_verified,
-                            "redundant": item.source_matches_manifest or bool(item.verified_stages),
-                        },
-                    )
-                )
-                artifacts.extend(
-                    {
-                        "action_id": f"{item.action_id}:stage:{index}",
-                        "kind": "stage",
-                        "path": str(path),
-                        "verified": True,
-                        "redundant": item.destination_verified or item.source_matches_manifest,
-                    }
-                    for index, path in enumerate(item.verified_stages)
-                )
-                artifacts.extend(
-                    {
-                        "action_id": f"{item.action_id}:stage-unverified:{index}",
-                        "kind": "stage",
-                        "path": str(path),
-                        "verified": False,
-                        "redundant": False,
-                    }
-                    for index, path in enumerate(item.unverified_stages)
-                )
-            recovery_operations.append(
-                {
-                    "operation_id": report.operation_id,
-                    "started_at": datetime.now(timezone.utc).isoformat(),
-                    "state": "reconciliation_required",
-                    "artifacts": artifacts,
-                }
-            )
-    return needs_review, recovery_operations
-
-
 def _make_lifespan(
     logger: BoundLogger,
-    state_root: Path,
 ) -> Callable[[FastAPI], "AbstractAsyncContextManager[None]"]:
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
@@ -575,15 +501,15 @@ def _make_lifespan(
         # (asyncio.to_thread) can be dispatched onto it safely.
         capture_main_loop()
         logger.info("MediaSorter API starting up")
-        (
-            app.state.operations_needing_review,
-            app.state.recovery_operations,
-        ) = await asyncio.to_thread(_reconcile_interrupted_operations, logger, state_root)
+        container: ServiceContainer = app.state.container
+        # Finds interrupted runs and blocks media changes, then returns: hashing
+        # what they left behind continues after the application is ready.
+        await asyncio.to_thread(container.recovery.start)
         try:
             yield
         finally:
             logger.info("MediaSorter API shutting down")
-            container = app.state.container
+            await asyncio.to_thread(container.recovery.stop)
             # Only tear down the task manager if one was actually started — the
             # property is lazy, so touching it here would otherwise create a
             # brand-new manager just to shut it down. Shutdown must never raise,
@@ -621,7 +547,7 @@ class AppFactory:
             version=__version__,
             docs_url="/api/docs",
             openapi_url="/api/openapi.json",
-            lifespan=_make_lifespan(logger, paths.data_dir),
+            lifespan=_make_lifespan(logger),
         )
 
         app.state.container = container

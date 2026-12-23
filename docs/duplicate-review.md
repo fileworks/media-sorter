@@ -20,6 +20,12 @@ retention decision. Choosing a new representative quarantines nothing.
 `executable_members` only ever returns mutating outcome kinds. A handcrafted API request
 meets the same guard the UI does — the API test suite asserts exactly that.
 
+**Only configured folders take part.** The catalog and the destination index remember
+every folder they ever saw. Groups, preview and run use only the roots of the current
+configuration, without skipped roots and excluded folders. A preview item whose content a
+reference already holds has the status `already_in_destination` with
+`covered_by: "reference"`; for the destination it is `covered_by: "destination"`.
+
 ## Facts, and the absence of facts
 
 `FactValue` is either known or explicitly not, with the reason attached. An unknown
@@ -198,11 +204,34 @@ offered in no queue, and decidable by nothing — while the summary said the run
 duplicate sets at all. `planDuplicateSets` rebuilds those sets from the plan's own
 `duplicate_of` links, and `toReviewRows` merges them in.
 
-The catalog wins any overlap. It is the durable identity, and it is what a decision made
-here survives as; `duplicateTally` claims members strongest-first and skips a set with fewer
-than two unclaimed ones, which is what counts a file in both exactly once. A **partial**
-overlap stays two sets on purpose — the copies the catalog does not hold still need
-deciding, and folding them in would hide a decision rather than reconcile one.
+A catalog set that covers a plan-found set replaces it: it is the durable identity, and it
+is what a decision made here survives as. A **partial** overlap stays two sets on purpose,
+each with every one of its members. Taking the shared files out of one of them used to leave
+a set without its own keeper.
+
+## A file in two sets
+
+One file can be in an exact and a similar set. `ReviewRow.memberships` holds both;
+`ReviewRow.stack` is only the one Browse lists the file under. The queue shows each set
+complete, and Execute waits for both.
+
+- Answers that agree are folded together before they are sent, so each file is named once:
+  "A over B" and "C over A" becomes keep C, set A and B aside.
+- Answers that contradict each other ("A over B", "B over A") never coexist. The latest
+  individual choice stands and the other set reopens. A bulk rule never reopens an answer;
+  the set it would contradict stays open.
+- "Not duplicates" reopens an answer that sets one of its members aside for another. An
+  answer given afterwards for a narrower set stands beside it.
+- A stored decision whose keeper is no longer in the set, or that is part of a contradiction,
+  reads as undecided. It is never replaced by a guess.
+
+## Sets with nothing to do
+
+A set is only a question when at least one member has a planned action. After a second run
+over an organized library most sets have none; they are neither listed nor sent, and do not
+block Execute. A file whose duplicate check could not finish stays in place whatever is
+decided, so it is not offered as a member. A set with one untouched copy and one copy that
+would be moved is still asked about, and the untouched copy can be named as the keeper.
 
 ## How a keeper decision reaches the run
 

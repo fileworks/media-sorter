@@ -1,3 +1,4 @@
+import { plannedStatusLabel } from "@/lib/evidenceLabels";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -220,6 +221,19 @@ describe("toReviewRows", () => {
       key: "review.reason.date.filename",
       params: { date: "2025-07-04" },
     });
+  });
+
+  it.each([
+    ["reference", "review.reason.inReference", "review.plannedStatus.inReference"],
+    ["destination", "review.reason.alreadyThere", "review.plannedStatus.alreadyThere"],
+    // A preview saved before the field existed.
+    [undefined, "review.reason.alreadyThere", "review.plannedStatus.alreadyThere"],
+  ] as const)("says where the identical file is (%s)", (coveredBy, reason, status) => {
+    const [row] = toReviewRows(
+      result(item({ status: "already_in_destination", destination: null, covered_by: coveredBy })),
+    );
+    expect(row.reason.key).toBe(reason);
+    expect(plannedStatusLabel(row.status, (key) => key, row.coveredBy)).toBe(status);
   });
 
   it.each([

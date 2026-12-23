@@ -6,7 +6,7 @@
 
 import axios, { AxiosInstance, AxiosError } from "axios";
 import { invoke } from "@tauri-apps/api/core";
-import type { RecoveryOperation } from "@/lib/startupRecovery";
+import type { RecoveryCheck, RecoveryOperation } from "@/lib/startupRecovery";
 import type { PreviewItemStatus } from "@/lib/reviewStatuses";
 
 // ── Types ──────────────────────────────────────────────────────────────────────
@@ -726,6 +726,8 @@ export interface PreviewItem {
   duplicate_type?: "exact" | "perceptual" | null;
   duplicate_similarity?: number | null;
   duplicate_of?: string | null;
+  /** Where the identical file is; absent on previews saved before this existed. */
+  covered_by?: "reference" | "destination" | null;
   duplicate_evaluation?: "known" | "unknown";
   duplicate_unknown_reason?: "video_perceptual_not_computed" | null;
   /** Input root this item came from, retained for contextual-copy audit. */
@@ -949,6 +951,7 @@ export interface PreviewResult {
     uncategorized: number;
     partial?: boolean;
     issue_count?: number;
+    skipped_directories?: number;
     eligible_media?: number;
     media_units?: number;
     companions?: number;
@@ -958,6 +961,11 @@ export interface PreviewResult {
   };
   partial: boolean;
   issues: Array<Record<string, unknown>>;
+  /** Folders the scan deliberately never entered. Not failures, but never silent. */
+  skipped_directories?: Array<{
+    path: string;
+    reason: "hidden" | "windows_system" | "configured_folder";
+  }>;
   unmatched_companions?: Array<{
     source: string;
     role: string;
@@ -980,6 +988,7 @@ export interface PlanRecoveryResponse {
   destination_fingerprint: string;
   source_fingerprints: Record<string, string>;
   reviewed_sets: ReviewedSet[];
+  /** Also the run's source scope: `excluded_root_ids` and `excluded_roots`. */
   preview_result: PreviewResult;
   review_state: PlanReviewState | null;
 }
@@ -1039,6 +1048,8 @@ export interface DiagnosticsResponse {
   logging: Record<string, unknown>;
   operations_needing_review: string[];
   recovery_operations: RecoveryOperation[];
+  /** Absent on an older backend. */
+  recovery?: RecoveryCheck;
   rollout_gates: Record<string, boolean>;
   rollout_summary: string;
   thumbnail_cache: Record<string, unknown>;
@@ -1687,12 +1698,35 @@ export class MediaSorterApiClient {
     return this.taskStatus<SortingStatus>(`/api/sorting/${taskId}`, afterSequence);
   }
 
-  async recoverSortPlan(planId: string): Promise<PlanRecoveryResponse> {
+  /**
+   * Re-verify a stored plan. The backend checks the destination and every source,
+   * so a caller that knows the user is waiting may allow more than the default.
+   */
+  async recoverSortPlan(planId: string, timeoutMs?: number): Promise<PlanRecoveryResponse> {
     await this.ensureReady();
     const { data } = await this.http.get<PlanRecoveryResponse>(
       `/api/sorting/plans/${encodeURIComponent(planId)}/recovery`,
+      timeoutMs === undefined ? undefined : { timeout: timeoutMs },
     );
     return data;
+  }
+
+  /** Records that the person checked an interrupted run. Changes no media. */
+  async acknowledgeRecovery(operationId: string): Promise<void> {
+    await this.ensureReady();
+    await this.http.post(`/api/recovery/operations/${encodeURIComponent(operationId)}/acknowledge`);
+  }
+
+  /** Repeats a startup check that failed. It does nothing in any other state. */
+  async retryRecovery(): Promise<void> {
+    await this.ensureReady();
+    await this.http.post("/api/recovery/retry");
+  }
+
+  /** Allows new work although the startup check failed. Changes no media. */
+  async continueWithoutRecovery(): Promise<void> {
+    await this.ensureReady();
+    await this.http.post("/api/recovery/continue-unchecked");
   }
 
   async savePlanReviewState(planId: string, state: PlanReviewState): Promise<PlanReviewState> {
@@ -1710,10 +1744,11 @@ export class MediaSorterApiClient {
 
   // ── Reports ──────────────────────────────────────────────────────────────────
 
-  async listReports(limit = 20, offset = 0): Promise<OperationListResponse> {
+  /** `search` covers the whole history; `total` then counts the matches. */
+  async listReports(limit = 20, offset = 0, search = ""): Promise<OperationListResponse> {
     await this.ensureReady();
     const { data } = await this.http.get<OperationListResponse>("/api/reports", {
-      params: { limit, offset },
+      params: { limit, offset, search: search || undefined },
     });
     return data;
   }

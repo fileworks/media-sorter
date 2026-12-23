@@ -37,7 +37,12 @@ from app.core.paths import path_identity_key
 from app.core.provenance import OutcomeProvenance
 from app.core.sort_plan import FrozenPlanGuard, FrozenSortAction, FrozenSortPlan
 from app.services.mutation_planner import build_placement_action
-from app.services.verified_transfer import TransferResult, execute_transfer
+from app.services.verified_transfer import (
+    LEFTOVER_STAGE_WARNING,
+    TransferResult,
+    execute_transfer,
+    remove_published_stage,
+)
 
 logger = get_logger(__name__)
 
@@ -64,6 +69,8 @@ class OperationExecution:
     bytes_read: int = 0
     bytes_written: int = 0
     started_at: datetime = field(default_factory=utc_now)
+    #: Stages of published files that were still held open right after the move.
+    leftover_stages: list[tuple[Path, Path]] = field(default_factory=list, repr=False)
     _planned_primaries: dict[str, FrozenSortAction] | None = field(default=None, repr=False)
 
     @classmethod
@@ -225,6 +232,8 @@ class OperationExecution:
             destination_path=str(destination),
         )
         result = execute_transfer(action, journal=self.journal)
+        if result.leftover_stage is not None:
+            self.leftover_stages.append((result.leftover_stage, result.destination_path))
         outcome = self.record(result, action=action)
         self.emit(
             "action.outcome",
@@ -392,6 +401,35 @@ class OperationExecution:
             item.code in {"reconciliation_required", "partial", "integrity_failed"}
             for item in self.outcomes
         )
+
+    def retry_leftover_stages(self) -> frozenset[str]:
+        """Clean up what was locked earlier; returns the warnings that settled."""
+        removed = frozenset(
+            f"{LEFTOVER_STAGE_WARNING}:{stage.name}"
+            for stage, destination in self.leftover_stages
+            if remove_published_stage(stage, destination, delays=())
+        )
+        self.leftover_stages = [
+            (stage, destination)
+            for stage, destination in self.leftover_stages
+            if f"{LEFTOVER_STAGE_WARNING}:{stage.name}" not in removed
+        ]
+        if removed:
+            for index, item in enumerate(self.outcomes):
+                warnings = tuple(warning for warning in item.warnings if warning not in removed)
+                if warnings == item.warnings:
+                    continue
+                code = item.code
+                if code == "success_with_metadata_limitation" and not warnings:
+                    code = "verified_success"
+                self.outcomes[index] = item.model_copy(update={"warnings": warnings, "code": code})
+        for stage, destination in self.leftover_stages:
+            logger.warning(
+                "A redundant staging file could not be removed",
+                stage=str(stage),
+                destination=str(destination),
+            )
+        return removed
 
     def store_report(self, outcome: OperationOutcomeCode) -> Path | None:
         """Persist the aggregate integrity report next to the durable records."""

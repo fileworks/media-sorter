@@ -796,7 +796,7 @@ async def test_a_file_whose_inference_was_cancelled_is_left_out_of_the_plan(
 
 
 @pytest.mark.asyncio
-async def test_video_perceptual_preview_is_unknown_without_promised_destination(
+async def test_a_video_gets_a_place_even_when_its_frames_cannot_be_read(
     tmp_path: Path,
 ) -> None:
     source = tmp_path / "source"
@@ -821,12 +821,11 @@ async def test_video_perceptual_preview_is_unknown_without_promised_destination(
         result = await service.preview(cfg)
 
     item = result["items"][0]
-    assert item["status"] == "duplicate_unknown"
-    assert item["destination"] is None
-    assert item["duplicate_evaluation"] == "unknown"
-    assert item["duplicate_unknown_reason"] == "video_perceptual_not_computed"
-    assert result["stats"]["duplicate_unknown"] == 1
-    assert result["stats"]["will_sort"] == 0
+    assert item["status"] == "sort"
+    assert item["destination"] is not None
+    assert item["duplicate_evaluation"] == "known"
+    assert result["stats"]["duplicate_unknown"] == 0
+    assert result["stats"]["will_sort"] == 1
 
 
 @pytest.mark.asyncio

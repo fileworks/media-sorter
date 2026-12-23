@@ -115,7 +115,9 @@ are not merged into an existing keeper's sidecars.
 | Excluded patterns | `exclude_patterns` | system junk¹ | Glob patterns (relative to the source root) to skip. |
 
 ¹ Defaults skip common OS/NAS clutter: `@eaDir`, `.@__thumb`, `@Recycle`, `Thumbs.db`,
-`desktop.ini`, `.DS_Store`, `.Spotlight-V100`, `eaRecycle`.
+`desktop.ini`, `.DS_Store`, `.Spotlight-V100`, `eaRecycle`. Independently of this list,
+hidden folders and, at the root of a drive, `$RECYCLE.BIN` and `System Volume Information`
+are never entered; Preview lists each one.
 
 ## Filters
 

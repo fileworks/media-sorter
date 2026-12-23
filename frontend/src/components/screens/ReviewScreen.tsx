@@ -40,6 +40,8 @@ import {
   catalogGroupsForRun,
   comparePair,
   planDuplicateSets,
+  rowMemberships,
+  sharedSetId,
   selectionActions,
   type ReviewRow,
 } from "@/lib/reviewRows";
@@ -266,7 +268,9 @@ export function ReviewScreen({
     () =>
       new Map(
         surface.rows.flatMap((row) =>
-          row.stack ? [[`${row.stack.id}\0${row.source}`, row.stack.memberId] as const] : [],
+          rowMemberships(row)
+            .filter((stack) => !stack.cannotKeep)
+            .map((stack) => [`${stack.id}\0${row.source}`, stack.memberId] as const),
         ),
       ),
     [surface.rows],
@@ -352,8 +356,10 @@ export function ReviewScreen({
             unitWarnings: row.unitWarnings,
             destination: row.destination,
             plannedStatus: row.status,
+            coveredBy: row.coveredBy,
+            cannotKeep: row.stack?.cannotKeep,
           }
-        : comparableFromRow(row);
+        : { ...comparableFromRow(row), cannotKeep: row.stack?.cannotKeep };
     },
     [groupFor],
   );
@@ -380,8 +386,7 @@ export function ReviewScreen({
     (rows: [ReviewRow, ReviewRow] | null) => {
       if (rows === null) return;
       const [left, right] = rows;
-      const sharedSet =
-        left.stack !== null && left.stack.id === right.stack?.id ? left.stack.id : null;
+      const sharedSet = sharedSetId(left, right);
       const sharedEntry =
         sharedSet === null ? undefined : allSets.find((entry) => entry.id === sharedSet);
       const proposedRow = sharedEntry?.proposedKeeper ?? null;
@@ -1087,6 +1092,8 @@ export function ReviewScreen({
             detailSet !== null &&
             !detailSet.hasBaseline &&
             detailRow.stack !== null &&
+            detailSet.rows.find((row) => row.source === detailRow.source)?.stack?.cannotKeep !==
+              true &&
             detailRow.status !== "baseline"
               ? () => {
                   chooseKeeperBySource(detailSet.id, detailRow.source);

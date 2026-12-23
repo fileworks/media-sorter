@@ -3,18 +3,25 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import Any
 from unittest.mock import patch
 
 import pytest
 
 from app.background_tasks.task_manager import CancellationToken, Task
 from app.core.exceptions import SourceUnavailableError
+from app.core.sort_plan import destination_shape, measure_destination
+from app.services.dedup_index import DedupIndex
+from app.services.discovery import DiscoveryStats, TraversalRules, walk
+from app.services.duplicate_service import DuplicateService
 from app.services.filesystem_service import FileSystemService
-from app.utils.path_utils import validate_source_root
+from app.utils.path_utils import is_volume_root, validate_source_root
+from tests.capabilities import requires_symlinks
 
 
 def test_valid_empty_source_is_not_an_error(tmp_path: Path) -> None:
@@ -198,3 +205,135 @@ async def test_partial_issue_log_is_correlated_with_safe_path_context(
         "error_class": "PermissionError",
         "error": "child denied",
     }
+
+
+def _fail_stat_for(name: str) -> Callable[..., os.stat_result]:
+    """An ``os.stat`` for which one entry cannot be inspected (over-long path, lost link)."""
+    real_stat = os.stat
+
+    def stat(path: Any, *args: Any, **kwargs: Any) -> os.stat_result:
+        if Path(path).name == name:
+            raise FileNotFoundError(2, "The system cannot find the path specified", str(path))
+        return real_stat(path, *args, **kwargs)
+
+    return stat
+
+
+def test_an_entry_that_cannot_be_inspected_makes_the_scan_partial(tmp_path: Path) -> None:
+    """`is_file()` and `is_dir()` both answer False here, which used to drop the photo."""
+    (tmp_path / "good.jpg").write_bytes(b"good")
+    (tmp_path / "unreachable.jpg").write_bytes(b"photo")
+
+    with patch("os.stat", _fail_stat_for("unreachable.jpg")):
+        result = asyncio.run(FileSystemService().traverse(tmp_path))
+
+    assert result.files == [tmp_path / "good.jpg"]
+    assert result.partial is True
+    assert [(issue.path, issue.error_class) for issue in result.issues] == [
+        (str(tmp_path / "unreachable.jpg"), "FileNotFoundError")
+    ]
+
+
+def test_an_uninspectable_entry_the_user_excluded_is_not_an_issue(tmp_path: Path) -> None:
+    (tmp_path / "Thumbs.db").write_bytes(b"x")
+    with patch("os.stat", _fail_stat_for("Thumbs.db")):
+        result = asyncio.run(FileSystemService().traverse(tmp_path, exclude_patterns=["Thumbs.db"]))
+    assert result.issues == []
+    assert result.excluded_by_pattern == 1
+
+
+@requires_symlinks
+def test_a_dangling_link_is_reported(tmp_path: Path) -> None:
+    (tmp_path / "photo.jpg").symlink_to(tmp_path / "gone.jpg")
+    result = asyncio.run(FileSystemService().traverse(tmp_path))
+    assert [issue.path for issue in result.issues] == [str(tmp_path / "photo.jpg")]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="the 260-character limit is a Windows limit")
+def test_a_photo_beyond_the_windows_path_limit_is_found_or_reported(tmp_path: Path) -> None:
+    """Whether the host enables long paths decides which one; silence is never an answer."""
+    folder = tmp_path / ("d" * (240 - len(str(tmp_path))))
+    folder.mkdir()
+    photo = folder / f"{'p' * 40}.jpg"
+    extended = f"\\\\?\\{photo}"
+    with open(extended, "wb") as handle:
+        handle.write(b"photo")
+    try:
+        result = asyncio.run(FileSystemService().traverse(tmp_path))
+        assert [str(path) for path in result.files] + [i.path for i in result.issues] == [
+            str(photo)
+        ]
+    finally:
+        os.unlink(extended)
+
+
+def test_hidden_directories_are_listed_without_making_the_scan_partial(tmp_path: Path) -> None:
+    (tmp_path / ".phone-backup").mkdir()
+    (tmp_path / ".phone-backup" / "a.jpg").write_bytes(b"a")
+    (tmp_path / ".excluded").mkdir()
+
+    result = asyncio.run(FileSystemService().traverse(tmp_path, exclude_patterns=[".excluded"]))
+
+    assert result.files == []
+    assert [item.to_dict() for item in result.skipped_directories] == [
+        {"path": str(tmp_path / ".phone-backup"), "reason": "hidden"}
+    ]
+    assert result.partial is False
+    # An exclusion the user configured stays an exclusion.
+    assert result.excluded_directories == 1
+
+
+def test_windows_system_folders_are_skipped_only_at_a_volume_root(tmp_path: Path) -> None:
+    """An existing configuration without any matching pattern is protected as well."""
+    drive = tmp_path / "drive"
+    for folder in ("$Recycle.Bin", "SYSTEM VOLUME INFORMATION", "Trip/$RECYCLE.BIN"):
+        (drive / folder).mkdir(parents=True)
+        (drive / folder / "photo.jpg").write_bytes(folder.encode())
+
+    with patch("app.utils.path_utils.is_volume_root", lambda path: path == drive):
+        result = asyncio.run(FileSystemService().traverse(drive, exclude_patterns=[]))
+        stats = DiscoveryStats()
+        catalogued = [item.relative_path for item in walk(drive, TraversalRules(), stats)]
+        index = DedupIndex(tmp_path / "dedup.sqlite3")
+        index.refresh(drive, DuplicateService(), perceptual=False, sample_video=False)
+        indexed = list(index.load_registry().exact.values())
+
+    kept = drive / "Trip" / "$RECYCLE.BIN" / "photo.jpg"
+    assert result.files == [kept]
+    assert {(Path(i.path).name, i.reason) for i in result.skipped_directories} == {
+        ("$Recycle.Bin", "windows_system"),
+        ("SYSTEM VOLUME INFORMATION", "windows_system"),
+    }
+    assert result.partial is False
+    assert catalogued == [str(kept.relative_to(drive))]
+    assert indexed == [str(kept)]
+
+
+def test_windows_system_folders_do_not_block_or_change_the_destination_check(
+    tmp_path: Path,
+) -> None:
+    """They cannot be read and change on their own; the library did not change."""
+    drive = tmp_path / "drive"
+    drive.mkdir()
+    (drive / "photo.jpg").write_bytes(b"photo")
+    with patch("app.utils.path_utils.is_volume_root", lambda path: path == drive):
+        before = measure_destination(drive)
+        locked = drive / "System Volume Information"
+        locked.mkdir()
+        (locked / "tracking.log").write_bytes(b"x")
+        real_scandir = os.scandir
+
+        def guarded(path: object) -> object:
+            if Path(str(path)) == locked:
+                raise PermissionError("denied")
+            return real_scandir(path)  # type: ignore[call-overload]
+
+        with patch("app.core.sort_plan.os.scandir", guarded):
+            assert measure_destination(drive) == before
+            assert destination_shape(drive) == before.shape
+        (drive / "Trip").mkdir()
+        assert measure_destination(drive) != before
+
+
+def test_volume_root_detection_matches_the_host() -> None:
+    assert is_volume_root(Path(Path.cwd().anchor))

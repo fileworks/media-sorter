@@ -12,14 +12,15 @@
  * and then "preview" as two separate acts was asking them to know why.
  */
 
-import { Suspense, lazy, useCallback, useEffect, useMemo, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { FiActivity, FiArrowLeft } from "react-icons/fi";
 
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { FolderBrowserDialog } from "@/components/FolderBrowserDialog";
 import { ExecutePreflight, OperationCenter } from "@/components/OperationCenter";
-import { RecoveryBanner } from "@/components/RecoveryBanner";
+import { PlanRecoveryNotice } from "@/components/PlanRecoveryNotice";
+import { RecoveryNotices } from "@/components/RecoveryBanner";
 import { StageShell, type StageNav } from "@/components/StageShell";
 import { StateView } from "@/components/StateView";
 import { UpdateBanner } from "@/components/UpdateBanner";
@@ -53,6 +54,7 @@ import { useRootProbes } from "@/hooks/useRootProbes";
 import { usePreview } from "@/hooks/usePreview";
 import { useSorting } from "@/hooks/useSorting";
 import { useStartupProgress } from "@/hooks/useStartupProgress";
+import { useStartupRecovery } from "@/hooks/useStartupRecovery";
 import { useTheme } from "@/hooks/useTheme";
 import { useUpdateCheck } from "@/hooks/useUpdateCheck";
 import { useI18n } from "@/i18n/I18nContext";
@@ -68,10 +70,10 @@ import {
 } from "@/lib/runDecisions";
 import { activeCards, blockingConflicts, rootCards, validateRoots } from "@/lib/sourcesStage";
 import { stageComplete, type StageInputs, type StageKey, type StageState } from "@/lib/stageModel";
-import { startBlock } from "@/lib/startupRecovery";
 import { isTauri } from "@/lib/utils";
 import { invalidationForConfigPatch } from "@/lib/workflowInvalidation";
 import {
+  knownFreeBytes,
   operationSummaries,
   type OperationSummary,
   type PreflightInput,
@@ -118,6 +120,7 @@ export default function MainPage({ onReady }: { onReady?: () => void }) {
     updateConfig,
     saveError,
     retrySave,
+    settleConfig,
   } = useConfig();
   const { setLocale, locale, t, tCount } = useI18n();
 
@@ -137,7 +140,15 @@ export default function MainPage({ onReady }: { onReady?: () => void }) {
 
   const configDefaults = useConfigDefaults();
   const analysis = useAnalysis();
-  const preview = usePreview(analysis.result);
+  const adoptPlanScope = useCallback((excludedRoots: string[]) => {
+    setExcludedForRun((current) =>
+      current.length === excludedRoots.length &&
+      current.every((rootId, index) => rootId === excludedRoots[index])
+        ? current
+        : excludedRoots,
+    );
+  }, []);
+  const preview = usePreview(analysis.result, adoptPlanScope);
   // A restored plan brings its scan back with it. Everything that asks "has
   // this been scanned?" reads the same answer, so the stepper cannot say a
   // stage is complete while the screen behind it says nothing was scanned.
@@ -159,12 +170,9 @@ export default function MainPage({ onReady }: { onReady?: () => void }) {
     enabled: health?.status === "ok",
     staleTime: 30_000,
   });
-  const { data: diagnostics, isError: diagnosticsError } = useQuery({
-    queryKey: ["diagnostics"],
-    queryFn: () => api.diagnostics(),
-    enabled: health?.status === "ok",
-    refetchInterval: 10_000,
-  });
+  const startupRecovery = useStartupRecovery(health?.status === "ok");
+  const { diagnostics, diagnosticsError, recoveryOperations, workBlocked, recoveryReason } =
+    startupRecovery;
 
   /**
    * A new plan invalidates the acknowledgement it was going to be run under,
@@ -200,12 +208,6 @@ export default function MainPage({ onReady }: { onReady?: () => void }) {
   const externalTaskActive =
     activeTask !== null && !["analysis", "preview", "sort"].includes(activeTask.operation_kind);
   const isAnyRunning = analysis.loading || preview.loading || isSorting || externalTaskActive;
-  const recoveryOperations = useMemo(() => diagnostics?.recovery_operations ?? [], [diagnostics]);
-  const recoveryBlock = startBlock(recoveryOperations);
-  const recoveryReason = recoveryBlock.blocked
-    ? tCount("recovery.headline.decisions", recoveryBlock.decisionCount)
-    : null;
-
   const initialProgressRestored = useInitialProgressRestoration({
     diagnosticsReady: diagnostics !== undefined,
     activeTask,
@@ -326,15 +328,20 @@ export default function MainPage({ onReady }: { onReady?: () => void }) {
    * run the moment the scan had been queued meant the button did nothing at all
    * on a fast scan, silently, which is the worst version of that.
    */
+  const planningRef = useRef(false);
+  // Read after the settings settled: a change saved meanwhile discards the scan.
+  const scanRef = useRef(scan);
+  useEffect(() => {
+    scanRef.current = scan;
+  }, [scan]);
   const buildPlan = useCallback(async (): Promise<boolean> => {
-    if (recoveryBlock.blocked) {
+    if (workBlocked) {
       toast(recoveryReason ?? t("stage.recovery.blocked"), "warning");
       return false;
     }
     // Whichever gate is closed, the toast says which one — the backend would
     // refuse the plan for exactly this reason, and repeating a generic folder
     // warning for a settings problem sends the user to the wrong screen.
-    const blocker = rootIssue ?? settingIssue;
     if (rootBlocker) {
       toast(
         t(`sources.conflict.${rootBlocker.kind}`, rootBlocker.params, rootBlocker.message),
@@ -342,11 +349,24 @@ export default function MainPage({ onReady }: { onReady?: () => void }) {
       );
       return false;
     }
-    if (blocker) {
-      toast(issueText(blocker), "warning");
-      return false;
+    if (planningRef.current) return false;
+    planningRef.current = true;
+    try {
+      const issues = await settleConfig();
+      if (issues === null) {
+        toast(t("config.unsavedBlocksPlan"), "error");
+        return false;
+      }
+      const current = splitValidation(issues);
+      const blocker = (excludedForRun.length === 0 && current.roots[0]) || current.settings[0];
+      if (blocker) {
+        toast(issueText(blocker), "warning");
+        return false;
+      }
+    } finally {
+      planningRef.current = false;
     }
-    if (scan === null) {
+    if (scanRef.current === null) {
       preview.clear();
       // A failure or cancellation is surfaced on Review; pressing on would
       // plan on nothing.
@@ -359,12 +379,10 @@ export default function MainPage({ onReady }: { onReady?: () => void }) {
     excludedForRun,
     issueText,
     preview,
-    scan,
-    recoveryBlock,
+    workBlocked,
     recoveryReason,
     rootBlocker,
-    rootIssue,
-    settingIssue,
+    settleConfig,
     t,
     toast,
   ]);
@@ -437,7 +455,7 @@ export default function MainPage({ onReady }: { onReady?: () => void }) {
             ? t("stage.gate.duplicateLoading")
             : tCount("stage.gate.duplicates", runDecisions.outstandingSets),
       executionActive: isSorting || activeTask?.operation_kind === "sort",
-      blocked: recoveryBlock.blocked,
+      blocked: workBlocked,
       blockedReason: recoveryReason,
     }),
     [
@@ -445,7 +463,7 @@ export default function MainPage({ onReady }: { onReady?: () => void }) {
       activeTask?.operation_kind,
       isSorting,
       planned,
-      recoveryBlock.blocked,
+      workBlocked,
       recoveryReason,
       rootBlocker,
       rootIssue,
@@ -568,7 +586,7 @@ export default function MainPage({ onReady }: { onReady?: () => void }) {
     sourceMutations: impact?.source_mutations ?? 0,
     acknowledgedSourceMutations: impactAcknowledged,
     unresolvedFiles: impact?.unresolved_count ?? 0,
-    freeBytes: analysis.result?.disk_space.destination_free_bytes ?? null,
+    freeBytes: knownFreeBytes(analysis.result?.disk_space),
     requiredBytes: impact?.required_bytes ?? null,
     conversionWithoutOriginals: impact?.conversion_without_originals ?? 0,
     companionsLeftInPlace: impact?.companions_left_in_place ?? 0,
@@ -655,13 +673,10 @@ export default function MainPage({ onReady }: { onReady?: () => void }) {
 
   const banners = (
     <>
-      {recoveryOperations.map((operation) => (
-        <RecoveryBanner
-          key={operation.operation_id}
-          operation={operation}
-          onOpenReport={() => setHistoryOpen(true)}
-        />
-      ))}
+      <RecoveryNotices recovery={startupRecovery} onOpenReport={() => setHistoryOpen(true)} />
+      {preview.recoveryFailure && (
+        <PlanRecoveryNotice failure={preview.recoveryFailure} onRetry={preview.retryRecovery} />
+      )}
       {updateInfo?.update_available && <UpdateBanner info={updateInfo} />}
       {healthError && (
         <StateView
@@ -679,6 +694,15 @@ export default function MainPage({ onReady }: { onReady?: () => void }) {
           }
         />
       )}
+      {!healthError &&
+        (analysis.connectionLost || preview.connectionLost || sorting.connectionLost) && (
+          <StateView
+            variant="stale-derived"
+            compact
+            title={t("backend.statusLost")}
+            detail={t("backend.statusLostHelp")}
+          />
+        )}
       {saveFailure && (
         <StateView
           variant="error"
@@ -890,10 +914,7 @@ export default function MainPage({ onReady }: { onReady?: () => void }) {
                         onOpenSetting={(anchorId) => openSetting(anchorId, nav)}
                         onOpenSources={() => nav.go("sources")}
                         onOpenPlan={() => changeReviewView("plan")}
-                        onRerunPreview={() => {
-                          setRunDecisions(EMPTY_RUN_DECISIONS);
-                          void preview.generatePreview(excludedForRun);
-                        }}
+                        onRerunPreview={() => void buildPlan()}
                         onDecisionsChange={publishRunDecisions}
                       />
                     </Suspense>

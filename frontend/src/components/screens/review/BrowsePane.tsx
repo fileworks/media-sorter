@@ -1,6 +1,6 @@
 /** Browse planned folders and resolve duplicate sets in place. */
 
-import { useMemo } from "react";
+import { useMemo, useState, type FocusEvent } from "react";
 import {
   FiChevronDown,
   FiChevronRight,
@@ -14,6 +14,7 @@ import { StackVisual } from "@/components/screens/review/StackVisual";
 import { Button } from "@/components/ui/button";
 import { Thumbnail } from "@/components/ui/thumbnail";
 import { Tooltip } from "@/components/ui/tooltip";
+import { useGridColumns } from "@/hooks/useGridColumns";
 import { useVirtualWindow } from "@/hooks/useVirtualWindow";
 import { useViewportBudget } from "@/hooks/useViewportBudget";
 import { useI18n } from "@/i18n/I18nContext";
@@ -37,6 +38,8 @@ import { mediaUnitExplanation, mediaUnitLabel } from "@/lib/mediaUnitLabels";
 export type ViewMode = "grid" | "list";
 
 const ROW_HEIGHT = 56;
+/** A row of tiles at a common window width; the real height is measured. */
+const TILE_ROW_HEIGHT = 200;
 const LIST_CHROME = 360;
 const LIST_MIN_HEIGHT = 260;
 
@@ -65,6 +68,36 @@ function flatten(
         lines.push({ kind: "setBody", key: `${entry.key}:body`, entry });
       }
     }
+  }
+  return lines;
+}
+
+/** One line in the grid: a folder heading, a row of tiles, or a whole set. */
+type GridLine = { key: string; group: FolderGroup; last: boolean } & (
+  { kind: "group" } | { kind: "tiles"; rows: ReviewRow[] } | { kind: "set"; entry: SetEntry }
+);
+
+/** Cut each folder into rows of tiles, so the grid can be windowed like the list. */
+function gridLines(groups: readonly FolderGroup[], columns: number): GridLine[] {
+  const lines: GridLine[] = [];
+  // Tile rows change height with the column count, so it is part of their identity.
+  const prefix = `grid:${columns}:`;
+  for (const group of groups) {
+    const shared = { group, last: false };
+    lines.push({ ...shared, kind: "group", key: `${prefix}group:${group.path}` });
+    let row: ReviewRow[] | null = null;
+    for (const entry of group.entries) {
+      if (entry.kind === "set") {
+        row = null;
+        lines.push({ ...shared, kind: "set", key: prefix + entry.key, entry });
+      } else if (row !== null && row.length < columns) {
+        row.push(entry.row);
+      } else {
+        row = [entry.row];
+        lines.push({ ...shared, kind: "tiles", key: prefix + entry.key, rows: row });
+      }
+    }
+    lines[lines.length - 1].last = true;
   }
   return lines;
 }
@@ -136,95 +169,137 @@ export function BrowsePane({
       group.direct ? t("review.browse.landsHere") : folderLabel(group.path, group.name),
     [folderLabel, t],
   );
-  const lines = useMemo(() => flatten(groups, expandedSets, label), [expandedSets, groups, label]);
+  const grid = view === "grid";
+  const columns = useGridColumns();
+  const lines = useMemo(
+    () => (grid ? [] : flatten(groups, expandedSets, label)),
+    [expandedSets, grid, groups, label],
+  );
+  const tileLines = useMemo(
+    () => (grid ? gridLines(groups, columns) : []),
+    [columns, grid, groups],
+  );
+  const windowed: readonly { key: string }[] = grid ? tileLines : lines;
+  const [focusedKey, setFocusedKey] = useState<string | null>(null);
+  const focusedIndex = useMemo(
+    () => (focusedKey === null ? -1 : windowed.findIndex((line) => line.key === focusedKey)),
+    [focusedKey, windowed],
+  );
   const maxHeight = useViewportBudget({ reserved: LIST_CHROME, min: LIST_MIN_HEIGHT });
 
   const windowing = useVirtualWindow({
-    count: lines.length,
-    estimateSize: ROW_HEIGHT,
+    count: windowed.length,
+    estimateSize: grid ? TILE_ROW_HEIGHT : ROW_HEIGHT,
     maxHeight,
-    overscan: 10,
-    anchorKey: lines[0]?.key ?? null,
+    overscan: grid ? 3 : 10,
+    anchorKey: windowed[0]?.key ?? null,
+    pinnedIndex: focusedIndex === -1 ? null : focusedIndex,
     // Heights are stored against the line's own key. Expanding a set inserts a
     // line and shifts every index below it; keyed by index that invalidated
     // every measured height at once, so the list re-laid itself out on the
     // estimate and snapped back a frame later — which is the jump.
-    keyForIndex: (index) => lines[index]?.key ?? String(index),
+    keyForIndex: (index) => windowed[index]?.key ?? String(index),
   });
 
-  if (view === "grid") {
+  /** Keep the line that holds focus rendered while it is scrolled out of view. */
+  const trackFocus = {
+    onFocus: (event: FocusEvent<HTMLDivElement>) => {
+      const line = (event.target as HTMLElement).closest<HTMLElement>("[data-virtual-index]");
+      setFocusedKey(windowed[Number(line?.dataset.virtualIndex)]?.key ?? null);
+    },
+    onBlur: (event: FocusEvent<HTMLDivElement>) => {
+      if (!event.currentTarget.contains(event.relatedTarget)) setFocusedKey(null);
+    },
+  };
+
+  if (grid) {
     return (
       <div
+        ref={windowing.scrollRef}
+        onScroll={windowing.onScroll}
+        {...trackFocus}
         className={cn("overflow-y-auto", !embedded && "rounded-window border border-border")}
         style={{ maxHeight }}
         role="group"
         aria-label={t("review.items")}
       >
-        {groups.map((group) => (
-          <section
-            key={group.path}
-            // Clears the sticky group heading above it.
-            className="scroll-mt-8 border-b border-border last:border-b-0"
-            style={{ contentVisibility: "auto", containIntrinsicSize: "320px" }}
-          >
-            {group.direct ? (
-              <h3 className="sticky top-0 z-10 flex items-center gap-2 border-b border-success/40 bg-tint-success px-3 py-2 text-3xs font-semibold uppercase tracking-[0.08em] text-success">
-                <FiCornerDownRight className="h-3 w-3" aria-hidden />
-                {t("review.browse.landsHere")}
-              </h3>
-            ) : (
-              <FolderTile
-                group={group}
-                label={label(group)}
-                onOpen={() => onSelectPath(group.path)}
-                locale={locale}
-              />
-            )}
-
-            {/* Every group draws its contents, subfolders included.
-                Grid used to draw only the folder currently selected and reduce
-                each subfolder to a tile you had to click into, while List
-                showed all of them. That made the toggle change *what is in the
-                plan* rather than how it is drawn — a file visible in one view
-                and absent from the other, on the screen whose job is to show
-                everything the run would do. */}
-            <ul className="grid grid-cols-2 gap-2 p-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
-              {group.entries.map((entry) =>
-                entry.kind === "file" ? (
-                  <li key={entry.key}>
-                    <GridTile
-                      row={entry.row}
-                      selected={selected.has(entry.row.source)}
-                      onToggle={(shiftKey) => onToggle(entry.row.source, shiftKey)}
-                      onOpenDetail={() => onOpenDetail(entry.row.source)}
-                      onEnlarge={() => onEnlarge(entry.row.source)}
+        <div style={{ height: windowing.totalSize, position: "relative" }}>
+          {windowing.virtualItems.map((virtual) => {
+            const line = tileLines[virtual.index];
+            if (line === undefined) return null;
+            const { group } = line;
+            return (
+              <div
+                key={line.key}
+                data-virtual-index={virtual.index}
+                ref={windowing.measureElement}
+                className={cn(line.last && "border-b border-border")}
+                style={{
+                  position: "absolute",
+                  top: 0,
+                  left: 0,
+                  right: 0,
+                  transform: `translateY(${virtual.start}px)`,
+                }}
+              >
+                {line.kind === "group" ? (
+                  group.direct ? (
+                    <h3 className="flex items-center gap-2 border-b border-success/40 bg-tint-success px-3 py-2 text-3xs font-semibold uppercase tracking-[0.08em] text-success">
+                      <FiCornerDownRight className="h-3 w-3" aria-hidden />
+                      {t("review.browse.landsHere")}
+                    </h3>
+                  ) : (
+                    <FolderTile
+                      group={group}
+                      label={label(group)}
+                      onOpen={() => onSelectPath(group.path)}
+                      locale={locale}
                     />
-                  </li>
+                  )
+                ) : line.kind === "tiles" ? (
+                  // Every group draws its contents, subfolders included, so the
+                  // toggle changes how the plan is drawn and not what is in it.
+                  <ul
+                    className={cn("grid gap-2 px-2 pt-2", line.last && "pb-2")}
+                    style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }}
+                  >
+                    {line.rows.map((row) => (
+                      <li key={row.source}>
+                        <GridTile
+                          row={row}
+                          selected={selected.has(row.source)}
+                          onToggle={(shiftKey) => onToggle(row.source, shiftKey)}
+                          onOpenDetail={() => onOpenDetail(row.source)}
+                          onEnlarge={() => onEnlarge(row.source)}
+                        />
+                      </li>
+                    ))}
+                  </ul>
                 ) : (
-                  <li key={entry.key} className="col-span-full">
+                  <div className={cn("px-2 pt-2", line.last && "pb-2")}>
                     <SetBlock
-                      entry={entry}
-                      expanded={expandedSets.has(entry.id)}
+                      entry={line.entry}
+                      expanded={expandedSets.has(line.entry.id)}
                       selected={selected}
                       sort={sort}
-                      setSelected={selectedSetIds.has(entry.id)}
-                      onToggleExpand={() => onToggleSet(entry.id)}
-                      onToggleSetSelection={() => onToggleSetSelection(entry.id)}
+                      setSelected={selectedSetIds.has(line.entry.id)}
+                      onToggleExpand={() => onToggleSet(line.entry.id)}
+                      onToggleSetSelection={() => onToggleSetSelection(line.entry.id)}
                       onToggleSelect={onToggle}
                       onOpenDetail={onOpenDetail}
                       onEnlarge={onEnlarge}
-                      onResolve={() => onResolveSet(entry.id)}
+                      onResolve={() => onResolveSet(line.entry.id)}
                       onKeep={onKeep}
                       onKeepAll={onKeepAll}
                       onCompare={onCompare}
                       locale={locale}
                     />
-                  </li>
-                ),
-              )}
-            </ul>
-          </section>
-        ))}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
       </div>
     );
   }
@@ -233,6 +308,7 @@ export function BrowsePane({
     <div
       ref={windowing.scrollRef}
       onScroll={windowing.onScroll}
+      {...trackFocus}
       className={cn("overflow-y-auto", !embedded && "rounded-window border border-border")}
       style={{ maxHeight }}
       role="group"
@@ -644,6 +720,7 @@ function SetCopies({
             (entry.hasBaseline || entry.decisionKind === "keeper") &&
             entry.keeper?.source === row.source;
           const kept = distinct || confirmedKeeper;
+          const cannotKeep = !entry.hasBaseline && row.stack?.cannotKeep === true;
           const suggested = !locked && entry.proposedKeeper?.source === row.source;
           return (
             <li
@@ -743,7 +820,7 @@ function SetCopies({
                     ? t("review.browse.awaitingChoice")
                     : row.destinationPending
                       ? t("review.destination.pending")
-                      : plannedStatusLabel(row.status, t)}
+                      : plannedStatusLabel(row.status, t, row.coveredBy)}
                 </p>
                 {(entry.hasBaseline || isDecidedState(entry.decisionState)) && row.destination && (
                   <p className="break-all text-muted-foreground" data-copy-destination>
@@ -771,9 +848,13 @@ function SetCopies({
                     size="sm"
                     variant={kept ? "outline" : "default"}
                     className="w-full"
-                    disabled={confirmedKeeper}
+                    disabled={confirmedKeeper || cannotKeep}
                     aria-description={
-                      confirmedKeeper ? t("review.resolve.alreadyKeeper") : undefined
+                      confirmedKeeper
+                        ? t("review.resolve.alreadyKeeper")
+                        : cannotKeep
+                          ? t("review.resolve.cannotKeep")
+                          : undefined
                     }
                     onClick={() => onKeep(entry.id, row.source)}
                   >
@@ -795,6 +876,9 @@ function SetCopies({
           <Button size="sm" variant="outline" onClick={() => onKeepAll(entry.id)}>
             {t("review.resolve.keepAll")}
           </Button>
+        )}
+        {!entry.hasBaseline && entry.rows.some((row) => row.stack?.cannotKeep) && (
+          <p className="text-3xs text-muted-foreground">{t("review.resolve.cannotKeep")}</p>
         )}
         {entry.hasBaseline && (
           <p className="text-3xs text-muted-foreground">{t("review.resolve.baselineWins")}</p>

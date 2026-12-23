@@ -19,6 +19,7 @@ from app.background_tasks.task_manager import Task
 from app.core.config import Config
 from app.core.exceptions import TaskNotFoundError
 from app.core.library_validation import validate_configured_library
+from app.core.root_guard import configured_roots
 from app.core.run_scope import apply_run_scope
 
 router = APIRouter()
@@ -30,6 +31,7 @@ class ScanResponse(BaseModel):
     excluded_files: int = 0
     partial: bool = False
     issues: list[dict[str, Any]] = Field(default_factory=list)
+    skipped_directories: list[dict[str, str]] = Field(default_factory=list)
     media_units: int = 0
     companion_files: int = 0
     unmatched_companions: int = 0
@@ -70,6 +72,7 @@ class AnalysisResponse(BaseModel):
     warnings: list[str]
     partial: bool = False
     issues: list[dict[str, Any]] = Field(default_factory=list)
+    skipped_directories: list[dict[str, str]] = Field(default_factory=list)
     media_units: int = 0
     companion_files: int = 0
     unmatched_companions: int = 0
@@ -88,6 +91,7 @@ async def _scan_operation(
     excluded_roots: list[str],
 ) -> dict[str, Any]:
     scope = apply_run_scope(config, excluded_roots)
+    saved_roots = await asyncio.to_thread(configured_roots, config)
     config = scope.config
     task.transition("validating")
     library = await asyncio.to_thread(
@@ -107,6 +111,7 @@ async def _scan_operation(
             cancel_token=task.cancel_token,
             task=task,
             companion_handling=config.companion_handling,
+            configured_roots=saved_roots,
         )
     ).result
     task.update_progress(len(traversal.files), total=len(traversal.files))
@@ -116,6 +121,7 @@ async def _scan_operation(
         excluded_files=traversal.excluded_files,
         partial=traversal.partial,
         issues=[issue.to_dict() for issue in traversal.issues],
+        skipped_directories=[item.to_dict() for item in traversal.skipped_directories],
         media_units=len(traversal.units),
         companion_files=sum(len(unit.companions) for unit in traversal.units),
         unmatched_companions=len(traversal.unmatched_companions),
@@ -148,6 +154,7 @@ async def scan(
 ) -> ScanResponse:
     """Compatibility endpoint; shipped clients use the task transport."""
     scope = apply_run_scope(config, (body or RunScopeRequest()).excluded_roots)
+    saved_roots = await asyncio.to_thread(configured_roots, config)
     config = scope.config
     library = await asyncio.to_thread(
         validate_configured_library,
@@ -163,6 +170,7 @@ async def scan(
             min_file_size_kb=config.min_file_size_kb,
             max_file_size_mb=config.max_file_size_mb,
             companion_handling=config.companion_handling,
+            configured_roots=saved_roots,
         )
     ).result
     return ScanResponse(
@@ -171,6 +179,7 @@ async def scan(
         excluded_files=traversal.excluded_files,
         partial=traversal.partial,
         issues=[issue.to_dict() for issue in traversal.issues],
+        skipped_directories=[item.to_dict() for item in traversal.skipped_directories],
         media_units=len(traversal.units),
         companion_files=sum(len(unit.companions) for unit in traversal.units),
         unmatched_companions=len(traversal.unmatched_companions),

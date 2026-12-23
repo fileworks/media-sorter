@@ -18,8 +18,20 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.core.config import Config
 from app.core.config_fingerprint import config_fingerprint
+from app.core.destination_paths import companion_destination
 from app.core.integrity import MutationManifest
-from app.core.media_units import ROLE_BEARING_EXTENSIONS, bind_media_units
+from app.core.media_units import (
+    ROLE_BEARING_EXTENSIONS,
+    CompanionRole,
+    MediaUnit,
+    bind_media_units,
+)
+from app.core.paths import path_identity_key
+from app.core.root_guard import (
+    protected_roots,
+    refuse_protected_actions,
+    refuse_protected_overlap,
+)
 from app.services.extraction_service import DateExtractionService
 from app.services.filesystem_service import open_image
 from app.services.library_assessment import assess_placement, assess_readability
@@ -27,6 +39,7 @@ from app.services.mutation_planner import build_placement_action
 from app.services.verified_transfer import stream_sha256
 from app.utils.ffmpeg_utils import run_ffprobe_json
 from app.utils.media_utils import is_image, is_media, is_video
+from app.utils.path_utils import is_directory_link, is_windows_system_directory
 
 AuditClass = Literal[
     "unreadable",
@@ -373,8 +386,23 @@ class LibraryAuditService:
                                 actionable=False,
                             )
                         )
-                    findings.extend(_media_findings(path, relative))
-                    placement = _placement_finding(relative, extracted.extracted_date, config)
+                    follows_primary = role is not None and (
+                        config is None or config.companion_handling == "keep_with_primary"
+                    )
+                    media_findings = _media_findings(path, relative)
+                    if follows_primary:
+                        # The primary alone decides a unit's name and place, so
+                        # a companion never carries a correction of its own.
+                        media_findings = [
+                            item.model_copy(update={"actionable": False, "suggested_path": None})
+                            for item in media_findings
+                        ]
+                    findings.extend(media_findings)
+                    placement = (
+                        None
+                        if follows_primary
+                        else _placement_finding(relative, extracted.extracted_date, config)
+                    )
                     if placement is not None:
                         findings.append(placement)
                 if cancelled:
@@ -463,7 +491,11 @@ class LibraryAuditService:
         if len(selected) != len(set(finding_ids)):
             raise ValueError("one or more audit findings are stale or unknown")
         root = Path(report.root).resolve(strict=True)
+        protected = protected_roots(config)
+        refuse_protected_overlap(root, protected)
         actions = []
+        planned: set[str] = set()
+        moved: set[str] = set()
         for finding in selected.values():
             if not finding.actionable or not finding.suggested_path:
                 raise ValueError("the selected audit finding has no safe automatic action")
@@ -471,22 +503,52 @@ class LibraryAuditService:
             source.relative_to(root)
             destination = (root / finding.suggested_path).resolve(strict=False)
             destination.relative_to(root)
-            if destination.exists():
-                raise ValueError("the suggested audit destination already exists")
-            actions.append(
-                build_placement_action(
-                    source,
-                    destination,
-                    kind="move",
-                    move=True,
-                    preservation=config.preservation_profile,
-                    root_id="audited-library",
-                    relative_path=finding.relative_path,
+            unit = _unit_of(source, root)
+            keeps_unit = config.companion_handling == "keep_with_primary"
+            if keeps_unit and unit.primary != source:
+                raise ValueError(
+                    f"{finding.relative_path} belongs to {unit.primary.name}; "
+                    "run the audit again and correct that file instead"
                 )
-            )
+            # The primary goes first, exactly as in an ordinary run.
+            moves: list[tuple[Path, Path, CompanionRole | None]] = [(source, destination, None)]
+            if keeps_unit:
+                moves.extend(
+                    (
+                        member.path,
+                        companion_destination(destination, member.path, source),
+                        member.companion_role,
+                    )
+                    for member in unit.companions
+                )
+            for member_source, member_destination, role in moves:
+                source_key = path_identity_key(str(member_source))
+                if source_key in moved:
+                    raise ValueError("two selected corrections move the same file")
+                moved.add(source_key)
+                if member_destination == member_source:
+                    continue
+                key = path_identity_key(str(member_destination))
+                if member_destination.exists() or key in planned:
+                    raise ValueError("the suggested audit destination already exists")
+                planned.add(key)
+                actions.append(
+                    build_placement_action(
+                        member_source,
+                        member_destination,
+                        kind="move",
+                        move=True,
+                        preservation=config.preservation_profile,
+                        root_id="audited-library",
+                        relative_path=member_source.relative_to(root).as_posix(),
+                        unit_id=unit.unit_id,
+                        companion_role=role,
+                        unit_primary_path=str(source),
+                    )
+                )
         if not actions:
             raise ValueError("no actionable audit findings selected")
-        return MutationManifest(
+        manifest = MutationManifest(
             manifest_id=f"manifest_{uuid.uuid4().hex[:16]}",
             operation_id=f"audit_fix_{uuid.uuid4().hex[:16]}",
             plan_id=report.audit_id,
@@ -494,6 +556,18 @@ class LibraryAuditService:
             effective_config_sha256=config_fingerprint(config),
             actions=tuple(actions),
         )
+        refuse_protected_actions(manifest, protected)
+        return manifest
+
+
+def _unit_of(source: Path, root: Path) -> MediaUnit:
+    """The media unit on disk now, which may have changed since the audit."""
+    siblings = [entry for entry in source.parent.iterdir() if entry.is_file()]
+    units, _unmatched = bind_media_units(siblings, root)
+    for unit in units:
+        if any(member.path == source for member in unit.members):
+            return unit
+    raise ValueError("the audited file no longer belongs to a media unit; run the audit again")
 
 
 class _store:
@@ -530,11 +604,12 @@ def _walk_directories(start: Path, root: Path) -> Iterator[tuple[Path, list[Path
             continue
         for entry in entries:
             try:
-                if entry.is_symlink():
-                    continue
                 path = Path(entry.path)
+                if is_directory_link(path):
+                    continue
                 if entry.is_dir():
-                    stack.append(path)
+                    if not is_windows_system_directory(path):
+                        stack.append(path)
                 elif entry.is_file() and (
                     is_media(path) or path.suffix.casefold() in ROLE_BEARING_EXTENSIONS
                 ):
@@ -618,6 +693,10 @@ def _media_findings(path: Path, relative: str) -> list[AuditFinding]:
                     ".tiff": "tiff",
                     ".bmp": "bmp",
                 }.get(path.suffix.casefold())
+                # Phones write multi-picture JPEGs (portrait depth, HDR gain map)
+                # with a `.jpg` name. Pillow calls them MPO; they are JPEG files.
+                if detected == "mpo":
+                    detected = "jpeg"
                 if expected and detected and detected != expected:
                     extension = {
                         "jpeg": ".jpg",

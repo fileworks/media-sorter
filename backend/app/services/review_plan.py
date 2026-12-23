@@ -16,6 +16,7 @@ Two invariants are enforced here rather than trusted:
 from __future__ import annotations
 
 import json
+import re
 import uuid
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
@@ -36,11 +37,25 @@ from app.core.duplicate_plans import (
     utc_now,
 )
 from app.core.logging_config import get_logger
+from app.utils.path_utils import is_reserved_device_name
 
 logger = get_logger(__name__)
 
 PLANS_DIRECTORY_NAME = "review-plans"
 TransferMode = Literal["copy", "move"]
+
+#: A plan id becomes a file name, so it may contain nothing a path gives meaning.
+_PLAN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
+
+
+def validate_plan_id(plan_id: str) -> str:
+    """Return *plan_id* if it is safe as a file name, or raise ``ValueError``."""
+    if _PLAN_ID.fullmatch(plan_id) is None or is_reserved_device_name(plan_id):
+        raise ValueError(
+            "a plan id may contain only letters, digits, '-' and '_', must start with a "
+            "letter or digit, and must not be a reserved device name"
+        )
+    return plan_id
 
 
 #: A callable that applies one policy to one group, returning whether it decided.
@@ -49,6 +64,14 @@ PolicyApplier = Callable[["ReviewPlan", DuplicateGroup], bool]
 
 class PlanError(RuntimeError):
     """A plan edit or execution request was refused."""
+
+
+def plan_path(directory: Path, plan_id: str) -> Path:
+    """The one file *plan_id* is stored in, always directly below *directory*."""
+    try:
+        return directory / f"{validate_plan_id(plan_id)}.json"
+    except ValueError as exc:
+        raise PlanError(str(exc)) from exc
 
 
 class ReferenceImmutableError(PlanError):
@@ -443,8 +466,8 @@ class ReviewPlan:
     # -------------------------------------------------------------- #
 
     def save(self, directory: Path) -> Path:
+        path = plan_path(directory, self.plan_id)
         directory.mkdir(parents=True, exist_ok=True)
-        path = directory / f"{self.plan_id}.json"
         payload = {
             "plan_id": self.plan_id,
             "catalog_generation": self.catalog_generation,
@@ -462,8 +485,14 @@ class ReviewPlan:
     @classmethod
     def load(cls, path: Path) -> ReviewPlan:
         payload = json.loads(path.read_text(encoding="utf-8"))
+        plan_id = str(payload["plan_id"])
+        # The stored id decides where the next save lands, so it must name the
+        # file it was read from. On a case-insensitive volume another plan's
+        # file also answers to a differently spelled id.
+        if plan_path(path.parent, plan_id).name != path.name:
+            raise PlanError(f"the stored plan {path.name} does not belong to this plan id")
         plan = cls(
-            plan_id=str(payload["plan_id"]),
+            plan_id=plan_id,
             catalog_generation=int(payload.get("catalog_generation", 0)),
             rule_version=str(payload.get("rule_version", "1")),
             transfer_mode=payload.get("transfer_mode", "copy"),
