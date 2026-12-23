@@ -16,6 +16,12 @@ such as 404 or a terminal task state ends it. A finished run's report is a query
 own with bounded retries. Queries and mutations use `networkMode: "always"`, because
 the backend is local and must stay reachable when the machine is offline.
 
+A settings change stays in `ConfigSaveQueue` until the backend confirms it or a later
+change replaces it; screens show the changed value meanwhile. A scan or preview first
+awaits `settleConfig()` and does not start while a change is unsaved or the saved
+settings could not be validated. Number fields use `NumberInput`, which saves on Enter
+or when the field is left, never per keystroke. Tag fields also add on blur.
+
 Startup includes settings, completed-plan recovery, initial task diagnostics and
 the first status snapshot of a reattached task. Keep the startup screen until
 these settle and their navigation is applied. Initialize StageShell from the

@@ -312,6 +312,8 @@ export const en = {
   "common.settingsUnavailable": "Settings unavailable — check the backend connection.",
   "config.saveFailed": "Settings were not saved",
   "config.saveFailedHelp": "Check the backend connection and try again.",
+  "config.unsavedBlocksPlan":
+    "Your settings could not be saved and checked, so no preview was started. Try again.",
   "config.loadFailedHelp": "Reconnect to the backend, then retry loading your settings.",
   "config.language.label": "Language",
   "config.vocabulary.restore": "Use bundled defaults",
@@ -2019,6 +2021,8 @@ export const de: Record<MessageKey, string> = {
   "common.settingsUnavailable": "Einstellungen nicht verfügbar — Backend-Verbindung prüfen.",
   "config.saveFailed": "Einstellungen wurden nicht gespeichert",
   "config.saveFailedHelp": "Prüfe die Backend-Verbindung und versuche es erneut.",
+  "config.unsavedBlocksPlan":
+    "Deine Einstellungen konnten nicht gespeichert und geprüft werden, daher wurde keine Vorschau gestartet. Versuche es erneut.",
   "config.loadFailedHelp":
     "Stelle die Backend-Verbindung wieder her und lade die Einstellungen erneut.",
   "config.language.label": "Sprache",
