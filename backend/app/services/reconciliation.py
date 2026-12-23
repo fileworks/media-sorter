@@ -9,8 +9,9 @@ verified destination. Anything it cannot prove is preserved for the user.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-from dataclasses import dataclass, field
+import stat
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Literal
 
@@ -53,8 +54,29 @@ RecoveryAction = Literal[
 #: Journal stages that prove the destination commit reached stable storage, and
 #: therefore that removing the source was already authorized.
 _COMMIT_PROVEN_STAGES: frozenset[ActionStage] = frozenset(
-    {"committed", "journal_durable", "source_removing", "source_removed", "terminal"}
+    {"committed", "journal_durable", "source_removing"}
 )
+
+#: Stages after which that authorization is spent. ``terminal`` says a run or an
+#: earlier recovery *concluded* the action, including by leaving it for a person,
+#: so it proves nothing about the commit. After ``source_removed`` a file at the
+#: source path is a new one that nobody authorized removing.
+_REMOVAL_CONCLUDED_STAGES: frozenset[ActionStage] = frozenset({"source_removed", "terminal"})
+
+
+@dataclass(frozen=True)
+class JournalEvidence:
+    """What the journal durably says about one action's publication."""
+
+    commit_attempted: bool = False
+    commit_recorded: bool = False
+    #: A run or an earlier recovery already finished with this action.
+    concluded: bool = False
+
+    @property
+    def removal_authorized(self) -> bool:
+        """The commit is durable and its source removal is still outstanding."""
+        return self.commit_recorded and not self.concluded
 
 
 @dataclass(frozen=True)
@@ -71,6 +93,22 @@ class ActionReconciliation:
     last_journal_stage: ActionStage | None
     verified_stages: tuple[Path, ...] = ()
     unverified_stages: tuple[Path, ...] = ()
+    journal: JournalEvidence = field(default_factory=lambda: JournalEvidence())
+    #: Filesystem identity the verified destination had while it was hashed.
+    destination_identity: tuple[int, ...] | None = None
+
+    @property
+    def nothing_published(self) -> bool:
+        """The destination is absent and was never recorded as published.
+
+        A missing folder proves nothing once a commit was attempted: it is also
+        what a disconnected destination volume looks like.
+        """
+        return (
+            not self.destination_present
+            and not self.journal.commit_recorded
+            and (not self.journal.commit_attempted or self.destination_path.parent.is_dir())
+        )
 
     @property
     def has_verified_copy(self) -> bool:
@@ -101,23 +139,47 @@ class RecoveryOutcome:
     discarded_stages: list[Path] = field(default_factory=list)
     removed_sources: list[Path] = field(default_factory=list)
     unresolved_actions: list[str] = field(default_factory=list)
-    journal_state: Literal["completed", "reconciliation_required"] = "completed"
+    #: Leftover stages that were kept because nothing proved them redundant.
+    kept_stages: list[Path] = field(default_factory=list)
+    #: The last measured state of every action, which may differ from the report.
+    actions: tuple[ActionReconciliation, ...] = ()
+    journal_state: Literal["completed", "cancelled", "reconciliation_required"] = "completed"
+
+
+class RecoveryInterrupted(RuntimeError):
+    """Recovery was asked to stop; the journal stays open for the next start."""
+
+
+StopCheck = Callable[[], bool]
 
 
 def reconcile_pending_operations(root: Path) -> tuple[ReconciliationReport, ...]:
     """Classify every operation that never reached a terminal journal state."""
     reports: list[ReconciliationReport] = []
     for journal in unresolved_journals(root):
-        actions = _authorized_actions(root, journal)
-        if not actions:
-            logger.warning(
-                "Interrupted operation has no stored authorization; leaving artifacts untouched",
-                manifest_id=journal.manifest_id,
-                operation_id=journal.operation_id,
-            )
-            continue
-        reports.append(reconcile_journal(journal, actions))
+        report = reconcile_operation(root, journal)
+        if report is not None:
+            reports.append(report)
     return tuple(reports)
+
+
+def reconcile_operation(
+    root: Path,
+    journal: ActionJournal,
+    *,
+    should_stop: StopCheck | None = None,
+    on_action: Callable[[], None] | None = None,
+) -> ReconciliationReport | None:
+    """Classify one interrupted operation, or ``None`` without authorization."""
+    actions = _authorized_actions(root, journal)
+    if not actions:
+        logger.warning(
+            "Interrupted operation has no stored authorization; leaving artifacts untouched",
+            manifest_id=journal.manifest_id,
+            operation_id=journal.operation_id,
+        )
+        return None
+    return reconcile_journal(journal, actions, should_stop=should_stop, on_action=on_action)
 
 
 def _authorized_actions(
@@ -134,29 +196,52 @@ def _authorized_actions(
 def reconcile_journal(
     journal: ActionJournal,
     actions: MutationManifest | Sequence[MutationManifestAction],
+    *,
+    should_stop: StopCheck | None = None,
+    on_action: Callable[[], None] | None = None,
 ) -> ReconciliationReport:
     """Classify each authorized action against what survives on disk."""
     authorized = actions.actions if isinstance(actions, MutationManifest) else tuple(actions)
     last_stages = _last_stage_by_action(journal)
+    evidence = _journal_evidence(journal)
+    measured: list[ActionReconciliation] = []
+    for action in authorized:
+        measured.append(
+            _reconcile_action(
+                action,
+                last_stages.get(action.action_id),
+                evidence.get(action.action_id, JournalEvidence()),
+                should_stop=should_stop,
+            )
+        )
+        if on_action is not None:
+            on_action()
     return ReconciliationReport(
         journal_id=journal.journal_id,
         manifest_id=journal.manifest_id,
         operation_id=journal.operation_id,
-        actions=tuple(
-            _reconcile_action(action, last_stages.get(action.action_id)) for action in authorized
-        ),
+        actions=tuple(measured),
     )
 
 
-def apply_safe_recovery(root: Path, report: ReconciliationReport) -> RecoveryOutcome:
+def apply_safe_recovery(
+    root: Path,
+    report: ReconciliationReport,
+    *,
+    should_stop: StopCheck | None = None,
+    on_action: Callable[[], None] | None = None,
+) -> RecoveryOutcome:
     """Perform only the cleanup the evidence already justifies.
 
-    A stage is discarded only when the destination independently hashes to the
+    A stage is discarded only when it and the destination both hash to the
     authorized content. A source is removed only when the destination is
     verified *and* the journal recorded the commit, so an interruption before
     that record leaves both copies for the user to decide about.
+
+    An exception leaves the journal open: an unfinished recovery must be
+    retried at the next start, never recorded as a concluded operation.
     """
-    outcome = RecoveryOutcome(manifest_id=report.manifest_id)
+    outcome = RecoveryOutcome(manifest_id=report.manifest_id, actions=report.actions)
     events = EventRecorder(report.operation_id, sink=structlog_sink(logger))
     events.emit(
         "recovery.scanned",
@@ -173,48 +258,30 @@ def apply_safe_recovery(root: Path, report: ReconciliationReport) -> RecoveryOut
         outcome.unresolved_actions = [item.action_id for item in report.actions]
         return outcome
 
-    with journal:
-        for item in report.actions:
+    # Read from the stored authorization rather than the report: the report is
+    # the thing that may be stale, so checking it against itself proves nothing.
+    authorized = {action.action_id: action for action in _authorized_by_id(root, report)}
+    current: list[ActionReconciliation] = []
+    not_executed = False
+    try:
+        for reported in report.actions:
+            if should_stop is not None and should_stop():
+                raise RecoveryInterrupted("recovery was asked to stop")
+            action = authorized.get(reported.action_id)
             journal.record(
-                item.action_id,
+                reported.action_id,
                 "reconciling",
-                source_safety=_safety_of(item),
-                diagnostic_code=item.classification,
+                source_safety=_safety_of(reported),
+                diagnostic_code=reported.classification,
             )
-            # C-08: the report was the only evidence, and it can be arbitrarily
-            # old — `bootstrap` applies it unattended at startup. Anything that
-            # touched the destination in between (a sync client, a restore, a
-            # user) left the recommendation standing while the copy it rests on
-            # no longer existed. Both destructive branches below are gated on a
-            # fresh measurement instead, which is what this function's contract
-            # already claimed: "the destination independently hashes to the
-            # authorized content".
-            destination_still_verified = item.destination_verified and _destination_still_verified(
-                root, report, item
-            )
-            if destination_still_verified:
-                outcome.discarded_stages.extend(_discard(item.verified_stages))
-                outcome.discarded_stages.extend(_discard(item.unverified_stages))
-            elif item.destination_verified:
-                logger.warning(
-                    "Destination no longer matches its authorization; keeping every artifact",
-                    action_id=item.action_id,
-                    destination=str(item.destination_path),
-                )
-            if item.recommended == "remove_verified_source":
-                if destination_still_verified and _source_still_verified(root, report, item):
-                    _remove(root, report, item, outcome)
-                else:
-                    # A destination-only match is not destructive authority.
-                    # The source may have been rewritten after the journal was
-                    # written; retain it and make the recovery unresolved.
-                    outcome.unresolved_actions.append(item.action_id)
-            elif item.recommended != "none":
+            item, resolved = _recover_action(action, reported, outcome, should_stop=should_stop)
+            current.append(item)
+            if not resolved:
                 outcome.unresolved_actions.append(item.action_id)
+            elif not item.destination_verified:
+                not_executed = True
             events.emit(
-                "recovery.review_required"
-                if item.recommended == "manual_review"
-                else "recovery.reconciled",
+                "recovery.reconciled" if resolved else "recovery.review_required",
                 action_id=item.action_id,
                 phase="recovery",
                 classification=item.classification,
@@ -227,10 +294,18 @@ def apply_safe_recovery(root: Path, report: ReconciliationReport) -> RecoveryOut
                 source_safety=_safety_of(item),
                 diagnostic_code=item.classification,
             )
-        outcome.journal_state = (
-            "reconciliation_required" if outcome.unresolved_actions else "completed"
-        )
+            if on_action is not None:
+                on_action()
+        outcome.actions = tuple(current)
+        if outcome.unresolved_actions:
+            outcome.journal_state = "reconciliation_required"
+        elif not_executed:
+            # Nothing is wrong and nothing was published for some actions: the
+            # run simply stopped early, which is not a completed operation.
+            outcome.journal_state = "cancelled"
         journal.finish(outcome.journal_state)
+    finally:
+        journal.close()
     events.conclude(
         "completed" if outcome.journal_state == "completed" else "partial",
         discarded_stages=len(outcome.discarded_stages),
@@ -239,15 +314,95 @@ def apply_safe_recovery(root: Path, report: ReconciliationReport) -> RecoveryOut
     return outcome
 
 
+def _recover_action(
+    action: MutationManifestAction | None,
+    item: ActionReconciliation,
+    outcome: RecoveryOutcome,
+    *,
+    should_stop: StopCheck | None,
+) -> tuple[ActionReconciliation, bool]:
+    """Clean up one action and say whether nothing about it is left to decide.
+
+    C-08: the report can be arbitrarily old by the time it is applied, so a
+    sync client, a restore or a user may have changed what it describes. Every
+    conclusion below rests on a fresh measurement, not only destructive ones.
+    """
+    if action is None:
+        # Without its authorization nothing about this action can be proven.
+        outcome.kept_stages.extend((*item.verified_stages, *item.unverified_stages))
+        return replace(item, classification="ambiguous", recommended="manual_review"), False
+
+    if item.destination_verified:
+        destructive = bool(item.verified_stages) or item.recommended == "remove_verified_source"
+        unchanged = (
+            _destination_still_verified(action, item, should_stop=should_stop)
+            if destructive
+            else item.destination_identity is not None
+            and _identity(item.destination_path) == item.destination_identity
+        )
+        if not unchanged:
+            drifted = _reconcile_action(
+                action,
+                item.last_journal_stage,
+                item.journal,
+                should_stop=should_stop,
+            )
+            if destructive or not drifted.destination_verified:
+                logger.warning(
+                    "Destination no longer matches its authorization; keeping every artifact",
+                    action_id=item.action_id,
+                    destination=str(item.destination_path),
+                )
+                outcome.kept_stages.extend((*drifted.verified_stages, *drifted.unverified_stages))
+                return drifted, False
+            item = drifted
+        kept = _discard(item.verified_stages, action, outcome, should_stop=should_stop)
+        # A stage whose bytes differ from the authorization may hold the only
+        # copy of something. A verified destination says nothing about it.
+        kept.extend(item.unverified_stages)
+        outcome.kept_stages.extend(item.unverified_stages)
+        if kept:
+            item = replace(item, unverified_stages=tuple(kept), verified_stages=())
+        if item.recommended == "remove_verified_source":
+            # A destination-only match is not destructive authority. The source
+            # may have been rewritten after the journal was written.
+            removed = _source_still_verified(action, item, should_stop=should_stop) and _remove(
+                action, item, outcome
+            )
+            return item, removed and not kept
+        return item, item.recommended == "none" and not kept
+
+    if (
+        item.source_matches_manifest
+        and item.nothing_published
+        and not _exists(item.destination_path)
+        and _source_still_verified(action, item, should_stop=should_stop)
+    ):
+        # The original is intact and nothing was published, so there is nothing
+        # to decide. A leftover stage stays on disk; the original supersedes it.
+        outcome.kept_stages.extend((*item.verified_stages, *item.unverified_stages))
+        return item, True
+    outcome.kept_stages.extend((*item.verified_stages, *item.unverified_stages))
+    return item, False
+
+
 def _reconcile_action(
     action: MutationManifestAction,
     last_stage: ActionStage | None,
+    evidence: JournalEvidence,
+    *,
+    should_stop: StopCheck | None = None,
 ) -> ActionReconciliation:
     source = Path(action.source.observed_path)
     destination = Path(action.destination_path)
-    source_present, source_matches = _content_state(source, action)
-    destination_present, destination_verified = _content_state(destination, action)
-    verified_stages, unverified_stages = _classify_stages(destination, action)
+    source_present, source_matches = _content_state(source, action, should_stop=should_stop)
+    identity = _identity(destination)
+    destination_present, destination_verified = _content_state(
+        destination, action, should_stop=should_stop
+    )
+    verified_stages, unverified_stages = _classify_stages(
+        destination, action, should_stop=should_stop
+    )
     removes_source = action.effects.source == "remove_after_verification"
 
     classification: Classification
@@ -256,7 +411,7 @@ def _reconcile_action(
         if removes_source and source_present:
             classification = "redundant_verified_copies"
             recommended = (
-                "remove_verified_source" if last_stage in _COMMIT_PROVEN_STAGES else "manual_review"
+                "remove_verified_source" if evidence.removal_authorized else "manual_review"
             )
         else:
             classification = "completed"
@@ -287,41 +442,59 @@ def _reconcile_action(
         last_journal_stage=last_stage,
         verified_stages=verified_stages,
         unverified_stages=unverified_stages,
+        journal=evidence,
+        destination_identity=identity,
     )
 
 
 def _destination_still_verified(
-    root: Path,
-    report: ReconciliationReport,
+    action: MutationManifestAction,
     item: ActionReconciliation,
+    *,
+    should_stop: StopCheck | None = None,
 ) -> bool:
-    """Re-measure the destination against its stored authorization.
-
-    Deliberately re-read from the manifest rather than trusting the report:
-    the report is the thing that may be stale, so checking it against itself
-    would prove nothing. If the authorization can no longer be read at all,
-    the answer is "not verified" — the source stays.
-    """
-    authorized = {action.action_id: action for action in _authorized_by_id(root, report)}
-    action = authorized.get(item.action_id)
-    if action is None:
-        return False
-    present, matches = _content_state(Path(item.destination_path), action)
+    """Re-measure the destination against its stored authorization."""
+    present, matches = _content_state(item.destination_path, action, should_stop=should_stop)
     return present and matches
 
 
 def _source_still_verified(
-    root: Path,
-    report: ReconciliationReport,
+    action: MutationManifestAction,
     item: ActionReconciliation,
+    *,
+    should_stop: StopCheck | None = None,
 ) -> bool:
-    """Require the source to still be the reviewed bytes before unlinking it."""
-    authorized = {action.action_id: action for action in _authorized_by_id(root, report)}
-    action = authorized.get(item.action_id)
-    if action is None:
-        return False
-    present, matches = _content_state(Path(item.source_path), action)
+    """Require the source to still be the reviewed bytes before relying on it."""
+    present, matches = _content_state(item.source_path, action, should_stop=should_stop)
     return present and matches
+
+
+def _identity(path: Path) -> tuple[int, ...] | None:
+    """What a stat can say about one regular file, or ``None``."""
+    try:
+        observed = path.lstat()
+    except OSError:
+        return None
+    if not stat.S_ISREG(observed.st_mode):
+        return None
+    return (
+        observed.st_dev,
+        observed.st_ino,
+        observed.st_size,
+        observed.st_mtime_ns,
+        observed.st_ctime_ns,
+    )
+
+
+def _exists(path: Path) -> bool:
+    """Whether anything at all occupies this name, including a broken link."""
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True  # Unreadable is not the same as absent.
+    return True
 
 
 def _authorized_by_id(
@@ -337,14 +510,24 @@ def _authorized_by_id(
 _LEGACY_STAGE_GLOB = ".*.ms-stage-*.tmp"
 
 
-def _content_state(path: Path, action: MutationManifestAction) -> tuple[bool, bool]:
+def _content_state(
+    path: Path,
+    action: MutationManifestAction,
+    *,
+    should_stop: StopCheck | None = None,
+) -> tuple[bool, bool]:
     """Return ``(present, matches the authorized content)`` for one path."""
+
+    def check(_done: int, _total: int) -> None:
+        if should_stop is not None and should_stop():
+            raise RecoveryInterrupted("recovery was asked to stop")
+
     try:
         if not path.is_file() or path.is_symlink():
             return path.exists() or path.is_symlink(), False
         if path.stat().st_size != action.expected_size_bytes:
             return True, False
-        observed, _size = stream_sha256(path)
+        observed, _size = stream_sha256(path, on_progress=check)
     except (OSError, ValueError):
         return path.exists(), False
     return True, observed == action.expected_sha256
@@ -353,6 +536,8 @@ def _content_state(path: Path, action: MutationManifestAction) -> tuple[bool, bo
 def _classify_stages(
     destination: Path,
     action: MutationManifestAction,
+    *,
+    should_stop: StopCheck | None = None,
 ) -> tuple[tuple[Path, ...], tuple[Path, ...]]:
     verified: list[Path] = []
     unverified: list[Path] = []
@@ -365,7 +550,7 @@ def _classify_stages(
     except OSError:
         return (), ()
     for candidate in candidates:
-        _present, matches = _content_state(candidate, action)
+        _present, matches = _content_state(candidate, action, should_stop=should_stop)
         (verified if matches else unverified).append(candidate)
 
     # Stages written before the name carried an owner cannot be attributed by
@@ -379,7 +564,7 @@ def _classify_stages(
     for candidate in legacy:
         if candidate in verified or candidate in unverified:
             continue
-        _present, matches = _content_state(candidate, action)
+        _present, matches = _content_state(candidate, action, should_stop=should_stop)
         if matches:
             verified.append(candidate)
     return tuple(verified), tuple(unverified)
@@ -390,6 +575,20 @@ def _last_stage_by_action(journal: ActionJournal) -> dict[str, ActionStage]:
     for entry in journal.entries:
         stages[entry.action_id] = entry.stage
     return stages
+
+
+def _journal_evidence(journal: ActionJournal) -> dict[str, JournalEvidence]:
+    evidence: dict[str, JournalEvidence] = {}
+    for entry in journal.entries:
+        known = evidence.get(entry.action_id, JournalEvidence())
+        if entry.stage == "committing":
+            known = replace(known, commit_attempted=True)
+        elif entry.stage in _COMMIT_PROVEN_STAGES:
+            known = replace(known, commit_attempted=True, commit_recorded=True)
+        elif entry.stage in _REMOVAL_CONCLUDED_STAGES:
+            known = replace(known, concluded=True)
+        evidence[entry.action_id] = known
+    return evidence
 
 
 def _safety_of(
@@ -409,30 +608,45 @@ def _safety_of(
     return "ambiguous"
 
 
-def _discard(stages: tuple[Path, ...]) -> list[Path]:
-    discarded: list[Path] = []
+def _discard(
+    stages: tuple[Path, ...],
+    action: MutationManifestAction,
+    outcome: RecoveryOutcome,
+    *,
+    should_stop: StopCheck | None = None,
+) -> list[Path]:
+    """Unlink stages that still hold the published content.
+
+    Returns the ones that no longer do. A stage that is merely locked is
+    reported as kept, but it is redundant and leaves nothing to decide.
+    """
+    changed: list[Path] = []
     for stage in stages:
+        present, matches = _content_state(stage, action, should_stop=should_stop)
+        if not present:
+            continue
+        if not matches:
+            changed.append(stage)
+            outcome.kept_stages.append(stage)
+            continue
         try:
             stage.unlink()
+        except FileNotFoundError:
+            continue
         except OSError as exc:
             logger.warning("Could not discard redundant stage", stage=str(stage), error=str(exc))
+            outcome.kept_stages.append(stage)
             continue
-        discarded.append(stage)
-    return discarded
+        outcome.discarded_stages.append(stage)
+    return changed
 
 
 def _remove(
-    root: Path,
-    report: ReconciliationReport,
+    action: MutationManifestAction,
     item: ActionReconciliation,
     outcome: RecoveryOutcome,
-) -> None:
+) -> bool:
     """Revalidate both copies at the final recovery-unlink boundary."""
-    authorized = {action.action_id: action for action in _authorized_by_id(root, report)}
-    action = authorized.get(item.action_id)
-    if action is None:
-        outcome.unresolved_actions.append(item.action_id)
-        return
     try:
         unlink_revalidated_pair(
             item.source_path,
@@ -444,6 +658,6 @@ def _remove(
         logger.warning(
             "Could not remove verified source", source=str(item.source_path), error=str(exc)
         )
-        outcome.unresolved_actions.append(item.action_id)
-        return
+        return False
     outcome.removed_sources.append(item.source_path)
+    return True
