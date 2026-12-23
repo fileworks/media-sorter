@@ -460,18 +460,6 @@ test.describe("later stages", () => {
       .last()
       .click();
     await expect(page.getByRole("heading", { name: /review the result/i }).first()).toBeVisible();
-    if (process.env.UPDATE_MEDIA_SORTER_SCREENSHOT === "1") {
-      // The documented screenshot is the Review screen with its real plan in
-      // it. Waiting only for the heading captured an empty, still-animating
-      // page, and the button that was clicked to get here keeps focus — which
-      // holds its tooltip open across the shot.
-      await expect(page.getByRole("tab", { name: /^duplicates/i })).toBeVisible();
-      await expect(page.getByText(/IMG_0001\.jpg/).first()).toBeVisible();
-      await page.mouse.move(0, 0);
-      await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
-      await settleRendering(page);
-      await page.screenshot({ path: "../docs/assets/screenshot.png", fullPage: false });
-    }
 
     // Every committed real-format fixture must be inspectable in Chromium.
     // The facts below are intentionally read from the UI, not inferred from
