@@ -1716,10 +1716,11 @@ export class MediaSorterApiClient {
 
   // ── Reports ──────────────────────────────────────────────────────────────────
 
-  async listReports(limit = 20, offset = 0): Promise<OperationListResponse> {
+  /** `search` covers the whole history; `total` then counts the matches. */
+  async listReports(limit = 20, offset = 0, search = ""): Promise<OperationListResponse> {
     await this.ensureReady();
     const { data } = await this.http.get<OperationListResponse>("/api/reports", {
-      params: { limit, offset },
+      params: { limit, offset, search: search || undefined },
     });
     return data;
   }

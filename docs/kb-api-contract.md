@@ -104,6 +104,9 @@ limit: int = Query(default=20, ge=1, le=500)
 offset: int = Query(default=0, ge=0)
 ```
 
+The optional `search` matches source and destination folders, case-insensitively,
+before paging. `total` then counts the matches.
+
 Response: `{"operations": [...], "total": n, "limit": l, "offset": o}`.
 
 ## CORS & WebSocket Origins

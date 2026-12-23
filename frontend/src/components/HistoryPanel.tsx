@@ -1,4 +1,4 @@
-import { useState, useMemo } from "react";
+import { useEffect, useState } from "react";
 import { useQuery, useQueryClient, useMutation } from "@tanstack/react-query";
 import { useReportHistory } from "@/hooks/useReportHistory";
 import { useToast } from "@/context/toast-context";
@@ -132,6 +132,7 @@ function ClearHistoryButton() {
 // ── History Panel ─────────────────────────────────────────────────────────────
 
 const PAGE_SIZE = 10;
+const SEARCH_DELAY_MS = 250;
 
 /**
  * Chip colours per tone. A chip is not a `StateView` — it is one cell in a
@@ -158,29 +159,26 @@ export function HistoryPanel() {
   const { t, locale, formatNumber } = useI18n();
   const { toast } = useToast();
   const [page, setPage] = useState(0);
+  const [draft, setDraft] = useState("");
   const [search, setSearch] = useState("");
   const [modalId, setModalId] = useState<string | null>(null);
 
-  const { operations, total, isLoading, error, refetch } = useReportHistory(
+  // The page changes together with the search it belongs to.
+  useEffect(() => {
+    const next = draft.trim();
+    if (next === search) return;
+    const timer = window.setTimeout(() => {
+      setSearch(next);
+      setPage(0);
+    }, SEARCH_DELAY_MS);
+    return () => window.clearTimeout(timer);
+  }, [draft, search]);
+
+  const { operations, total, isLoading, isPlaceholderData, error, refetch } = useReportHistory(
     PAGE_SIZE,
     page * PAGE_SIZE,
+    search,
   );
-
-  const filteredOps = useMemo(() => {
-    if (!search.trim()) return operations;
-    const q = search.trim().toLowerCase();
-    return operations.filter((op) => {
-      const sources = op.source_roots
-        .flatMap((root) => [root.path, root.display_name ?? ""])
-        .join(" ")
-        .toLowerCase();
-      return (
-        op.source_path.toLowerCase().includes(q) ||
-        op.dest_path.toLowerCase().includes(q) ||
-        sources.includes(q)
-      );
-    });
-  }, [operations, search]);
 
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
 
@@ -208,14 +206,16 @@ export function HistoryPanel() {
     );
   }
 
-  if (error) {
+  const searching = draft.trim() !== "" || search !== "";
+
+  if (error && !searching) {
     return (
       <StateView variant="error" title={t("history.listFailed")} onRetry={() => void refetch()} />
     );
   }
 
   // ── Empty state ─────────────────────────────────────────────────────────────
-  if (total === 0) {
+  if (total === 0 && !searching && !isPlaceholderData) {
     return (
       <div className="flex flex-col items-center justify-center py-20 text-center">
         <p className="text-sm font-medium text-foreground">{t("history.empty")}</p>
@@ -235,11 +235,8 @@ export function HistoryPanel() {
             type="search"
             placeholder={t("history.searchPlaceholder")}
             aria-label={t("history.searchLabel")}
-            value={search}
-            onChange={(e) => {
-              setSearch(e.target.value);
-              setPage(0);
-            }}
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
             className="h-8 w-full rounded-panel border border-input bg-background pl-8 pr-3 text-xs placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring"
           />
         </div>
@@ -247,7 +244,9 @@ export function HistoryPanel() {
       </div>
 
       {/* Search empty state */}
-      {filteredOps.length === 0 ? (
+      {error ? (
+        <StateView variant="error" title={t("history.listFailed")} onRetry={() => void refetch()} />
+      ) : operations.length === 0 ? (
         <div className="flex flex-col items-center justify-center py-10 text-center">
           <p className="text-sm text-muted-foreground">{t("history.noMatches")}</p>
         </div>
@@ -255,7 +254,7 @@ export function HistoryPanel() {
         <>
           {/* Operations list */}
           <div className="divide-y divide-border rounded-window border border-border bg-card">
-            {filteredOps.map((op) => {
+            {operations.map((op) => {
               const roots = op.source_roots.length
                 ? op.source_roots
                 : [{ root_id: "legacy", path: op.source_path, display_name: null }];

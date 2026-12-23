@@ -344,3 +344,57 @@ async def test_list_operations_includes_inserted_operation(
     assert operation["source_roots"] == []
     assert operation["files_skipped"] == 2
     assert operation["remaining_files"] == 0
+
+
+def _store_runs(db: DatabaseManager, runs: list[tuple[str, str, str, list[dict[str, str]]]]) -> None:
+    with db._connect() as conn:
+        for index, (run_id, source, dest, roots) in enumerate(runs):
+            conn.execute(
+                "INSERT INTO operations (id, execution_date, source_path, dest_path, source_roots)"
+                " VALUES (?, ?, ?, ?, ?)",
+                (run_id, f"2024-01-01T00:{index:02d}:00", source, dest, json.dumps(roots)),
+            )
+
+
+@pytest.mark.asyncio
+async def test_history_search_covers_runs_beyond_the_first_page(test_db: DatabaseManager) -> None:
+    """The oldest run matches, and paging counts the matches rather than the history."""
+    _store_runs(
+        test_db,
+        [("old", "/phone/Österreich", "/sorted", [])]
+        + [(f"run{index}", "/camera", "/sorted", []) for index in range(25)]
+        + [("new", "/phone/österreich 2", "/sorted", [])],
+    )
+    service = ReportService(test_db)
+
+    first = await service.list_operations(limit=1, offset=0, search=" ÖSTERREICH ")
+    second = await service.list_operations(limit=1, offset=1, search="österreich")
+
+    assert [item["id"] for item in first["operations"]] == ["new"]
+    assert [item["id"] for item in second["operations"]] == ["old"]
+    assert first["total"] == second["total"] == 2
+    assert (await service.list_operations(search="  "))["total"] == 27
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("search", "found"),
+    [
+        ("Mum's", True),
+        (r"d:\backup\phone", True),
+        ("root_id", False),
+        ("%", False),
+        ("' OR 1=1 --", False),
+    ],
+)
+async def test_history_search_reads_every_input_root_literally(
+    test_db: DatabaseManager, search: str, found: bool
+) -> None:
+    roots = [
+        {"root_id": "a", "path": "C:\\one"},
+        {"root_id": "b", "path": r"D:\Backup\Phone", "display_name": "Mum's phone"},
+    ]
+    _store_runs(test_db, [("run", "C:\\one", "E:\\sorted", roots)])
+    result = await ReportService(test_db).list_operations(search=search)
+    assert result["total"] == int(found)
+    assert len(result["operations"]) == int(found)
