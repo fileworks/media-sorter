@@ -16,7 +16,11 @@ from typing import TYPE_CHECKING, Any
 from app.core.config import Config
 from app.core.config_fingerprint import config_fingerprint
 from app.core.database import DatabaseManager
-from app.core.destination_paths import contextualize_copy, initial_transfer_destination
+from app.core.destination_paths import (
+    contextualize_copy,
+    initial_transfer_destination,
+    reservation_key,
+)
 from app.core.exceptions import IntegrityTransferError, PlanAuthorizationError
 from app.core.integrity_policy import authorize_config_mutations
 from app.core.library_validation import validate_configured_library
@@ -1155,9 +1159,7 @@ class SortingService(SortingSupportMixin):
                 if reviewed_copy is not None:
                     dest = reviewed_copy
                     if reserved_destinations is not None:
-                        reserved_destinations.add(
-                            path_identity_key(str(dest.resolve(strict=False)))
-                        )
+                        reserved_destinations.add(reservation_key(dest))
                 else:
                     proposed = copy_destination(
                         keeper_destination,
@@ -1316,9 +1318,7 @@ class SortingService(SortingSupportMixin):
             if reviewed_final is not None:
                 planned_final = reviewed_final
                 if reserved_destinations is not None:
-                    reserved_destinations.add(
-                        path_identity_key(str(planned_final.resolve(strict=False)))
-                    )
+                    reserved_destinations.add(reservation_key(planned_final))
                 initial_dest = initial_transfer_destination(planned_final, file_path)
             else:
                 initial_dest, planned_final = self._plan_dest(

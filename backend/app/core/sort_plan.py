@@ -22,10 +22,12 @@ from app.core.config_fingerprint import config_fingerprint
 from app.core.destination_paths import (
     CONTEXTUAL_COPY_FOLDER,
     QUARANTINE_FOLDERS,
+    CountedReservations,
     companion_destination,
     contextualize_copy,
     copy_destination,
     initial_transfer_destination,
+    reservation_key,
     reserve_destination,
 )
 from app.core.exceptions import ConflictError, PlanAuthorizationError
@@ -373,53 +375,35 @@ class FrozenSortPlan(BaseModel):
         if not sets:
             return self
         root = Path(source_root)
-        by_source: dict[str, list[int]] = {}
-        for index, action in enumerate(self.actions):
-            by_source.setdefault(action.source_path, []).append(index)
-
-        rewritten = list(self.actions)
+        draft = _PlanDraft(self.actions)
         for reviewed in sets:
-            keeper_index = _primary_index(rewritten, by_source, reviewed.keep)
+            keeper_index = draft.primary_index(reviewed.keep)
             group_indices = [
-                _primary_index(rewritten, by_source, source)
+                draft.primary_index(source)
                 for source in dict.fromkeys((reviewed.keep, *reviewed.demote))
             ]
             if reviewed.keep_all:
-                rewritten = _rewrite_distinct_set(
-                    rewritten,
-                    group_indices,
-                    copy_mode=self.copy_mode,
-                )
+                _rewrite_distinct_set(draft, group_indices, copy_mode=self.copy_mode)
                 continue
 
-            planned_index = _planned_keeper_index(rewritten, by_source, reviewed)
+            planned_index = _planned_keeper_index(draft, reviewed)
             if planned_index is None or (
                 planned_index == keeper_index
                 and all(
-                    index == keeper_index or rewritten[index].keeper_path == reviewed.keep
+                    index == keeper_index or draft.actions[index].keeper_path == reviewed.keep
                     for index in group_indices
                 )
             ):
                 # Already the keeper, or the set holds nothing else to demote.
                 continue
-            promoted = rewritten[keeper_index]
+            promoted = draft.actions[keeper_index]
             for group_index in group_indices:
                 if group_index != keeper_index:
-                    _refuse_incompatible_units(
-                        rewritten,
-                        promoted,
-                        rewritten[group_index],
-                    )
-            rewritten = _rewrite_reviewed_set(
-                rewritten,
-                group_indices,
-                keeper_index,
-                planned_index,
-                root,
-            )
+                    _refuse_incompatible_units(draft, promoted, draft.actions[group_index])
+            _rewrite_reviewed_set(draft, group_indices, keeper_index, planned_index, root)
 
         derived = self.model_copy(
-            update={"actions": tuple(rewritten), "reviewed_sets": tuple(sets)}
+            update={"actions": tuple(draft.actions), "reviewed_sets": tuple(sets)}
         )
         return derived.model_copy(update={"impact": derived._impact()})
 
@@ -435,63 +419,106 @@ class FrozenSortPlan(BaseModel):
         )
 
 
-def _primary_index(
-    actions: Sequence[FrozenSortAction],
-    by_source: dict[str, list[int]],
-    source: str,
-) -> int:
-    """The reviewed file's own action, never one of its companions."""
-    for index in by_source.get(source, ()):
-        if actions[index].companion_role is None:
-            return index
-    raise ConflictError(
-        "A reviewed duplicate names a file the plan has no action for; generate preview again.",
-        details={"reason": "unplanned_review_decision", "source_path": source},
-    )
+class _PlanDraft:
+    """The actions while Review's decisions are applied, indexed once.
+
+    A library can carry thousands of actions and hundreds of decisions. Lookup
+    by file, by media unit and by reserved name is therefore built a single
+    time and kept current, so one decision costs only the files it names.
+    """
+
+    def __init__(self, actions: Sequence[FrozenSortAction]) -> None:
+        self.actions = list(actions)
+        self._primaries: dict[str, int] = {}
+        self._units: dict[str, list[int]] = {}
+        for index, action in enumerate(self.actions):
+            if action.companion_role is None:
+                self._primaries.setdefault(action.source_path, index)
+            if action.unit_id is not None:
+                self._units.setdefault(action.unit_id, []).append(index)
+        self._reserved: CountedReservations | None = None
+        self._folders: dict[Path, Path] = {}
+
+    def primary_index(self, source: str) -> int:
+        """The reviewed file's own action, never one of its companions."""
+        index = self._primaries.get(source)
+        if index is None:
+            raise ConflictError(
+                "A reviewed duplicate names a file the plan has no action for; "
+                "generate preview again.",
+                details={"reason": "unplanned_review_decision", "source_path": source},
+            )
+        return index
+
+    def companions(self, unit_id: str | None) -> list[int]:
+        """Every companion action travelling with one unit."""
+        if unit_id is None:
+            return []
+        return [
+            index
+            for index in self._units.get(unit_id, ())
+            if self.actions[index].companion_role is not None
+        ]
+
+    def release(self, primary_indices: Sequence[int]) -> CountedReservations:
+        """Free the names held by these units and return everybody else's."""
+        if self._reserved is None:
+            self._reserved = CountedReservations()
+            for action in self.actions:
+                self._reserved.add(self._reviewed_key(action))
+        for index in self._members(primary_indices):
+            self._reserved.release(self._reviewed_key(self.actions[index]))
+        return self._reserved
+
+    def reserve_companions(self, primary_indices: Sequence[int]) -> None:
+        """Take the final companion names; primaries reserve theirs when chosen."""
+        assert self._reserved is not None
+        for index in self._members(primary_indices) - set(primary_indices):
+            self._reserved.add(self._reviewed_key(self.actions[index]))
+
+    def _reviewed_key(self, action: FrozenSortAction) -> str:
+        return reservation_key(Path(action.reviewed_destination_path), self._folders)
+
+    def _members(self, primary_indices: Sequence[int]) -> set[int]:
+        members = set(primary_indices)
+        for index in primary_indices:
+            unit_id = self.actions[index].unit_id
+            if unit_id is not None:
+                members.update(self._units[unit_id])
+        return members
 
 
-def _planned_keeper_index(
-    actions: Sequence[FrozenSortAction],
-    by_source: dict[str, list[int]],
-    reviewed: ReviewedSet,
-) -> int | None:
+def _planned_keeper_index(draft: _PlanDraft, reviewed: ReviewedSet) -> int | None:
     """Return the member that every currently planned copy follows."""
+    actions = draft.actions
     members = (reviewed.keep, *reviewed.demote)
-    referenced_keepers = {
-        actions[_primary_index(actions, by_source, source)].keeper_path for source in members
-    }
+    referenced_keepers = {actions[draft.primary_index(source)].keeper_path for source in members}
     for source in members:
         if source in referenced_keepers:
-            return _primary_index(actions, by_source, source)
+            return draft.primary_index(source)
 
     # Backward-compatible fallback for plans created before keeper_path was
     # recorded. A normal dated keeper is the one sortable primary in the set.
     for source in (reviewed.keep, *reviewed.demote):
-        index = _primary_index(actions, by_source, source)
+        index = draft.primary_index(source)
         if actions[index].disposition == "sort":
             return index
     # An undated/junk keeper is itself set aside, so no member is sortable. It
     # is still the only primary that is not recorded as following another copy.
     for source in members:
-        index = _primary_index(actions, by_source, source)
+        index = draft.primary_index(source)
         if actions[index].keeper_path is None:
             return index
     return None
 
 
-def _companion_roles(actions: Sequence[FrozenSortAction], unit_id: str | None) -> list[str]:
+def _companion_roles(draft: _PlanDraft, unit_id: str | None) -> list[str]:
     """Every companion travelling with one unit, by role."""
-    if unit_id is None:
-        return []
-    return sorted(
-        action.companion_role
-        for action in actions
-        if action.unit_id == unit_id and action.companion_role is not None
-    )
+    return sorted(str(draft.actions[index].companion_role) for index in draft.companions(unit_id))
 
 
 def _refuse_incompatible_units(
-    actions: Sequence[FrozenSortAction],
+    draft: _PlanDraft,
     promoted: FrozenSortAction,
     demoted: FrozenSortAction,
 ) -> None:
@@ -505,8 +532,8 @@ def _refuse_incompatible_units(
     Duplicate primaries retain their unit ids, so both sides can be compared and
     their companions can be rewritten atomically with the selected primary.
     """
-    promoted_roles = _companion_roles(actions, promoted.unit_id)
-    demoted_roles = _companion_roles(actions, demoted.unit_id)
+    promoted_roles = _companion_roles(draft, promoted.unit_id)
+    demoted_roles = _companion_roles(draft, demoted.unit_id)
     if promoted_roles != demoted_roles:
         raise ConflictError(
             "These copies do not carry the same companion files, so one cannot take "
@@ -517,18 +544,6 @@ def _refuse_incompatible_units(
                 "conflicting_path": demoted.source_path,
             },
         )
-
-
-def _unit_indices(actions: Sequence[FrozenSortAction], primary_indices: Sequence[int]) -> set[int]:
-    """Return primaries plus every companion attached to one of their units."""
-    unit_ids = {
-        actions[index].unit_id for index in primary_indices if actions[index].unit_id is not None
-    }
-    return {
-        index
-        for index, action in enumerate(actions)
-        if index in primary_indices or (action.unit_id is not None and action.unit_id in unit_ids)
-    }
 
 
 def _is_root_set_aside_destination(path: Path) -> bool:
@@ -554,12 +569,12 @@ def _keeper_provenance(action: FrozenSortAction) -> OutcomeProvenance | None:
 
 
 def _rewrite_reviewed_set(
-    actions: Sequence[FrozenSortAction],
+    draft: _PlanDraft,
     primary_indices: Sequence[int],
     keeper_index: int,
     planned_keeper_index: int,
     source_root: Path,
-) -> list[FrozenSortAction]:
+) -> None:
     """Rewrite a complete duplicate set around Review's selected keeper.
 
     The selected file uses the own destination recorded during preview. Every
@@ -567,14 +582,8 @@ def _rewrite_reviewed_set(
     function used by preview and execution. This works across dates, input
     folders, and root set-aside categories without guessing configuration.
     """
-    rewritten = list(actions)
-    affected = _unit_indices(actions, primary_indices)
-    reserved = {
-        path_identity_key(str(Path(action.reviewed_destination_path).resolve(strict=False)))
-        for index, action in enumerate(actions)
-        if index not in affected
-    }
-
+    actions = draft.actions
+    reserved = draft.release(primary_indices)
     selected = actions[keeper_index]
     own_destination = Path(selected.would_be_destination_path or selected.reviewed_destination_path)
     keeper_destination = reserve_destination(own_destination, reserved)
@@ -600,7 +609,7 @@ def _rewrite_reviewed_set(
             "provenance": _keeper_provenance(selected),
         }
     )
-    rewritten[keeper_index] = reviewed_keeper
+    actions[keeper_index] = reviewed_keeper
 
     loser_indices = sorted(
         (index for index in primary_indices if index != keeper_index),
@@ -629,7 +638,7 @@ def _rewrite_reviewed_set(
             if loser.provenance is not None
             else None
         )
-        rewritten[loser_index] = loser.model_copy(
+        actions[loser_index] = loser.model_copy(
             update={
                 "destination_path": str(copy_path),
                 "reviewed_destination_path": str(copy_path),
@@ -640,35 +649,36 @@ def _rewrite_reviewed_set(
             }
         )
 
+    _companions_follow(draft, primary_indices)
+
+
+def _companions_follow(draft: _PlanDraft, primary_indices: Sequence[int]) -> None:
+    """Send every companion beside the place its primary was just given."""
     for primary_index in primary_indices:
-        primary = rewritten[primary_index]
-        if primary.unit_id is None:
-            continue
-        for index in affected:
-            companion = rewritten[index]
-            if companion.unit_id != primary.unit_id or companion.companion_role is None:
-                continue
+        primary = draft.actions[primary_index]
+        for index in draft.companions(primary.unit_id):
+            companion = draft.actions[index]
             destination = companion_destination(
                 Path(primary.reviewed_destination_path),
                 Path(companion.source_path),
                 Path(primary.source_path),
             )
-            rewritten[index] = companion.model_copy(
+            draft.actions[index] = companion.model_copy(
                 update={
                     "destination_path": str(destination),
                     "reviewed_destination_path": str(destination),
                     "keeper_path": primary.keeper_path,
                 }
             )
-    return rewritten
+    draft.reserve_companions(primary_indices)
 
 
 def _rewrite_distinct_set(
-    actions: Sequence[FrozenSortAction],
+    draft: _PlanDraft,
     primary_indices: Sequence[int],
     *,
     copy_mode: bool,
-) -> list[FrozenSortAction]:
+) -> None:
     """Restore every member's own reviewed destination for a keep-all answer.
 
     Preview already recorded the independent destination before duplicate
@@ -677,20 +687,15 @@ def _rewrite_distinct_set(
     rebuilt across the whole set so two independent files that want one name
     still receive the deterministic collision suffix the preview contract uses.
     """
-    rewritten = list(actions)
-    affected = _unit_indices(actions, primary_indices)
-    reserved = {
-        path_identity_key(str(Path(action.reviewed_destination_path).resolve(strict=False)))
-        for index, action in enumerate(actions)
-        if index not in affected
-    }
+    actions = draft.actions
+    reserved = draft.release(primary_indices)
 
     for primary_index in sorted(primary_indices, key=lambda index: actions[index].source_path):
         action = actions[primary_index]
         own = Path(action.would_be_destination_path or action.reviewed_destination_path)
         reviewed_destination = reserve_destination(own, reserved)
         set_aside = _is_root_set_aside_destination(reviewed_destination)
-        rewritten[primary_index] = action.model_copy(
+        actions[primary_index] = action.model_copy(
             update={
                 "destination_path": str(
                     reviewed_destination
@@ -708,27 +713,7 @@ def _rewrite_distinct_set(
             }
         )
 
-    for primary_index in primary_indices:
-        primary = rewritten[primary_index]
-        if primary.unit_id is None:
-            continue
-        for index in affected:
-            companion = rewritten[index]
-            if companion.unit_id != primary.unit_id or companion.companion_role is None:
-                continue
-            destination = companion_destination(
-                Path(primary.reviewed_destination_path),
-                Path(companion.source_path),
-                Path(primary.source_path),
-            )
-            rewritten[index] = companion.model_copy(
-                update={
-                    "destination_path": str(destination),
-                    "reviewed_destination_path": str(destination),
-                    "keeper_path": None,
-                }
-            )
-    return rewritten
+    _companions_follow(draft, primary_indices)
 
 
 def _destination_root(destination: Path) -> Path:
@@ -980,6 +965,11 @@ class FrozenPlanGuard:
     def __init__(self, plan: FrozenSortPlan) -> None:
         self.plan = plan
         self._remaining = plan.action_map()
+        self._by_file: dict[tuple[str, str | None, str | None], str] = {}
+        for identity, action in self._remaining.items():
+            self._by_file.setdefault(
+                (action.source_path, action.unit_id, action.companion_role), identity
+            )
 
     def authorize(
         self,
@@ -1037,16 +1027,7 @@ class FrozenPlanGuard:
         companion_role: str | None,
     ) -> None:
         """Refuse a recomputed final path that differs from the reviewed path."""
-        planned = next(
-            (
-                action
-                for action in self._remaining.values()
-                if action.source_path == str(source)
-                and action.unit_id == unit_id
-                and action.companion_role == companion_role
-            ),
-            None,
-        )
+        planned = self._remaining.get(self._by_file.get((str(source), unit_id, companion_role), ""))
         if planned is None or planned.reviewed_destination_path != str(destination):
             raise PlanAuthorizationError(
                 "The final destination differs from the reviewed plan; generate preview again.",

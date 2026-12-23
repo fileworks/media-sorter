@@ -18,7 +18,9 @@ names, so every existing import keeps working.
 
 from __future__ import annotations
 
+from collections import Counter
 from pathlib import Path
+from typing import Protocol
 
 from app.core.media_units import EDIT_SIDECAR_EXTENSIONS
 from app.core.paths import path_identity_key
@@ -79,7 +81,39 @@ def copy_destination(
     return base / CONTEXTUAL_COPY_FOLDER / relative / filename
 
 
-def reserve_destination(path: Path, reserved: set[str]) -> Path:
+class Reservations(Protocol):
+    """The names already promised to planned files; a plain ``set`` will do."""
+
+    def __contains__(self, key: object, /) -> bool: ...
+
+    def add(self, key: str, /) -> None: ...
+
+
+class CountedReservations:
+    """Reservations that can be handed back when one decision changes.
+
+    Applying a duplicate decision frees the names of one set and reserves new
+    ones. Rebuilding every other file's reservation for that made each decision
+    cost a path resolution per planned file; counting them does not.
+    """
+
+    def __init__(self) -> None:
+        self._counts: Counter[str] = Counter()
+
+    def __contains__(self, key: object, /) -> bool:
+        return key in self._counts
+
+    def add(self, key: str, /) -> None:
+        self._counts[key] += 1
+
+    def release(self, key: str) -> None:
+        if self._counts[key] <= 1:
+            del self._counts[key]
+        else:
+            self._counts[key] -= 1
+
+
+def reserve_destination(path: Path, reserved: Reservations) -> Path:
     """Return and reserve the first collision-free deterministic path.
 
     The reservation set holds `path_identity_key` strings rather than `Path`
@@ -95,15 +129,26 @@ def reserve_destination(path: Path, reserved: set[str]) -> Path:
     candidate = path
     stem, suffix = path.stem, path.suffix
     counter = 0
-    while candidate.exists() or _reservation_key(candidate) in reserved:
+    while candidate.exists() or reservation_key(candidate) in reserved:
         counter += 1
         candidate = path.parent / f"{stem}_{counter:03d}{suffix}"
-    reserved.add(_reservation_key(candidate))
+    reserved.add(reservation_key(candidate))
     return candidate
 
 
-def _reservation_key(path: Path) -> str:
-    return path_identity_key(str(path.resolve(strict=False)))
+def reservation_key(path: Path, folders: dict[Path, Path] | None = None) -> str:
+    """The one spelling under which a planned path is compared with the others.
+
+    Only the folder is resolved: the planned file itself does not exist yet, and
+    resolving a missing path is slow on Windows. ``folders`` lets a caller that
+    asks about thousands of files resolve each folder once.
+    """
+    parent = None if folders is None else folders.get(path.parent)
+    if parent is None:
+        parent = path.parent.resolve(strict=False)
+        if folders is not None:
+            folders[path.parent] = parent
+    return path_identity_key(str(parent / path.name))
 
 
 def initial_transfer_destination(reviewed_destination: Path, source: Path) -> Path:
