@@ -153,6 +153,12 @@ the scan partial. Hidden folders (names starting with a dot) and the Windows fol
 Preview counts and lists them, and the run result repeats them; they are deliberate, so
 they do not make a scan partial. Folders matching your own exclusions are only counted.
 
+**A link never opens another folder of your library.** A symlink or Windows junction inside
+an input is followed, unless it leads into, or contains, a reference, the destination,
+another input or an excluded folder. That also holds for folders you skip for one run: a
+skipped reference is left out of the comparison but stays read-only. Preview lists such
+links with the skipped folders.
+
 ## Turning mutation on
 
 Conversion, repair, embedded metadata, and tag embedding each require a reviewed

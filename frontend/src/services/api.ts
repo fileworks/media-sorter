@@ -964,7 +964,7 @@ export interface PreviewResult {
   /** Folders the scan deliberately never entered. Not failures, but never silent. */
   skipped_directories?: Array<{
     path: string;
-    reason: "hidden" | "windows_system";
+    reason: "hidden" | "windows_system" | "configured_folder";
   }>;
   unmatched_companions?: Array<{
     source: string;

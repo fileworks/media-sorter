@@ -26,6 +26,7 @@ from app.core.library_validation import validate_configured_library
 from app.core.logging_config import get_logger
 from app.core.media_units import MediaUnit
 from app.core.paths import path_identity_key, resolve_app_paths
+from app.core.root_guard import configured_roots, protected_roots
 from app.core.run_scope import apply_run_scope
 from app.core.sort_plan import FrozenSortPlan
 from app.services.ai.ai_tagging_service import AITaggingService
@@ -218,7 +219,8 @@ class SortingService(SortingSupportMixin):
         - Already at destination  → report only; no write
         """
         started_at = datetime.now(timezone.utc)
-        scope = apply_run_scope(self._config_service.get(), excluded_roots)
+        saved = self._config_service.get()
+        scope = apply_run_scope(saved, excluded_roots)
         config = scope.config
         if frozen_plan is not None and frozen_plan.config_fingerprint != config_fingerprint(config):
             raise ValueError(
@@ -272,6 +274,7 @@ class SortingService(SortingSupportMixin):
             cancel_token=cancel_signal,
             task=rich_task,
             companion_handling=config.companion_handling,
+            configured_roots=await asyncio.to_thread(configured_roots, saved),
         )
         traversal = enumerated.result
         root_of = enumerated.root_of
@@ -332,7 +335,8 @@ class SortingService(SortingSupportMixin):
         # than re-counted from zero on every file.
         self._collisions_planned = 0
         collisions_reported = 0
-        protected_roots = tuple(item.canonical_path for item in library.references)
+        # From the saved library: a reference skipped for this run stays read-only.
+        references = await asyncio.to_thread(protected_roots, saved)
         if frozen_plan is not None and not dry_run:
             transition_task(task, "validating")
             await asyncio.to_thread(
@@ -347,7 +351,7 @@ class SortingService(SortingSupportMixin):
                 preservation=config.preservation_profile,
                 authorization=authorization,
                 effective_config_sha256=config_fingerprint(config),
-                protected_roots=protected_roots,
+                protected_roots=references,
                 frozen_plan=frozen_plan,
             )
         )
@@ -560,7 +564,7 @@ class SortingService(SortingSupportMixin):
             elif status == "already_in_destination":
                 stats["already_in_destination"] += 1
                 stats["already_in_reference"] += int(
-                    is_covered_by(str(record["duplicate_of"]), protected_roots)
+                    is_covered_by(str(record["duplicate_of"]), references)
                 )
             else:
                 stats["failed"] += 1
