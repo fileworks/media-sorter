@@ -15,7 +15,9 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum EngineWork {
     Idle,
-    Busy { task_id: String },
+    Busy {
+        task_id: String,
+    },
     /// No usable answer. A busy engine can be slow, so this is never "idle".
     Unknown,
 }
