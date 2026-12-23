@@ -10,8 +10,8 @@ CI host would skip them.
 from __future__ import annotations
 
 import os
-import sys
 import stat
+import sys
 import tempfile
 from pathlib import Path
 
