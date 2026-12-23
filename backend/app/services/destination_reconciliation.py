@@ -29,7 +29,6 @@ from app.core.destination_paths import (
     reserve_destination,
 )
 from app.core.integrity import MutationManifest
-from app.core.library_profiles import LibraryProfile
 from app.core.media_units import (
     ROLE_BEARING_EXTENSIONS,
     CompanionRole,
@@ -51,6 +50,7 @@ from app.services.destination import (
     predicted_filename,
     quarantine_dir,
 )
+from app.services.discovery_scope import DiscoveryScope, configured_library
 from app.services.duplicate_service import DuplicateService
 from app.services.extraction_service import DateExtractionService
 from app.services.junk_filter import classify_junk
@@ -453,7 +453,12 @@ class DestinationReconciliationService:
                         ON destination_units(captured_date, camera, used, primary_path);
                     """
                 )
-                for unit in _iter_units(destination_root, destination_issues, cancel):
+                for unit in _iter_units(
+                    destination_root,
+                    destination_issues,
+                    cancel,
+                    DiscoveryScope.of(destination_root, config, scanned=False),
+                ):
                     try:
                         facts = self._facts(unit)
                     except OSError as error:
@@ -487,7 +492,9 @@ class DestinationReconciliationService:
                 for root in available:
                     if cancelled:
                         break
-                    for unit in _iter_units(root, input_issues, cancel):
+                    for unit in _iter_units(
+                        root, input_issues, cancel, DiscoveryScope.of(root, config, scanned=True)
+                    ):
                         try:
                             source = self._facts(unit)
                             expected = self._expected(
@@ -723,6 +730,7 @@ class DestinationReconciliationService:
         if report.config_fingerprint != _comparison_fingerprint(config):
             raise ValueError("configuration changed after reconciliation; compute it again")
         input_roots, destination_root = _configured_roots(config)
+        input_scopes = [DiscoveryScope.of(root, config, scanned=True) for root in input_roots]
         actions = []
         reserved: set[str] = set()
         for finding in selected.values():
@@ -777,10 +785,15 @@ class DestinationReconciliationService:
                         f"the library already has a different {member_destination.name}; "
                         "it is not overwritten"
                     )
-                if not any(is_within(root, member) for root in input_roots):
+                scope = next((item for item in input_scopes if is_within(item.root, member)), None)
+                if scope is None:
                     raise ValueError(
                         "the finding reads from a folder that is not a configured input; "
                         "compute it again"
+                    )
+                if scope.leaves_out_planned(member.resolve(strict=False)):
+                    raise ValueError(
+                        f"{member.name} is left out of the configured input; compute it again"
                     )
                 if not is_within(destination_root, member_destination):
                     raise ValueError(
@@ -1022,7 +1035,7 @@ def _is_reviewed_copy(
 
 
 def _comparison_fingerprint(config: Config) -> str:
-    """The settings that decide where a compared file is expected to be."""
+    """The settings that decide what is compared and where it is expected to be."""
     return hashlib.sha256(
         repr(
             (
@@ -1038,6 +1051,16 @@ def _comparison_fingerprint(config: Config) -> str:
                 config.companion_handling,
                 config.remove_duplicates,
                 config.duplicate_exact_enabled,
+                tuple(config.exclude_patterns or ()),
+                config.min_file_size_kb,
+                config.max_file_size_mb,
+                config.recursive_scan,
+                config.max_recursion_depth,
+                [
+                    (root.root_id, tuple(root.exclusions))
+                    for root in configured_library(config).roots
+                    if root.exclusions
+                ],
             )
         ).encode()
     ).hexdigest()[:16]
@@ -1045,11 +1068,7 @@ def _comparison_fingerprint(config: Config) -> str:
 
 def _configured_roots(config: Config) -> tuple[tuple[Path, ...], Path]:
     """Canonical input roots and the one destination of the current library."""
-    profile = config.library_profile or LibraryProfile.from_legacy(
-        source_directory=config.source_directory,
-        target_directory=config.target_directory,
-        copy_instead_of_move=config.copy_instead_of_move,
-    )
+    profile = configured_library(config)
     if profile.destination is None or not profile.inputs:
         raise ValueError("an input and a destination must be configured")
     return (
@@ -1062,28 +1081,40 @@ def _iter_units(
     root: Path,
     issues: list[str],
     cancel: Callable[[], bool] | None,
+    scope: DiscoveryScope,
 ) -> Iterator[MediaUnit]:
     """Yield one directory's units at a time, retaining no library-sized list."""
 
     def record_walk_error(error: OSError) -> None:
         issues.append(f"{error.filename or root}: {type(error).__name__}")
 
-    for directory, _subdirs, filenames in os.walk(root, onerror=record_walk_error):
+    def kept(path: Path, *, is_directory: bool) -> bool:
+        try:
+            return not scope.leaves_out(path, is_directory=is_directory)
+        except OSError as exc:
+            issues.append(f"{path}: {type(exc).__name__}")
+            return False
+
+    for directory, subdirs, filenames in os.walk(scope.root, onerror=record_walk_error):
         if cancel is not None and cancel():
             return
+        # Pruned in place, so an excluded folder is never opened.
+        subdirs[:] = [name for name in subdirs if kept(Path(directory) / name, is_directory=True)]
         paths: list[Path] = []
         for name in filenames:
             if cancel is not None and cancel():
                 return
             path = Path(directory) / name
             try:
-                if not path.is_symlink() and (
-                    is_media(path) or path.suffix.casefold() in ROLE_BEARING_EXTENSIONS
+                if (
+                    not path.is_symlink()
+                    and (is_media(path) or path.suffix.casefold() in ROLE_BEARING_EXTENSIONS)
+                    and kept(path, is_directory=False)
                 ):
                     paths.append(path)
             except OSError as exc:
                 issues.append(f"{path}: {type(exc).__name__}")
-        units, _unmatched = bind_media_units(paths, root)
+        units, _unmatched = bind_media_units(paths, scope.root)
         yield from units
 
 
