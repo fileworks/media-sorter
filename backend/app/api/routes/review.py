@@ -17,7 +17,7 @@ from typing import Annotated, Any
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import AfterValidator, BaseModel, Field
 
-from app.api.deps import ConfigDep, ContainerDep
+from app.api.deps import MEDIA_CHANGE_GUARD, ConfigDep, ContainerDep
 from app.core.config_fingerprint import config_fingerprint
 from app.core.duplicate_plans import BulkImpact, BulkScopeId, DecisionAction, DuplicateGroup
 from app.core.exceptions import ConflictError
@@ -631,7 +631,7 @@ async def cleanup_preview(body: CleanupRequest) -> dict[str, Any]:
     }
 
 
-@router.post("/quarantine/cleanup")
+@router.post("/quarantine/cleanup", dependencies=[MEDIA_CHANGE_GUARD])
 async def cleanup(body: CleanupRequest) -> dict[str, Any]:
     """Permanently remove quarantined files. Separate, journalled, and final."""
     store = store_for_state_root(resolve_app_paths().data_dir)

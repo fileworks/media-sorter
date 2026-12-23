@@ -10,7 +10,7 @@ from typing import Literal
 from fastapi import APIRouter, HTTPException, Response
 from pydantic import BaseModel, ConfigDict
 
-from app.api.deps import ContainerDep
+from app.api.deps import MEDIA_CHANGE_GUARD, ContainerDep
 from app.core.library_validation import validate_configured_library
 from app.core.paths import resolve_app_paths
 from app.services.burst_detection import (
@@ -109,7 +109,7 @@ async def decide_burst(container: ContainerDep, body: BurstReviewRequest) -> dic
     }
 
 
-@router.post("/review/bursts/plans/{plan_id}/execute")
+@router.post("/review/bursts/plans/{plan_id}/execute", dependencies=[MEDIA_CHANGE_GUARD])
 async def execute_burst_plan(
     plan_id: str,
     body: BurstExecuteRequest,

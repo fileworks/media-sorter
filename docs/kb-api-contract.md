@@ -54,6 +54,23 @@ each one (with its companions) in place as `kept_in_place` with
 `kept_reason: "duplicate_check_unresolved"`. They never block Execute and never fail
 as unplanned actions; a later preview can sort them.
 
+## Interrupted runs
+
+`GET /diagnostics` lists runs that need a decision in `operations_needing_review` (ids) and
+`recovery_operations`; its `recovery` object reports the background check: `state`
+(`idle`, `running`, `completed`, `interrupted`, `failed`), `blocks_mutations`,
+`operations_total`/`operations_checked`, `actions_total`/`actions_checked` (the total grows
+as runs are opened), `acknowledged_operations` and `auto_resolved_operations`. While
+`blocks_mutations` is true, routes that change media return 409 with
+`details.reason: "recovery_in_progress"` and the same counters; dry runs are allowed.
+
+`POST /recovery/operations/{operation_id}/acknowledge` takes no body and returns the
+decision with `status: "acknowledged"`. It is idempotent, changes no file, does not claim a
+resolution, and moves the run to `recovery.acknowledged_operations`. Unknown or resolved ids
+return 404. A decision's `reason` is `needs_decision`, `recovery_failed` or
+`authorization_missing`; the latter two carry no artifacts. See
+[state and recovery](state-and-recovery.md#decisions-that-stay-open).
+
 ## Reviewed content tags
 
 When AI tagging is enabled, preview items carry `ai_tags`: the tags the local model

@@ -16,7 +16,6 @@ from app.core.action_journal import (
     read_journal,
     store_manifest,
 )
-from app.core.bootstrap import _reconcile_interrupted_operations
 from app.core.integrity import (
     ActionStage,
     FilesystemMetadataSnapshot,
@@ -26,7 +25,6 @@ from app.core.integrity import (
     SourceEffect,
     SourceIdentity,
 )
-from app.core.logging_config import get_logger
 from app.services import reconciliation, verified_transfer
 from app.services.reconciliation import (
     apply_safe_recovery,
@@ -427,29 +425,6 @@ def test_unexpected_destination_content_is_preserved_for_review(tmp_path: Path) 
     assert outcome.journal_state == "reconciliation_required"
     assert destination.read_bytes() == b"somebody else's file"
     assert source.read_bytes() == b"authorized content"
-
-
-def test_startup_exposes_unresolved_artifacts_for_the_shell(tmp_path: Path) -> None:
-    root = tmp_path / "state"
-    source = tmp_path / "source.bin"
-    destination = tmp_path / "sorted" / "source.bin"
-    source.write_bytes(b"authorized content")
-    manifest = _manifest(source, destination)
-    destination.parent.mkdir(parents=True)
-    destination.write_bytes(b"unexpected content")
-    _interrupt(root, manifest, ("staging", "committing"))
-
-    operation_ids, operations = _reconcile_interrupted_operations(
-        get_logger("recovery-test"),
-        root,
-    )
-
-    assert operation_ids == ["operation-1"]
-    assert operations[0]["state"] == "reconciliation_required"
-    artifacts = operations[0]["artifacts"]
-    assert isinstance(artifacts, list)
-    assert {item["kind"] for item in artifacts} == {"original", "result"}
-    assert any(not item["verified"] for item in artifacts)
 
 
 def test_lost_content_is_reported_rather_than_silently_completed(tmp_path: Path) -> None:

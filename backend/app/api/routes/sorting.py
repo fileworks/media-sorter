@@ -385,6 +385,8 @@ async def start_sorting(
         return _start_response(
             replay, replayed=True, retry_attempt=retry_attempt, transport_event=transport_event
         )
+    if not request.dry_run:
+        container.recovery.require_finished()
     scope = apply_run_scope(container.config, request.excluded_roots)
     current_fingerprint = config_fingerprint(scope.config)
     if (

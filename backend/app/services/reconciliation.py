@@ -151,6 +151,8 @@ class RecoveryInterrupted(RuntimeError):
 
 
 StopCheck = Callable[[], bool]
+#: Receives ``(actions checked, actions known)`` for one operation.
+ProgressCallback = Callable[[int, int], None]
 
 
 def reconcile_pending_operations(root: Path) -> tuple[ReconciliationReport, ...]:
@@ -167,11 +169,19 @@ def reconcile_operation(
     root: Path,
     journal: ActionJournal,
     *,
+    only: frozenset[str] | None = None,
     should_stop: StopCheck | None = None,
-    on_action: Callable[[], None] | None = None,
+    on_progress: ProgressCallback | None = None,
 ) -> ReconciliationReport | None:
-    """Classify one interrupted operation, or ``None`` without authorization."""
-    actions = _authorized_actions(root, journal)
+    """Classify one operation, or ``None`` without authorization.
+
+    *only* limits the measurement to the named actions.
+    """
+    actions = tuple(
+        action
+        for action in _authorized_actions(root, journal)
+        if only is None or action.action_id in only
+    )
     if not actions:
         logger.warning(
             "Interrupted operation has no stored authorization; leaving artifacts untouched",
@@ -179,7 +189,7 @@ def reconcile_operation(
             operation_id=journal.operation_id,
         )
         return None
-    return reconcile_journal(journal, actions, should_stop=should_stop, on_action=on_action)
+    return reconcile_journal(journal, actions, should_stop=should_stop, on_progress=on_progress)
 
 
 def _authorized_actions(
@@ -198,13 +208,15 @@ def reconcile_journal(
     actions: MutationManifest | Sequence[MutationManifestAction],
     *,
     should_stop: StopCheck | None = None,
-    on_action: Callable[[], None] | None = None,
+    on_progress: ProgressCallback | None = None,
 ) -> ReconciliationReport:
     """Classify each authorized action against what survives on disk."""
     authorized = actions.actions if isinstance(actions, MutationManifest) else tuple(actions)
     last_stages = _last_stage_by_action(journal)
     evidence = _journal_evidence(journal)
     measured: list[ActionReconciliation] = []
+    if on_progress is not None:
+        on_progress(0, len(authorized))
     for action in authorized:
         measured.append(
             _reconcile_action(
@@ -214,8 +226,8 @@ def reconcile_journal(
                 should_stop=should_stop,
             )
         )
-        if on_action is not None:
-            on_action()
+        if on_progress is not None:
+            on_progress(len(measured), len(authorized))
     return ReconciliationReport(
         journal_id=journal.journal_id,
         manifest_id=journal.manifest_id,
@@ -229,7 +241,7 @@ def apply_safe_recovery(
     report: ReconciliationReport,
     *,
     should_stop: StopCheck | None = None,
-    on_action: Callable[[], None] | None = None,
+    before_close: Callable[[RecoveryOutcome], None] | None = None,
 ) -> RecoveryOutcome:
     """Perform only the cleanup the evidence already justifies.
 
@@ -238,6 +250,8 @@ def apply_safe_recovery(
     verified *and* the journal recorded the commit, so an interruption before
     that record leaves both copies for the user to decide about.
 
+    *before_close* sees the outcome while the journal is still open, so what a
+    person has to decide can be made durable before the operation is closed.
     An exception leaves the journal open: an unfinished recovery must be
     retried at the next start, never recorded as a concluded operation.
     """
@@ -294,8 +308,6 @@ def apply_safe_recovery(
                 source_safety=_safety_of(item),
                 diagnostic_code=item.classification,
             )
-            if on_action is not None:
-                on_action()
         outcome.actions = tuple(current)
         if outcome.unresolved_actions:
             outcome.journal_state = "reconciliation_required"
@@ -303,6 +315,8 @@ def apply_safe_recovery(
             # Nothing is wrong and nothing was published for some actions: the
             # run simply stopped early, which is not a completed operation.
             outcome.journal_state = "cancelled"
+        if before_close is not None:
+            before_close(outcome)
         journal.finish(outcome.journal_state)
     finally:
         journal.close()
@@ -312,6 +326,13 @@ def apply_safe_recovery(
         removed_sources=len(outcome.removed_sources),
     )
     return outcome
+
+
+def is_settled(item: ActionReconciliation) -> bool:
+    """Whether this measurement alone leaves nothing for a person to decide."""
+    if item.destination_verified:
+        return item.classification == "completed" and not item.unverified_stages
+    return item.source_matches_manifest and item.nothing_published
 
 
 def _recover_action(

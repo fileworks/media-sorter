@@ -3,7 +3,7 @@
 import asyncio
 from typing import Any, Literal, cast
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter
 from pydantic import BaseModel
 
 from app._version import __version__
@@ -13,6 +13,7 @@ from app.core.logging_config import logging_health
 from app.core.paths import resolve_app_paths
 from app.core.rollout import active_gates
 from app.core.rollout import describe as describe_gates
+from app.services.recovery_coordinator import RecoveryDecision, RecoveryStatus
 from app.services.support_bundle import export_bundle, preview_bundle
 
 router = APIRouter()
@@ -80,7 +81,10 @@ class DiagnosticsResponse(BaseModel):
     version: str
     logging: dict[str, Any]
     operations_needing_review: list[str]
-    recovery_operations: list[dict[str, Any]]
+    #: Interrupted runs that still need a decision. Acknowledged ones move to
+    #: ``recovery.acknowledged_operations``.
+    recovery_operations: list[RecoveryDecision]
+    recovery: RecoveryStatus
     #: Which rollout gates this process is running with, and one line saying so.
     rollout_gates: dict[str, bool]
     rollout_summary: str
@@ -89,7 +93,7 @@ class DiagnosticsResponse(BaseModel):
 
 
 @router.get("/diagnostics", response_model=DiagnosticsResponse)
-async def diagnostics(request: Request, container: ContainerDep) -> DiagnosticsResponse:
+async def diagnostics(container: ContainerDep) -> DiagnosticsResponse:
     """Report log location, rotation, active sinks, drops, and pending recovery.
 
     Deliberately reports state rather than content: a caller learns that
@@ -97,15 +101,15 @@ async def diagnostics(request: Request, container: ContainerDep) -> DiagnosticsR
     """
     health_snapshot = await asyncio.to_thread(logging_health)
     active = container.task_manager.active_task()
+    unresolved = container.recovery.unresolved()
     return DiagnosticsResponse(
         version=__version__,
         logging=health_snapshot,
         rollout_gates={str(key): value for key, value in active_gates().items()},
         rollout_summary=describe_gates(),
-        operations_needing_review=list(
-            getattr(request.app.state, "operations_needing_review", []) or []
-        ),
-        recovery_operations=list(getattr(request.app.state, "recovery_operations", []) or []),
+        operations_needing_review=[item.operation_id for item in unresolved],
+        recovery_operations=unresolved,
+        recovery=container.recovery.status(),
         thumbnail_cache=await asyncio.to_thread(container.thumbnail_cache.diagnostics),
         active_task=(
             None
@@ -120,6 +124,18 @@ async def diagnostics(request: Request, container: ContainerDep) -> DiagnosticsR
             )
         ),
     )
+
+
+@router.post(
+    "/recovery/operations/{operation_id}/acknowledge",
+    response_model=RecoveryDecision,
+)
+async def acknowledge_recovery(operation_id: str, container: ContainerDep) -> RecoveryDecision:
+    """Record that an interrupted run was seen, so it stops holding up new work.
+
+    No file changes and nothing is declared resolved. Repeating it is harmless.
+    """
+    return await asyncio.to_thread(container.recovery.acknowledge, operation_id)
 
 
 class SupportBundleRequest(BaseModel):

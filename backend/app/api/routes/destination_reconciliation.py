@@ -8,7 +8,7 @@ from typing import Annotated
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 
-from app.api.deps import ConfigDep, ContainerDep
+from app.api.deps import MEDIA_CHANGE_GUARD, ConfigDep, ContainerDep
 from app.core.config_fingerprint import config_fingerprint
 from app.core.integrity import MutationManifest
 from app.core.library_validation import validate_configured_library
@@ -120,7 +120,7 @@ async def plan_reconciliation(
     }
 
 
-@router.post("/reconciliation/plans/{plan_id}/execute")
+@router.post("/reconciliation/plans/{plan_id}/execute", dependencies=[MEDIA_CHANGE_GUARD])
 async def execute_reconciliation(
     plan_id: str,
     body: ReconciliationExecuteRequest,

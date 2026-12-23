@@ -371,6 +371,28 @@ def read_journal(path: Path) -> ActionJournal:
     )
 
 
+def journal_is_closed(path: Path) -> bool:
+    """Whether the operation reached a terminal state, read from the end only.
+
+    Startup asks this of every journal ever written, so it must not cost a full
+    parse. Anything but a readable closing record is "no": the full reader then
+    decides what the journal means.
+    """
+    with path.open("rb") as handle:
+        handle.seek(0, os.SEEK_END)
+        handle.seek(max(0, handle.tell() - 4096))
+        lines = handle.read().splitlines()
+    for line in reversed(lines):
+        if not line.strip():
+            continue
+        try:
+            payload = json.loads(line)
+        except ValueError:
+            return False
+        return isinstance(payload, dict) and payload.get("record") == "state"
+    return False
+
+
 def list_journals(root: Path) -> tuple[Path, ...]:
     """Return every journal file below ``root`` in stable order."""
     directory = root / JOURNAL_DIRECTORY_NAME
