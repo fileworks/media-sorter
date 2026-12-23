@@ -8,6 +8,9 @@ decision record. Missing private notes do not block ordinary work.
 
 | Date | Choice | Reason | Owning documentation |
 |---|---|---|---|
+| 2026-12-23 | Complete, consistent duplicate decisions | A file in two sets is sent once and a contradicted set reopens; sets with nothing to do neither gate nor are sent. The run must not contain a decision nobody made. | [duplicate review](duplicate-review.md) |
+| 2026-12-23 | Lost contact is not failure | A plan that could not be checked is kept for a retry, and a lost poll keeps following its task; only a definitive answer ends either. | [frontend](frontend-conventions.md) |
+| 2026-12-23 | Plan only from saved, validated settings | Unconfirmed changes stay queued, scans and previews wait for them, and number fields save when finished. | [frontend](frontend-conventions.md) |
 | 2026-11-05 | Retry only bounded Windows sharing/access errors during ffmpeg publication | A still-open executable reproduces the CI rename failure; retain the atomic rename and previous-bundle rollback, failing after 30 seconds rather than bypassing file protection | [releasing](development.md#releasing) |
 | 2026-11-05 | Download verified raw Actions archives, then extract with Python | Avoid the upstream Node Buffer deprecation while retaining artifact digest enforcement, per-platform namespaces and byte-identical nested portable ZIPs; a small hosted round trip covers the publication path | [releasing](development.md#releasing) |
 | 2026-11-02 | Pass notarization credentials through the desktop build, clearing empty values | Tauri must notarize the app before the later Gatekeeper assessment; empty GitHub secrets must remain the explicit unsigned path | [signing](release-signing.md) |
