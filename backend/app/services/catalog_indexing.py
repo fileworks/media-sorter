@@ -299,6 +299,8 @@ def _derive_root_facts(
             logger.debug("catalog.hash_skipped", path=str(result.path), error=result.unreadable)
             stats.issues.append((str(result.path), "hash_unreadable"))
             skipped += 1
+            # An earlier digest was asked again because nothing else vouches for it.
+            catalog.forget_hash(result.record)
             return
         if result.digest is not None:
             catalog.store_hash(result.record, result.digest)

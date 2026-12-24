@@ -9,7 +9,7 @@ import pytest
 
 from app.core.library_profiles import LibraryProfile, LibraryRoot
 from app.core.library_validation import validate_library_profile
-from app.services import discovery
+from app.services import catalog_indexing, discovery
 from app.services.catalog import bounded_sample_sha256
 from app.services.catalog_indexing import index_library_roots
 from app.services.catalog_location import open_catalog
@@ -60,3 +60,10 @@ def test_a_hidden_edit_is_found_without_a_change_time(
         stream.write(b"y")
     os.utime(root / "b.jpg", (1_700_000_000, 1_700_000_000))
     assert len(digests()) == 2
+
+    # What cannot be read again is not vouched for by what was read before.
+    def locked(path: Path) -> str:
+        raise PermissionError(path)
+
+    monkeypatch.setattr(catalog_indexing, "_sha256_of", locked)
+    assert digests() == {None}

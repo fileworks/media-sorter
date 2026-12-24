@@ -94,12 +94,13 @@ def format_preview(preview: Dict[str, Any], limit: int | None = 20) -> str:
     stats = preview.get("stats", {})
     items = preview.get("items", [])
     impact = preview.get("impact", {})
-    copies = bool(impact.get("copy_count")) or not impact.get("source_mutations")
+    moves = bool(impact.get("source_mutations"))
     companions = [entry for item in items for entry in item.get("companions") or []]
     placed = [entry for entry in companions if entry.get("destination")]
+    unmatched = preview.get("unmatched_companions") or []
     originals = (
         "are removed once their copy is verified"
-        if impact.get("source_mutations")
+        if moves
         else "stay where they are"
     )
 
@@ -111,7 +112,7 @@ def format_preview(preview: Dict[str, Any], limit: int | None = 20) -> str:
         f"  Will sort:     {stats.get('will_sort', 0)}",
         f"  Extra copies:  {stats.get('will_skip_duplicate', 0)} (set aside in _copies)",
         f"  Companions:    {len(placed)} placed beside their main file, "
-        f"{len(companions) - len(placed)} stay where they are",
+        f"{len(companions) - len(placed) + len(unmatched)} stay where they are",
         f"  Will fail:     {stats.get('will_fail', 0)}",
         f"  Originals:     {originals}",
         "=" * 50,
@@ -131,10 +132,26 @@ def format_preview(preview: Dict[str, Any], limit: int | None = 20) -> str:
             if item.get("status") == "duplicate":
                 lines.append(f"      as a copy of {item.get('duplicate_of')}")
             for companion in item.get("companions") or []:
-                lines.extend(_companion_lines(companion, moves=not copies))
+                lines.extend(_companion_lines(companion, moves=moves))
         if limit is not None and len(items) > limit:
             hidden = len(items) - limit
             lines.append(f"    ... and {hidden} more (preview --all lists them)")
+            # These go to files that are in the library already, so nobody expects them.
+            added = [
+                companion
+                for item in items[limit:]
+                for companion in item.get("companions") or []
+                if companion.get("repair") and companion.get("destination")
+            ]
+            for companion in added:
+                lines.extend(_companion_lines(companion, moves=moves))
+    if unmatched:
+        lines.append("")
+        lines.append("  Companions without a main file stay where they are:")
+        shown = unmatched if limit is None else unmatched[:limit]
+        lines.extend(f"    {entry.get('source', '?')}" for entry in shown)
+        if len(unmatched) > len(shown):
+            lines.append(f"    ... and {len(unmatched) - len(shown)} more (preview --all lists them)")
 
     return "\n".join(lines)
 

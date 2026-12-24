@@ -404,17 +404,18 @@ def _recover_plan(container: Any, plan_id: str) -> PlanRecoveryResponse:
     for action in plan.actions:
         try:
             current = source_fingerprint(Path(action.source_path))
+            # Starting the plan reads the content again. Here only a file that was touched
+            # is read, so that a changed one is not offered as still reviewed.
+            same = may_transfer(action, current) and (
+                current == action.source_fingerprint
+                or stream_sha256(Path(action.source_path))[0] == action.content_sha256
+            )
         except OSError as exc:
             raise ConflictError(
                 "The reviewed plan is stale because a source is unavailable.",
                 details={"reason": "stale_recovery", "plan_id": plan_id},
             ) from exc
-        # Starting the plan reads the content again. Here only a file that was touched
-        # is read, so that a changed one is not offered as still reviewed.
-        if not may_transfer(action, current) or (
-            current != action.source_fingerprint
-            and stream_sha256(Path(action.source_path))[0] != action.content_sha256
-        ):
+        if not same:
             raise ConflictError(
                 "The reviewed plan is stale because a source changed.",
                 details={"reason": "stale_recovery", "plan_id": plan_id},

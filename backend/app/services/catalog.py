@@ -769,6 +769,11 @@ class MediaCatalog:
                 (record.file_id, sha256, record.fingerprint, HASH_EXTRACTOR_VERSION, _now()),
             )
 
+    def forget_hash(self, record: FileRecord) -> None:
+        """Drop a stored digest that could not be confirmed."""
+        with self.transaction() as connection:
+            connection.execute("DELETE FROM file_hashes WHERE file_id = ?", (record.file_id,))
+
     def hash_for(self, record: FileRecord) -> str | None:
         """Return a stored hash only if it is still provably about this content."""
         if record.fingerprint_version != FINGERPRINT_VERSION:
