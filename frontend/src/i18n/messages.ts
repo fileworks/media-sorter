@@ -257,7 +257,7 @@ export const en = {
   "review.reason.junkBecause": "Matched the junk filter: {rule}.",
   "review.reason.alreadyThere": "An identical file is already at the destination.",
   "review.reason.versionThere":
-    "The destination already has a file made from this one, for example a converted one. The original itself is not there.",
+    "The library already has a file made from this one, for example a converted one. The two are not identical.",
   "review.reason.inReference": "An identical file is already in a “Compare only” folder.",
   "review.reason.duplicatePending": "Still being compared — the run will not move it until it is.",
   "review.reason.duplicatePlain": "A duplicate of a file already in this run.",
@@ -565,7 +565,7 @@ export const en = {
     "The file could not be converted. It was sorted in its original format.",
   "report.note.notRepaired": "The file was sorted, but it is damaged and could not be repaired.",
   "report.note.madeFromSource":
-    "That file was made from this one, for example converted. The original itself is not at the destination.",
+    "That file was made from this one, for example converted. The two are not identical.",
   "report.note.changed":
     "The file or its destination changed after the preview, so it was left alone. Create a new preview.",
   "report.note.added":
@@ -2021,7 +2021,7 @@ export const de: Record<MessageKey, string> = {
   "review.reason.junkBecause": "Vom Ausschussfilter erfasst: {rule}.",
   "review.reason.alreadyThere": "Eine identische Datei liegt bereits im Zielordner.",
   "review.reason.versionThere":
-    "Im Zielordner liegt bereits eine daraus erstellte Datei, zum Beispiel eine umgewandelte. Das Original selbst liegt dort nicht.",
+    "Es gibt dort bereits eine daraus erstellte Datei, zum Beispiel eine umgewandelte. Identisch sind die beiden nicht.",
   "review.reason.inReference":
     "Eine identische Datei liegt bereits in einem „Nur vergleichen“-Ordner.",
   "review.reason.duplicatePending":
@@ -2345,7 +2345,7 @@ export const de: Record<MessageKey, string> = {
   "report.note.notRepaired":
     "Die Datei wurde einsortiert, ist aber beschädigt und ließ sich nicht reparieren.",
   "report.note.madeFromSource":
-    "Diese Datei wurde aus dem Original erstellt, zum Beispiel umgewandelt. Das Original selbst liegt nicht im Zielordner.",
+    "Die andere Datei wurde aus dieser erstellt, zum Beispiel umgewandelt. Identisch sind die beiden nicht.",
   "report.note.changed":
     "Die Datei oder ihr Ziel hat sich nach der Vorschau geändert und blieb deshalb unberührt. Erstelle eine neue Vorschau.",
   "report.note.added":

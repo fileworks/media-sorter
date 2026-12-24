@@ -48,8 +48,8 @@ from app.services.conversion_service import (
 )
 from app.services.dedup_index import (
     comparison_registry,
-    forget_foreign_names,
     remember_derived_result,
+    renew_old_index,
 )
 from app.services.destination import (
     build_dest_dir,
@@ -406,7 +406,7 @@ class SortingService(SortingSupportMixin):
         # unchanged files) and reports its own "indexing" phase so the bar
         # never sits frozen.
         if not dry_run:
-            await asyncio.to_thread(forget_foreign_names, config, saved_roots)
+            await asyncio.to_thread(renew_old_index, config)
         dest_registry: DuplicateRegistry | None = None
         if config.remove_duplicates and not cancel_signal.is_set():
             dest_registry = await asyncio.to_thread(

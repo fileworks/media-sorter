@@ -236,10 +236,14 @@ def is_own_placement(
 
     A library may hold the same bytes for unrelated reasons, and a sidecar must
     never be attached to such a file. Only the unit's own reviewed name counts,
-    or its collision suffix while the plain name is still taken.
+    or its collision suffix while the plain name is still taken. A file that was
+    not converted, because it could not be or its unit has that format already,
+    lies there under its own suffix.
     """
     if would_be is None:
         return False
+    if found.suffix.casefold() == primary.suffix.casefold():
+        would_be = would_be.with_suffix(found.suffix)
     if reservation_key(found) == reservation_key(would_be):
         return True
     if (

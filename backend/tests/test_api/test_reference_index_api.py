@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import sqlite3
+from collections.abc import Iterator
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
@@ -10,14 +13,29 @@ import pytest
 from app.core.exceptions import LibraryProfileError
 from app.core.library_validation import validate_configured_library
 from app.core.run_scope import apply_run_scope
-from app.services.dedup_index import DEFAULT_INDEX_FILENAME, DedupIndex, reference_index_path
+from app.services.dedup_index import (
+    DEFAULT_INDEX_FILENAME,
+    DedupIndex,
+    reference_index_path,
+    resolve_index_path,
+)
 from app.services.duplicate_service import DuplicateService
 from tests.capabilities import link_directory
 from tests.library_scenario import Library, copy, photo, statuses
 
+PRIVATE = b"medical-history"
+
 
 def _names_in(index: Path) -> bytes:
     return b"".join(path.read_bytes() for path in index.parent.glob(f"{index.name}*"))
+
+
+def _earlier_index(index: Path, folder: Path) -> None:
+    """An index of an earlier version, which also lists a folder it only compared."""
+    DedupIndex(index).refresh(folder, DuplicateService(), perceptual=False, sample_video=False)
+    with closing(sqlite3.connect(index)) as connection:
+        connection.execute("PRAGMA user_version = 0")
+    assert PRIVATE in _names_in(index)
 
 
 def test_a_shared_destination_does_not_name_files_of_other_folders(tmp_path: Path) -> None:
@@ -27,9 +45,7 @@ def test_a_shared_destination_does_not_name_files_of_other_folders(tmp_path: Pat
     known = photo(library.source / "known.jpg", 9)
     copy(known, reference / "medical-history.jpg")
     index = library.destination / DEFAULT_INDEX_FILENAME
-    # An index an earlier version filled with the reference as well.
-    DedupIndex(index).refresh(reference, DuplicateService(), perceptual=False, sample_video=False)
-    assert b"medical-history" in _names_in(index)
+    _earlier_index(index, reference)
 
     with library.running(library.config(references=[reference])):
         preview = library.preview()
@@ -46,14 +62,12 @@ def test_a_shared_destination_does_not_name_files_of_other_folders(tmp_path: Pat
 
 
 @pytest.mark.parametrize("change", ["no duplicate check", "index elsewhere"])
-def test_an_old_index_is_cleaned_whatever_the_run_uses(tmp_path: Path, change: str) -> None:
+def test_an_old_index_is_renewed_whatever_the_run_uses(tmp_path: Path, change: str) -> None:
     library = Library(tmp_path)
     photo(library.source / "new.jpg", 1)
     photo(tmp_path / "old-library" / "medical-history.jpg", 2)
     index = library.destination / DEFAULT_INDEX_FILENAME
-    DedupIndex(index).refresh(
-        tmp_path / "old-library", DuplicateService(), perceptual=False, sample_video=False
-    )
+    _earlier_index(index, tmp_path / "old-library")
     settings = (
         {"remove_duplicates": False}
         if change == "no duplicate check"
@@ -112,9 +126,7 @@ def test_a_chosen_index_in_the_destination_loses_old_names_too(tmp_path: Path) -
     photo(library.source / "new.jpg", 1)
     photo(tmp_path / "old-library" / "medical-history.jpg", 2)
     index = library.destination / "own.sqlite3"
-    DedupIndex(index).refresh(
-        tmp_path / "old-library", DuplicateService(), perceptual=False, sample_video=False
-    )
+    _earlier_index(index, tmp_path / "old-library")
     with library.running(library.config(dedup_index_path=str(index))):
         library.run(library.preview())
     assert b"medical-history" not in _names_in(index)
@@ -155,3 +167,69 @@ def test_the_index_may_not_lie_in_a_reference(tmp_path: Path, folder: str) -> No
 
     config = library.config(references=[reference], dedup_index_path=str(tmp_path / "i.sqlite3"))
     assert validate_configured_library(config).references
+
+
+@pytest.mark.parametrize("compare", [True, False])
+def test_a_database_of_another_program_is_left_alone(tmp_path: Path, compare: bool) -> None:
+    library = Library(tmp_path)
+    photo(library.source / "a.jpg", 1)
+    other = library.destination / "photos.db"
+    with closing(sqlite3.connect(other)) as connection:
+        connection.execute("CREATE TABLE files (path TEXT PRIMARY KEY, sha256 TEXT, edits TEXT)")
+        connection.execute("INSERT INTO files VALUES ('2021/family.jpg', '', 'crop')")
+        connection.commit()
+    before = other.read_bytes()
+    with library.running(library.config(dedup_index_path=str(other), remove_duplicates=compare)):
+        started = library.client.post("/api/preview/start", json={}).json()
+        status = library._finished(f"/api/preview/{started['task_id']}")
+        if compare:
+            assert status["status"] == "failed"
+            assert "not a duplicate index" in str(status)
+        else:
+            library.run(status["result"])
+    assert other.read_bytes() == before
+    assert [path.name for path in library.destination.glob("photos.db*")] == ["photos.db"]
+
+
+def test_the_index_location_is_read_the_same_way_everywhere(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library = Library(tmp_path)
+    reference = tmp_path / "old-library"
+    photo(reference / "a.jpg", 1)
+    photo(library.source / "b.jpg", 2)
+    monkeypatch.chdir(reference)
+    config = library.config(references=[reference], dedup_index_path="~/cache/index.sqlite3")
+    assert resolve_index_path(config) == Path("~/cache/index.sqlite3").expanduser().resolve()
+    with pytest.raises(LibraryProfileError, match="duplicate index"):
+        apply_run_scope(
+            library.config(references=[reference], dedup_index_path="cache/index.sqlite3"),
+            ["reference-1"],
+        )
+
+
+def test_only_files_seen_in_this_run_cover_anything(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A folder that cannot be read keeps the rest of the old index, but it covers nothing."""
+    library = Library(tmp_path)
+    first, second = tmp_path / "a", tmp_path / "b"
+    copy(photo(library.source / "known.jpg", 9), second / "medical-history.jpg")
+    photo(first / "locked" / "c.jpg", 3)
+    link_directory(first / "link", second)
+    DedupIndex(reference_index_path(first)).refresh(
+        first, DuplicateService(), perceptual=False, sample_video=False
+    )
+    real = Path.iterdir
+
+    def unreadable(folder: Path) -> Iterator[Path]:
+        if folder.name == "locked":
+            raise PermissionError("no")
+        return real(folder)
+
+    monkeypatch.setattr(Path, "iterdir", unreadable)
+    with library.running(library.config(references=[first, second])):
+        preview = library.preview(["reference-2"])
+        assert statuses(preview) == {"known.jpg": "sort"}
+        (record,) = library.records(library.run(preview, excluded_roots=["reference-2"])).values()
+    assert record["status"] == "success"

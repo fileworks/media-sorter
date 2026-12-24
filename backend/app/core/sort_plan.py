@@ -1295,9 +1295,13 @@ def build_impact(
         conversion_originals_retained=len(converted),
         estimated_converted_bytes=sum(action.expected_size_bytes for action in converted),
         companions_left_in_place=companions_left_in_place,
-        # Only a JPEG is ever changed; every other format gets a sidecar.
+        # Only a JPEG is ever changed, and one that cannot be converted stays a JPEG.
         embedded_tag_count=sum(
-            embeds_tags and Path(action.reviewed_destination_path).suffix.lower() in JPEG_EXTENSIONS
+            embeds_tags
+            and any(
+                Path(path).suffix.lower() in JPEG_EXTENSIONS
+                for path in (action.source_path, action.reviewed_destination_path)
+            )
             for action in sorted_files
         ),
         unresolved_count=unresolved_count,
@@ -1392,11 +1396,11 @@ def build_frozen_sort_plan(
                     # copy would put `keeper_path` on a `disposition="sort"`
                     # action for the first time — and `_planned_keeper_index`
                     # uses `keeper_path is None` as its last-resort keeper test.
-                    # `keeper_path` means "this file follows another copy", and
-                    # only a quarantining status means that.
+                    # `keeper_path` means "this file follows another copy". Junk and
+                    # undated files may look like another one and follow none.
                     keeper_path=(
                         str(item["duplicate_of"])
-                        if status in quarantine_statuses and item.get("duplicate_of") is not None
+                        if status == "duplicate" and item.get("duplicate_of") is not None
                         else None
                     ),
                     ai_tags=(

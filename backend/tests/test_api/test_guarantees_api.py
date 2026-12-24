@@ -271,7 +271,9 @@ def check(root: Path, chosen: frozenset[str]) -> None:
     with library.running(other):
         preview = library.preview()
         _claims_are_true(preview["items"])
-        for record in library.records(library.run(preview)).values():
+        tried, result = _totals(library.dry_run()), library.run(preview)
+        assert tried == _totals(result)
+        for record in library.records(result).values():
             assert record["status"] not in PROBLEMS, record
     after = _digests(library.destination)
     assert {path: after.get(path) for path in before if path.name[0] != "."} == {

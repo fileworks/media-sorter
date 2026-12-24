@@ -21,7 +21,7 @@ from app.services.sorting_support import (
     NOT_CONVERTED,
     NOT_REPAIRED,
 )
-from tests.library_scenario import Library, copy, photo, statuses
+from tests.library_scenario import Library, copy, photo, similar, statuses
 
 
 def _converting() -> dict[str, Any]:
@@ -200,8 +200,11 @@ def test_a_photo_is_converted_beside_another_with_its_old_name(tmp_path: Path) -
 def test_a_converted_file_is_never_called_the_original(tmp_path: Path) -> None:
     library = Library(tmp_path)
     original = photo(library.source / "a.jpg", 1)
+    copy(original, library.source / "b.jpg")
     with library.running(library.config(**_converting())):
+        # The second one lies unchanged among the copies, so nobody may say it is not there.
         library.run(library.preview())
+        (library.source / "b.jpg").unlink()
         again = library.preview()
         (item,) = again["items"]
         assert item["status"] == "already_in_destination"
@@ -364,3 +367,70 @@ def test_the_plan_counts_only_files_it_changes(tmp_path: Path) -> None:
     with library.running(library.config(**{**_converting(), "image_format": "jpeg"})):
         impact = library.preview()["impact"]
     assert impact["conversion_originals_retained"] == 1
+
+
+@pytest.mark.parametrize("wanted", ["jpeg", "webp"])
+def test_a_companion_follows_a_photo_that_kept_its_format(tmp_path: Path, wanted: str) -> None:
+    """The first run ended after the main file, or could not convert it."""
+    library = Library(tmp_path)
+    if wanted == "jpeg":
+        main = library.source / "20240310_120000.dng"
+        main.write_bytes(b"raw picture" * 50)
+        companions = [photo(library.source / "20240310_120000.jpeg", 1)]
+    else:
+        main = library.source / "20240310_120000.jpg"
+        main.write_bytes(b"\xff\xd8\xff\xe0 cut off")
+        companions = [main.with_name(f"{main.name}.xmp")]
+        companions[0].write_text("edits", "utf8")
+    held = [companion.rename(tmp_path / companion.name) for companion in companions]
+    if wanted == "jpeg":
+        copy(main, library.destination / "2024" / main.name)
+    config = library.config(**{**_converting(), "image_format": wanted})
+    with library.running(config):
+        if wanted == "webp":
+            library.run(library.preview())
+        for path in held:
+            path.rename(library.source / path.name)
+        preview = library.preview()
+        tried = library.dry_run()
+        result = library.run(preview)
+        records = library.records(result)
+    (record,) = [entry for name, entry in records.items() if name != f"source/{main.name}"]
+    assert record["status"] == "success", record
+    assert (tried["uncovered_companions"], result["uncovered_companions"]) == (0, 0)
+    beside = library.destination / "2024" / companions[0].name
+    assert beside.read_bytes() == companions[0].read_bytes()
+
+
+def test_the_plan_warns_about_tags_in_a_photo_that_may_stay_a_jpeg(tmp_path: Path) -> None:
+    library = Library(tmp_path)
+    photo(library.source / "a.jpg", 1)
+    Image.new("RGB", (64, 64), "red").save(library.source / "b.png")
+    settings = _converting()
+    settings["preservation_profile"] = settings["preservation_profile"].model_copy(
+        update={"allow_embedded_metadata_edits": True}
+    )
+    with library.running(
+        library.config(**settings, ai_tagging_enabled=True, embed_tags_in_files=True)
+    ):
+        assert library.preview()["impact"]["embedded_tag_count"] == 1
+
+
+@pytest.mark.parametrize("kind", ["junk", "unknown_date"])
+def test_a_set_aside_file_that_looks_like_another_keeps_its_reason(
+    tmp_path: Path, kind: str
+) -> None:
+    library = Library(tmp_path)
+    kept = photo(library.destination / "2024" / "a.jpg", 1)
+    name = "20240314_120000_thumb.jpg" if kind == "junk" else "b.jpg"
+    if kind == "junk":
+        similar(kept, library.source / name)
+    else:
+        with Image.open(kept) as image:
+            image.save(library.source / name, "JPEG", quality=70)
+    config = library.config(duplicate_perceptual_enabled=True, junk_filter_enabled=kind == "junk")
+    with library.running(config):
+        preview = library.preview()
+        assert preview["items"][0]["duplicate_type"] == "perceptual"
+        (record,) = library.records(library.run(preview)).values()
+    assert (preview["items"][0]["status"], record["status"]) == (kind, kind)

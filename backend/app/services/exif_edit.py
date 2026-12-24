@@ -14,7 +14,7 @@ from collections.abc import Callable
 DATE_TIME, XP_KEYWORDS = 0x0132, 0x9C9E
 DATE_TIME_ORIGINAL, DATE_TIME_DIGITIZED = 0x9003, 0x9004
 _EXIF_POINTER, _GPS_POINTER, _INTEROP_POINTER = 0x8769, 0x8825, 0xA005
-_SUB_DIRECTORIES, _THUMBNAIL = 0x014A, (0x0201, 0x0202)
+_SUB_DIRECTORIES, _THUMBNAIL, _STRIPS = 0x014A, (0x0201, 0x0202), {0x0111, 0x0117}
 _POINTERS = {_EXIF_POINTER, _GPS_POINTER, _INTEROP_POINTER}
 _BYTE, _ASCII, _LONG, _UTF8 = 1, 2, 4, 129
 _SIZES = {1: 1, 2: 1, 3: 2, 4: 4, 5: 8, 6: 1, 7: 1, 8: 2, 9: 4, 10: 8, 11: 4, 12: 8, _UTF8: 1}
@@ -41,6 +41,9 @@ def _exif_segment(jpeg: bytes) -> tuple[int, int, bytes]:
             if found is not None:
                 raise ValueError("more than one EXIF block")
             found = position, end, content[len(_HEADER) :]
+        elif marker == 0xFFE2 and content.startswith(b"MPF\x00"):
+            # It records where the other pictures of the file start.
+            raise ValueError("more than one picture")
         elif marker == 0xFFE0 and position == place:
             place = end
         position = end
@@ -89,7 +92,12 @@ class _Tiff:
             if offset in seen:
                 raise ValueError("EXIF directory leads back to itself")
             seen.add(offset)
-            entries, _following = self.directory(offset)
+            entries, following = self.directory(offset)
+            if offset == thumbnails and (
+                struct.unpack(self.order + "I", following)[0]
+                or _STRIPS & {tag for tag, _ in entries}
+            ):
+                raise ValueError("EXIF thumbnail of an unusual kind")
             for tag, raw in entries:
                 kind, count, place = struct.unpack(self.order + "HII", raw)
                 size = _SIZES.get(kind, 1) * count

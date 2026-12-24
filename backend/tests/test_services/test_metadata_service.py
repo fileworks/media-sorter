@@ -216,6 +216,16 @@ def test_only_the_wanted_fields_of_a_photo_change(
             _tiff("<", [(0x0201, 4, 1, struct.pack("<I", 30)), (0x0202, 4, 1, b"\x40\0\0\0")]),
             id="thumbnail elsewhere",
         ),
+        pytest.param(
+            _tiff("<", [])[:-4] + struct.pack("<IHI", 14, 0, 20), id="lost third directory"
+        ),
+        pytest.param(
+            _tiff("<", [])[:-4]
+            + struct.pack("<IH", 14, 1)
+            + struct.pack("<HHII", 0x0111, 4, 1, 32)
+            + b"\x00" * 4,
+            id="raw thumbnail",
+        ),
     ],
 )
 def test_a_photo_with_damaged_exif_is_not_rewritten(
@@ -244,6 +254,29 @@ def test_no_caption_is_made_up(svc: MetadataService, jpeg_no_exif: Path) -> None
     assert svc.write_keywords(jpeg_no_exif, ["Küste", "東京"]) == "embedded"
     assert piexif.ImageIFD.ImageDescription not in piexif.load(str(jpeg_no_exif))["0th"]
     assert _read_xpkeywords(jpeg_no_exif) == "Küste;東京"
+
+
+@pytest.mark.parametrize("order", ["exif first", "pictures first"])
+def test_a_file_with_several_pictures_is_not_rewritten(
+    svc: MetadataService, tmp_path: Path, order: str
+) -> None:
+    """Such a file stores where its other pictures start, and they would move."""
+    path = tmp_path / "phone.jpg"
+    first, second = (Image.new("RGB", (32, 32), color) for color in ("red", "blue"))
+    exif = first.getexif()
+    exif[0x010F] = "Cam"
+    first.save(path, "MPO", save_all=True, append_images=[second], exif=exif)
+    data = path.read_bytes()
+    start = data.index(b"\xff\xe1")
+    end = start + 2 + int.from_bytes(data[start + 2 : start + 4], "big")
+    following = end + 2 + int.from_bytes(data[end + 2 : end + 4], "big")
+    assert data[end : end + 2] == b"\xff\xe2"
+    if order == "pictures first":
+        data = data[:start] + data[end:following] + data[start:end] + data[following:]
+        path.write_bytes(data)
+    assert svc.write_keywords(path, ["Beach"]) == "sidecar"
+    assert not svc.set_creation_date(path, datetime(2020, 1, 2))
+    assert path.read_bytes() == data
 
 
 def test_a_full_exif_block_is_not_cut(svc: MetadataService, jpeg_no_exif: Path) -> None:
