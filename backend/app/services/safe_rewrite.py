@@ -57,7 +57,11 @@ class Rewrite:
         except BaseException:
             _put_back(self._previous, self.path)
             raise
-        _discard(self._previous)
+        # A program that had the file open could still save into it until now.
+        if _holds(self._previous, self._sha256):
+            _discard(self._previous)
+        else:
+            _put_back(self._previous, self.path)
 
 
 @contextmanager
@@ -81,6 +85,13 @@ def rewrite(path: Path) -> Iterator[Rewrite]:
             logger.error("The file from before a rewrite was kept", path=str(previous))
         else:
             shutil.rmtree(stage, ignore_errors=True)
+
+
+def _holds(file: Path, sha256: str) -> bool:
+    try:
+        return stream_sha256(file)[0] == sha256
+    except OSError:
+        return False
 
 
 def _discard(file: Path) -> None:

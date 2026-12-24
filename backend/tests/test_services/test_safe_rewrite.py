@@ -140,6 +140,27 @@ def test_a_long_name_and_the_name_of_the_backup_are_no_problem(tmp_path: Path) -
     assert not list(tmp_path.iterdir())
 
 
+def test_an_edit_through_an_open_file_during_the_swap_is_kept(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = _photo(tmp_path)
+    move = safe_rewrite._move_to_free_name
+
+    def save_late(source: Path, target: Path) -> None:
+        if source.name.startswith("new"):
+            (source.parent / f"previous{path.suffix}").write_bytes(b"late edit")
+        move(source, target)
+
+    monkeypatch.setattr(safe_rewrite, "_move_to_free_name", save_late)
+    with rewrite(path) as new:
+        new.candidate.write_bytes(b"new version")
+        new.publish()
+    assert path.read_bytes() == b"new version"
+    (kept,) = (other for other in tmp_path.iterdir() if other != path)
+    assert kept.name.startswith("kept-")
+    assert kept.read_bytes() == b"late edit"
+
+
 def test_a_write_protected_photo_leaves_nothing_behind(tmp_path: Path) -> None:
     path = _photo(tmp_path)
     path.chmod(0o444)
