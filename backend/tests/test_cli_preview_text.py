@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import sys
+from pathlib import Path
 from typing import Any
 
-from cli.utils.formatters import format_preview
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from cli.utils.formatters import format_preview  # noqa: E402
 
 
 def _item(name: str, **companion: Any) -> dict[str, Any]:
