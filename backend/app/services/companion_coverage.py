@@ -242,6 +242,7 @@ def is_own_placement(
     """
     if would_be is None:
         return False
+    wanted = would_be
     if found.suffix.casefold() == primary.suffix.casefold():
         would_be = would_be.with_suffix(found.suffix)
     if reservation_key(found) == reservation_key(would_be):
@@ -252,8 +253,12 @@ def is_own_placement(
         or not re.fullmatch(re.escape(would_be.stem) + r"_\d{3,}", found.stem, flags=re.IGNORECASE)
     ):
         return False
-    return would_be.exists() or any(
-        companion_destination(would_be, companion, primary).exists() for companion in companions
+    return (
+        would_be.exists()
+        or wanted.exists()
+        or any(
+            companion_destination(would_be, companion, primary).exists() for companion in companions
+        )
     )
 
 

@@ -44,6 +44,19 @@ def apply_run_scope(config: Config, excluded_roots: Iterable[str] = ()) -> Appli
         target_directory=snapshot.target_directory,
         copy_instead_of_move=snapshot.copy_instead_of_move,
     )
+    # One spelling for everything a run reads or writes. With "~" kept, some
+    # steps used the home folder and others a folder of that name.
+    profile = profile.model_copy(
+        update={
+            "roots": [
+                root.model_copy(update={"path": os.path.expanduser(root.path)})
+                if root.path.startswith("~")
+                else root
+                for root in profile.roots
+            ]
+        }
+    )
+    _use_profile(snapshot, profile)
     # A reference left out of this run is still never written to.
     require_outside_references(snapshot.dedup_index_path, profile)
     requested = tuple(dict.fromkeys(value.strip() for value in excluded_roots if value.strip()))
@@ -83,16 +96,19 @@ def apply_run_scope(config: Config, excluded_roots: Iterable[str] = ()) -> Appli
             excluded.append(root)
 
     active = [root for root in profile.roots if root.root_id not in matched]
-    snapshot.library_profile = profile.model_copy(update={"roots": active})
-    inputs = snapshot.library_profile.inputs
-    snapshot.source_directory = inputs[0].path if inputs else ""
-    destination = snapshot.library_profile.destination
-    snapshot.target_directory = destination.path if destination is not None else ""
+    _use_profile(snapshot, profile.model_copy(update={"roots": active}))
     return AppliedRunScope(
         snapshot,
         tuple(root.root_id for root in excluded),
         tuple(root.path for root in excluded),
     )
+
+
+def _use_profile(snapshot: Config, profile: LibraryProfile) -> None:
+    snapshot.library_profile = profile
+    inputs, destination = profile.inputs, profile.destination
+    snapshot.source_directory = inputs[0].path if inputs else ""
+    snapshot.target_directory = destination.path if destination is not None else ""
 
 
 def _same_root_path(requested: str, configured: str) -> bool:

@@ -70,7 +70,7 @@ def _fill(library: Library, reference: Path) -> None:
     exif["0th"][piexif.ImageIFD.XPKeywords] = "family;scans".encode("utf-16le") + b"\x00\x00"
     piexif.insert(piexif.dump(exif), str(captioned))
     (source / "IMG_1.xmp").write_text("<x:xmpmeta xmlns:x='adobe:ns:meta/'/>", "utf8")
-    copy(captioned, source / "sub" / "IMG_1 copy.jpg")
+    copy(captioned, source / "sub" / "IMG_1 copy.jpeg")
     similar(photo(source / "IMG_2.jpg", 2), source / "sub" / "IMG_2.jpg")
     known = photo(source / "IMG_3.jpg", 3)
     copy(known, reference / f"{PRIVATE_NAME}.jpg")

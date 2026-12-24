@@ -13,6 +13,7 @@ from PIL import Image
 
 from app.core.integrity import OptimizationProfile, PreservationProfile
 from app.core.paths import resolve_app_paths
+from app.core.rules import ExtensionCondition, RuleSet, TagRule
 from app.services.dedup_index import DedupIndex, resolve_index_path
 from app.services.filesystem_service import TraversalIssue
 from app.services.sorting_support import (
@@ -431,3 +432,52 @@ def test_a_set_aside_file_that_looks_like_another_keeps_its_reason(
         assert preview["items"][0]["duplicate_type"] == "perceptual"
         (record,) = library.records(library.run(preview)).values()
     assert (preview["items"][0]["status"], record["status"]) == (kind, kind)
+
+
+@pytest.mark.parametrize("change", ["copy", "rename"])
+def test_every_jpeg_spelling_is_recognised_after_tags_were_written(
+    tmp_path: Path, change: str
+) -> None:
+    library = Library(tmp_path)
+    original = photo(library.source / "a.jpg", 1)
+    if change == "copy":
+        copy(original, library.source / "b.jpeg")
+    settings = _converting()
+    settings["preservation_profile"] = settings["preservation_profile"].model_copy(
+        update={"allow_embedded_metadata_edits": True}
+    )
+    rule = TagRule(
+        id="beach",
+        name="Beach",
+        condition=ExtensionCondition(type="extension", value="jpg"),
+        tag="Beach",
+    )
+    settings.update(
+        convert_images=False,
+        ai_tagging_enabled=True,
+        embed_tags_in_files=True,
+        rule_set=RuleSet(tag_rules=[rule]),
+    )
+    with library.running(library.config(**settings)):
+        library.run(library.preview())
+        assert (library.destination / "2024" / "a.jpg").read_bytes() != original.read_bytes()
+        placed = library.placed()
+        if change == "rename":
+            original.rename(library.source / "a.jpeg")
+        library.run(library.preview())
+        assert library.placed() == placed
+
+
+def test_edits_follow_an_unconverted_photo_whose_name_was_taken(tmp_path: Path) -> None:
+    library = Library(tmp_path)
+    main = library.source / "20240310_120000.jpg"
+    main.write_bytes(b"\xff\xd8\xff\xe0 cut off")
+    taken = library.destination / "2024" / "20240310_120000.webp"
+    taken.parent.mkdir()
+    Image.new("RGB", (64, 64), "red").save(taken)
+    with library.running(library.config(**_converting())):
+        library.run(library.preview())
+        main.with_name(f"{main.name}.xmp").write_text("edits", "utf8")
+        records = library.records(library.run(library.preview()))
+    assert records[f"source/{main.name}.xmp"]["status"] == "success", records
+    assert (taken.parent / "20240310_120000_001.jpg.xmp").read_text("utf8") == "edits"

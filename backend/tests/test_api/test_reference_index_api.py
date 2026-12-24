@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import sqlite3
+import subprocess
+import sys
 from collections.abc import Iterator
 from contextlib import closing
 from pathlib import Path
@@ -170,13 +172,16 @@ def test_the_index_may_not_lie_in_a_reference(tmp_path: Path, folder: str) -> No
 
 
 @pytest.mark.parametrize("compare", [True, False])
-def test_a_database_of_another_program_is_left_alone(tmp_path: Path, compare: bool) -> None:
+@pytest.mark.parametrize("table", ["files", "derived"])
+def test_a_database_of_another_program_is_left_alone(
+    tmp_path: Path, compare: bool, table: str
+) -> None:
     library = Library(tmp_path)
     photo(library.source / "a.jpg", 1)
     other = library.destination / "photos.db"
     with closing(sqlite3.connect(other)) as connection:
-        connection.execute("CREATE TABLE files (path TEXT PRIMARY KEY, sha256 TEXT, edits TEXT)")
-        connection.execute("INSERT INTO files VALUES ('2021/family.jpg', '', 'crop')")
+        connection.execute(f"CREATE TABLE {table} (path TEXT PRIMARY KEY, sha256 TEXT, edits TEXT)")
+        connection.execute(f"INSERT INTO {table} VALUES ('2021/family.jpg', '', 'crop')")
         connection.commit()
     before = other.read_bytes()
     with library.running(library.config(dedup_index_path=str(other), remove_duplicates=compare)):
@@ -233,3 +238,75 @@ def test_only_files_seen_in_this_run_cover_anything(
         assert statuses(preview) == {"known.jpg": "sort"}
         (record,) = library.records(library.run(preview, excluded_roots=["reference-2"])).values()
     assert record["status"] == "success"
+
+
+def test_a_journal_of_another_program_is_left_alone(tmp_path: Path) -> None:
+    """Another program was closed hard; its last changes are still in the journal."""
+    folder = tmp_path / "Fotos #1 50% ä"
+    folder.mkdir()
+    index = folder / "photos.db"
+    script = (
+        "import os, sqlite3, sys; c = sqlite3.connect(sys.argv[1]);"
+        "c.execute('PRAGMA journal_mode=WAL'); c.execute('CREATE TABLE photos (edits TEXT)');"
+        "c.commit(); os._exit(0)"
+    )
+    subprocess.run([sys.executable, "-c", script, str(index)], check=True)
+    before = {path.name: path.read_bytes() for path in folder.glob("*[!m]")}
+    assert len(before) == 2
+    with pytest.raises(LibraryProfileError, match="not a duplicate index"):
+        DedupIndex(index)
+    assert {path.name: path.read_bytes() for path in folder.glob("*[!m]")} == before
+
+
+def test_a_destination_in_the_home_folder_holds_its_own_index(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home, elsewhere = tmp_path / "home", tmp_path / "elsewhere"
+    (home / "sorted").mkdir(parents=True)
+    elsewhere.mkdir()
+    for name in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, str(home))
+    monkeypatch.chdir(elsewhere)
+    library = Library(tmp_path)
+    photo(library.source / "a.jpg", 1)
+    config = library.config()
+    assert config.library_profile is not None
+    roots = [
+        root.model_copy(update={"path": "~/sorted"}) if root.role == "destination" else root
+        for root in config.library_profile.roots
+    ]
+    config.library_profile = config.library_profile.model_copy(update={"roots": roots})
+    config.target_directory = "~/sorted"
+    with library.running(config):
+        assert library.run(library.preview())["sorted"] == 1
+        assert statuses(library.preview()) == {"a.jpg": "already_in_destination"}
+    assert (home / "sorted" / DEFAULT_INDEX_FILENAME).is_file()
+    assert not list(elsewhere.iterdir())
+
+
+@pytest.mark.parametrize("steps", range(1, 12))
+def test_an_interrupted_renewal_continues(tmp_path: Path, steps: int) -> None:
+    """The program may end after any single statement that renews an old index."""
+    index = tmp_path / "index.sqlite3"
+    folder = tmp_path / "library"
+    photo(folder / "a.jpg", 1)
+    DedupIndex(index).refresh(folder, DuplicateService(), perceptual=False, sample_video=False)
+    with closing(sqlite3.connect(index)) as connection:
+        connection.execute("CREATE TABLE derived (source_sha256 TEXT, path TEXT)")
+        connection.execute("PRAGMA user_version = 0")
+    script = (
+        "import os, sqlite3, sys; from pathlib import Path; from app.services import dedup_index;"
+        "left = int(sys.argv[2]); real = sqlite3.connect\n"
+        "def seen(text):\n"
+        "    global left\n"
+        "    if text.startswith(('DROP', 'CREATE', 'PRAGMA user_version =')):\n"
+        "        left -= 1\n"
+        "        if left < 0: os._exit(7)\n"
+        "def connect(*args, **kwargs):\n"
+        "    made = real(*args, **kwargs); made.set_trace_callback(lambda s: seen(s.strip()))\n"
+        "    return made\n"
+        "sqlite3.connect = connect; dedup_index.DedupIndex(Path(sys.argv[1]))"
+    )
+    ended = subprocess.run([sys.executable, "-c", script, str(index), str(steps - 1)], check=False)
+    assert ended.returncode == (7 if steps <= 7 else 0)
+    assert DedupIndex(index).load_registry().exact == {}

@@ -27,11 +27,13 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from urllib.parse import quote
 
 from app.background_tasks.task_manager import CancellationToken
 from app.core.config import Config
 from app.core.exceptions import LibraryProfileError
 from app.core.logging_config import get_logger
+from app.core.media_units import JPEG_EXTENSIONS
 from app.core.paths import path_identity_key, resolve_app_paths
 from app.core.root_guard import leads_into
 from app.services.destination import (
@@ -65,6 +67,7 @@ logger = get_logger(__name__)
 DEFAULT_INDEX_FILENAME = ".mediasort-dedup-index.sqlite3"
 # Earlier indexes also list files of other folders. They are built anew.
 _INDEX_VERSION = 3
+_CONTENTS = "SELECT type, name FROM sqlite_master"
 _OWN_TABLES = {"files", "derived", "made_files", "sqlite_stat1"}
 _OWN_COLUMNS = {"path", "size", "mtime", "sha256", "phash", "video_frames", "kind", "indexed_at"}
 
@@ -80,7 +83,17 @@ def resolve_index_path(config: Config) -> Path:
     """The index DB path: explicit config value, or hidden in the destination."""
     if config.dedup_index_path:
         return Path(config.dedup_index_path).expanduser().resolve()
-    return Path(config.target_directory) / DEFAULT_INDEX_FILENAME
+    return _default_index_path(config)
+
+
+def _default_index_path(config: Config) -> Path:
+    return Path(config.target_directory).expanduser() / DEFAULT_INDEX_FILENAME
+
+
+def _made_format(path: Path, config: Config) -> str:
+    """The format a run makes of this file; every JPEG spelling is one format."""
+    suffix = converted_suffix(path, config).lower()
+    return ".jpg" if suffix in JPEG_EXTENSIONS else suffix
 
 
 def reference_index_path(reference: Path) -> Path:
@@ -106,7 +119,7 @@ def remember_derived_result(
         return
     try:
         DedupIndex(resolve_index_path(config)).record_derived(
-            source_sha256, result, wanted=converted_suffix(source, config)
+            source_sha256, result, wanted=_made_format(source, config)
         )
     except (OSError, sqlite3.Error) as exc:
         logger.warning("Converted file not remembered", path=str(result), error=str(exc))
@@ -118,7 +131,7 @@ def renew_old_index(config: Config) -> None:
     It names files of "Compare only" folders, also when this run compares
     nothing or keeps its index elsewhere.
     """
-    index = Path(config.target_directory) / DEFAULT_INDEX_FILENAME
+    index = _default_index_path(config)
     try:
         if index.is_file():
             DedupIndex(index)
@@ -184,7 +197,7 @@ def comparison_registry(
     the stored indexes are only read and the work happens in temporary copies.
     ``folders`` are all folders of the saved library, also those a run skips.
     """
-    registry = DuplicateRegistry(result_suffix=lambda path: converted_suffix(path, config))
+    registry = DuplicateRegistry(result_suffix=lambda path: _made_format(path, config))
     parts = [(item, reference_index_path(item.canonical_path)) for item in library.references]
     if library.destination is not None:
         parts.insert(0, (library.destination, resolve_index_path(config)))
@@ -250,13 +263,14 @@ class DedupIndex:
         if not path.is_file() or not path.stat().st_size:
             return
         try:
-            with closing(sqlite3.connect(path)) as conn:
-                tables = {
-                    row[0]
-                    for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
-                }
+            # Read only: closing a normal connection would already tidy up its journal.
+            place = quote(path.resolve().as_posix(), safe="/:")
+            uri = f"file://{'' if place.startswith('/') else '/'}{place}?mode=ro"
+            with closing(sqlite3.connect(uri, uri=True)) as conn:
+                present = {(row[0], row[1]) for row in conn.execute(_CONTENTS)}
                 columns = {row[1] for row in conn.execute("PRAGMA table_info(files)")}
-            own = tables <= _OWN_TABLES and ("files" not in tables or columns >= _OWN_COLUMNS)
+            tables = {name for kind, name in present if kind == "table"}
+            own = not present or (tables <= _OWN_TABLES and columns >= _OWN_COLUMNS)
         except sqlite3.DatabaseError as exc:
             if isinstance(exc, sqlite3.OperationalError):
                 raise
@@ -272,7 +286,8 @@ class DedupIndex:
     def _init_schema(self) -> None:
         with self._connect() as conn:
             if conn.execute("PRAGMA user_version").fetchone()[0] != _INDEX_VERSION:
-                for table in ("files", "derived", "made_files"):
+                # ``files`` goes last: it is what tells our index from another database.
+                for table in ("derived", "made_files", "files"):
                     conn.execute(f"DROP TABLE IF EXISTS {table}")
             conn.executescript(
                 """
@@ -310,7 +325,6 @@ class DedupIndex:
         """
         if not library_index.is_file():
             return
-        self._require_own(library_index)
         copies = {
             library_index.with_name(library_index.name + suffix): self._path.with_name(
                 self._path.name + suffix
@@ -318,6 +332,7 @@ class DedupIndex:
             for suffix in ("", "-wal")
         }
         try:
+            self._require_own(library_index)
             for stored, copied in copies.items():
                 copied.unlink(missing_ok=True)
                 if stored.exists():
