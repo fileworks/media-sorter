@@ -574,7 +574,8 @@ class TestObservation:
         root = tmp_path / "library"
         root.mkdir()
         path = root / "a.jpg"
-        path.write_bytes(b"before")
+        # Large enough that a change in the middle is outside every sample.
+        path.write_bytes(b"a" * 100_000)
         original_mtime = path.stat().st_mtime_ns
 
         with MediaCatalog(tmp_path / "rewrite.db") as catalog:
@@ -582,7 +583,7 @@ class TestObservation:
             _, records = _scan(catalog, "r1", [ObservedFile.from_path(path, root)])
             catalog.store_hash(records[0], "a" * 64)
 
-            path.write_bytes(b"after!")
+            path.write_bytes(b"a" * 50_000 + b"b" + b"a" * 49_999)
             os.utime(path, ns=(path.stat().st_atime_ns, original_mtime))
             _, rescanned = _scan(catalog, "r1", [ObservedFile.from_path(path, root)])
 

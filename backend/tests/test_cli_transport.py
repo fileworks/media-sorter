@@ -226,13 +226,7 @@ def test_analysis_command_surfaces_actionable_source_failure() -> None:
     assert "SOURCE_UNAVAILABLE" in result.output
 
 
-class TestLiveSortHandshake:
-    """A live run executes a plan somebody has seen.
-
-    `sort start` used to calculate a plan of its own and call it reviewed, so files
-    added after the documented `preview` step were sorted without anybody seeing them.
-    """
-
+class _FakeBackend:
     def _client(self, **preview: Any) -> MagicMock:
         client = MagicMock(spec=APIClient)
         client.start_preview.return_value = "preview-task"
@@ -248,6 +242,14 @@ class TestLiveSortHandshake:
         # what has to be replaced — passing `obj=` would be overwritten.
         with patch("cli.main.APIClient", return_value=client):
             return CliRunner().invoke(cli, list(args), input=answer)
+
+
+class TestLiveSortHandshake(_FakeBackend):
+    """A live run executes a plan somebody has seen.
+
+    `sort start` used to calculate a plan of its own and call it reviewed, so files
+    added after the documented `preview` step were sorted without anybody seeing them.
+    """
 
     def test_preview_names_the_plan_that_can_be_run(self) -> None:
         result = self._invoke(self._client(), "preview")
@@ -328,6 +330,25 @@ class TestLiveSortHandshake:
         client.start_sorting.assert_not_called()
 
     @pytest.mark.parametrize(
+        "report",
+        [
+            {"failed": 0, "outcome": "partial", "incomplete_units": 1},
+            {"failed": 0, "outcome": "completed_with_warnings", "partial": True},
+        ],
+    )
+    def test_a_run_that_left_something_behind_is_not_a_success(
+        self, report: dict[str, Any]
+    ) -> None:
+        client = self._client()
+        client.get_sorting_progress.return_value = {"status": "completed"}
+        client.get_sorting_report.return_value = report
+
+        result = self._invoke(client, "sort", "start", "--plan", "p", "--watch")
+
+        assert result.exit_code == 1, result.output
+        assert "successfully" not in result.output
+
+    @pytest.mark.parametrize(
         ("status", "failed", "code"),
         [
             ("completed", 0, 0),
@@ -347,6 +368,73 @@ class TestLiveSortHandshake:
 
         assert result.exit_code == code, result.output
         assert (f"Failed:         {failed}" in result.output) == (status == "completed")
+
+
+class TestSmallCommands(_FakeBackend):
+    def test_the_preview_names_extra_copies_and_what_happens_to_the_originals(self) -> None:
+        items = [
+            {"source": f"/in/{number}.jpg", "destination": f"/out/{number}.jpg", "status": "sort"}
+            for number in range(25)
+        ]
+        items[0] |= {"status": "duplicate", "duplicate_of": "/in/1.jpg"}
+        result = {"stats": {"will_skip_duplicate": 1}, "items": items}
+        result["impact"] = {"source_mutations": 25}
+        client = self._client(result=result)
+
+        short = self._invoke(client, "preview").output
+        assert "Extra copies:  1" in short
+        assert "as a copy of /in/1.jpg" in short
+        assert "are removed" in short
+        assert "/in/24.jpg" not in short
+        assert "/in/24.jpg" in self._invoke(client, "preview", "--all").output
+
+    def test_an_export_does_not_replace_a_file(self, tmp_path: Path) -> None:
+        client = self._client()
+        client.export_report.return_value = b"{}"
+        target = tmp_path / "photo.jpg"
+        target.write_bytes(b"photo")
+        command = ("report", "export", "op-1", "-o", str(target))
+
+        assert self._invoke(client, *command).exit_code == 1
+        assert target.read_bytes() == b"photo"
+        assert self._invoke(client, *command, "--force").exit_code == 0
+        assert target.read_bytes() == b"{}"
+
+    def test_an_audit_accepts_a_folder_only_the_server_has(self) -> None:
+        client = self._client()
+        client.start_audit.return_value = "audit-task"
+        client.get_audit_progress.return_value = {"status": "completed", "result": {}}
+
+        result = self._invoke(client, "audit", "/media/only-in-docker")
+
+        assert result.exit_code == 0, result.output
+        assert client.start_audit.call_args.args == ("/media/only-in-docker",)
+
+    def test_leaving_the_live_view_is_not_a_success(self) -> None:
+        client = self._client()
+        client.get_sorting_progress.side_effect = KeyboardInterrupt
+        assert self._invoke(client, "sort", "status", "t", "--watch").exit_code == 130
+
+
+@pytest.mark.parametrize(
+    ("url", "proxied"),
+    [
+        ("http://localhost:8000", False),
+        ("http://127.0.0.1:8000", False),
+        ("http://[::1]:8000", False),
+        ("https://nas.example:8443", True),
+    ],
+)
+def test_a_local_server_is_never_reached_through_a_proxy(
+    monkeypatch: pytest.MonkeyPatch, url: str, proxied: bool
+) -> None:
+    for name in ("HTTP_PROXY", "HTTPS_PROXY"):
+        monkeypatch.setenv(name, "http://proxy.example:3128")
+    monkeypatch.setenv("NO_PROXY", "")
+    client = APIClient(url)
+    assert (client._http._transport_for_url(httpx.URL(url)) is not client._http._transport) == (
+        proxied
+    )
 
 
 def _client_with(handler: Any) -> APIClient:

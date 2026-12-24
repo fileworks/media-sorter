@@ -246,6 +246,28 @@ class TestWhatARunWrites:
         monkeypatch.setattr("sys.platform", "win32")
         _refuse_unsafe_moves(str(destination), plan)
 
+    def test_a_conversion_needs_the_store_on_the_same_drive(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Also a copy then moves: the converted original goes to the app's store."""
+        destination = tmp_path / "destination"
+        destination.mkdir()
+        copied, _ = self._actions(tmp_path, move=False)
+        converted = copied.model_copy(
+            update={"reviewed_destination_path": str(destination / "0.webp")}
+        )
+        monkeypatch.setattr("sys.platform", "linux")
+        monkeypatch.setattr(sorting, "_volume_of", lambda path: 1 if path == destination else 2)
+
+        _refuse_unsafe_moves(
+            str(destination), FrozenSortPlan.model_construct(plan_id="plan", actions=(copied,))
+        )
+        with pytest.raises(ConflictError) as refused:
+            _refuse_unsafe_moves(
+                str(destination), FrozenSortPlan.model_construct(plan_id="p", actions=(converted,))
+            )
+        assert refused.value.details["reason"] == "conversion_across_volumes"
+
 
 class TestTheStartRouteRefusesARunThatCannotFit:
     """The acceptance criterion: 409 before any file moves."""

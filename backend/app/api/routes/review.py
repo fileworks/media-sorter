@@ -239,7 +239,17 @@ def _list_groups(
     if max_distance is None:
         max_distance = image_distance
     active_roots = _active_roots(apply_run_scope(config, excluded_roots).config)
-    identity = _group_query_identity(kind, max_distance, active_roots)
+    # Everything that decides which groups exist, so also what the kind itself uses.
+    rules: list[Any] = [max_distance]
+    if kind == "similar":
+        rules.append(video_distance)
+    elif kind == "burst":
+        rules += [
+            config.burst_time_window_seconds,
+            config.burst_perceptual_distance,
+            config.burst_require_camera_identity,
+        ]
+    identity = _group_query_identity(kind, rules, active_roots)
     with _catalog(container) as catalog:
         index = CatalogDuplicateIndex(catalog)
         generation = catalog.current_generation()
@@ -304,16 +314,16 @@ def _active_roots(config: Config) -> dict[str, Path]:
     return {root.root_id: canonicalize_target(root.path) for root in profile.roots}
 
 
-def _group_query_identity(kind: str, max_distance: int, active_roots: Mapping[str, Path]) -> str:
+def _group_query_identity(kind: str, rules: list[Any], active_roots: Mapping[str, Path]) -> str:
     """Two group queries with the same identity may share a cursor; others may not.
 
-    `max_distance` is part of it for every kind, not only `similar`: a cursor
-    that survived a threshold change would resume a list that no longer exists.
+    A cursor that survived a changed setting would resume a list that no longer
+    exists, and the groups in between would be left out without a word.
     """
     return json.dumps(
         {
             "kind": kind,
-            "max_distance": max_distance,
+            "rules": rules,
             "roots": sorted((root_id, str(path)) for root_id, path in active_roots.items()),
         },
         sort_keys=True,
@@ -511,6 +521,19 @@ class PolicyRequest(BaseModel):
     filter_key: str = ""
 
 
+def _policy_request_key(body: PolicyRequest, settings: PolicySettings) -> str:
+    """What exactly was asked for, so that only the same request can be applied."""
+    return json.dumps(
+        [
+            body.scope,
+            sorted(set(body.group_ids)),
+            settings.policy_id,
+            list(settings.preferred_roots),
+            body.filter_key,
+        ]
+    )
+
+
 def _policy_settings(body: PolicyRequest, container: ContainerDep) -> PolicySettings:
     return PolicySettings(
         policy_id=_policy_id(body, container),  # type: ignore[arg-type]
@@ -534,7 +557,7 @@ async def preview_policy(body: PolicyRequest, container: ContainerDep) -> dict[s
             body.scope,
             propose,
             group_ids=body.group_ids,
-            filter_key=body.filter_key,
+            filter_key=_policy_request_key(body, settings),
         )
     except PlanError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -561,10 +584,10 @@ async def apply_policy_route(body: ApplyPolicyRequest, container: ContainerDep) 
 
     try:
         applied = plan.apply_bulk(
-            BulkImpact.model_validate(body.impact),
+            BulkImpact.model_validate({**body.impact, "scope": body.scope}),
             applier,
             group_ids=body.group_ids,
-            filter_key=body.filter_key,
+            filter_key=_policy_request_key(body, settings),
         )
     except PlanError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc

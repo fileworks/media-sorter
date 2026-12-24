@@ -53,6 +53,7 @@ def format_report(report: Dict[str, Any]) -> str:
         f"  Unknown dates:  {report.get('unknown_dates', 0)}",
         f"  Corrupted:      {report.get('corrupted', 0)}",
         f"  Failed:         {report.get('failed', 0)}",
+        f"  Incomplete:     {report.get('incomplete_units', 0)}",
         "=" * 50,
     ]
 
@@ -63,10 +64,16 @@ def format_report(report: Dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def format_preview(preview: Dict[str, Any]) -> str:
+def format_preview(preview: Dict[str, Any], limit: int | None = 20) -> str:
     """Format a preview result dict as a human-readable summary."""
     stats = preview.get("stats", {})
     items = preview.get("items", [])
+    impact = preview.get("impact", {})
+    originals = (
+        "are removed once their copy is verified"
+        if impact.get("source_mutations")
+        else "stay where they are"
+    )
 
     lines = [
         "=" * 50,
@@ -74,14 +81,16 @@ def format_preview(preview: Dict[str, Any]) -> str:
         "=" * 50,
         f"  Total files:   {stats.get('total', 0)}",
         f"  Will sort:     {stats.get('will_sort', 0)}",
+        f"  Extra copies:  {stats.get('will_skip_duplicate', 0)} (set aside in _copies)",
         f"  Will fail:     {stats.get('will_fail', 0)}",
+        f"  Originals:     {originals}",
         "=" * 50,
     ]
 
     if items:
         lines.append("")
         lines.append("  File destinations:")
-        for item in items[:20]:  # show first 20
+        for item in items[:limit]:
             src = item.get("source", "?")
             dst = item.get("destination") or "stays where it is"
             date_str = item.get("extracted_date", "unknown")
@@ -89,8 +98,11 @@ def format_preview(preview: Dict[str, Any]) -> str:
             tag_str = f"  [{', '.join(tags)}]" if tags else ""
             lines.append(f"    {src}")
             lines.append(f"    → {dst}  ({date_str}){tag_str}")
-        if len(items) > 20:
-            lines.append(f"    ... and {len(items) - 20} more")
+            if item.get("status") == "duplicate":
+                lines.append(f"      as a copy of {item.get('duplicate_of')}")
+        if limit is not None and len(items) > limit:
+            hidden = len(items) - limit
+            lines.append(f"    ... and {hidden} more (preview --all lists them)")
 
     return "\n".join(lines)
 

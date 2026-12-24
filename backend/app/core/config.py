@@ -804,6 +804,18 @@ class ConfigLoader:
             migrated_data, schema_migrated = self._migrate_document(data)
             validated = self._validate_values(migrated_data)
             config = Config.from_dict(validated)
+            profile = config.library_profile
+            if (
+                validated.get("copy_instead_of_move") is True
+                and profile is not None
+                and profile.transfer_mode == "move"
+            ):
+                # The app writes both the same way, so somebody edited one of them.
+                config.library_profile = profile.model_copy(update={"transfer_mode": "copy"})
+                config.copy_instead_of_move = True
+                config.migration_warnings.append(
+                    "The two transfer settings disagree; files are copied, not moved."
+                )
             rules_migrated = config.migrated_legacy_rules
             if rules_migrated and path == self.config_file:
                 self._backup_before_rule_migration()
@@ -864,7 +876,9 @@ class ConfigLoader:
                 profile = LibraryProfile.from_legacy(
                     source_directory=str(document.get("source_directory") or ""),
                     target_directory=str(document.get("target_directory") or ""),
-                    copy_instead_of_move=bool(document.get("copy_instead_of_move", False)),
+                    # Old versions always wrote the setting. Without it somebody
+                    # wrote the file by hand, and copying is what the guide says.
+                    copy_instead_of_move=bool(document.get("copy_instead_of_move", True)),
                 )
                 document["library_profile"] = profile.model_dump(mode="json")
                 version = 2
@@ -1032,8 +1046,15 @@ class ConfigLoader:
                 # type hint (TypeError). Catch exactly those so a genuinely
                 # unexpected bug surfaces instead of being silently swallowed.
                 log.warning("Ignoring bad env override %s=%r: %s", key, value, exc)
-                continue
+                if config_key != "copy_instead_of_move":
+                    continue
+                # Whoever set this wanted to decide what happens to the originals.
+                # A typing error must not be what removes them.
+                log.warning("Copying, because %s is neither true nor false", key)
+                coerced = True
             setattr(config, config_key, coerced)
+            if (provenance := f"{config_key}_provenance") in type_hints:
+                setattr(config, provenance, "custom")
         if any(
             key in os.environ
             for key in (
@@ -1055,6 +1076,10 @@ class ConfigLoader:
         return config
 
 
+_TRUE_WORDS = frozenset({"true", "1", "yes", "on"})
+_FALSE_WORDS = frozenset({"false", "0", "no", "off"})
+
+
 def _coerce_env_value(value: str, target_type: Any) -> Any:
     """Coerce a string env-var to the declared dataclass field type.
 
@@ -1074,13 +1099,17 @@ def _coerce_env_value(value: str, target_type: Any) -> Any:
         origin = get_origin(target_type)
 
     if target_type is bool:
-        return value.lower() in ("true", "1", "yes", "on")
+        word = value.strip().lower()
+        if word not in _TRUE_WORDS | _FALSE_WORDS:
+            raise ValueError("expected true or false")
+        return word in _TRUE_WORDS
     if target_type is int:
         return int(value)
     if target_type is float:
         return float(value)
     if origin is list:
-        # Comma-separated values for List[...] fields.
-        return [v.strip() for v in value.split(",") if v.strip()]
-    # str, Literal[...], and any other → keep as string.
-    return value
+        # Comma-separated values for lists of plain words.
+        words = [v.strip() for v in value.split(",") if v.strip()]
+        return TypeAdapter(target_type).validate_python(words)
+    # str and Literal[...]; anything structured is refused here.
+    return TypeAdapter(target_type).validate_python(value)

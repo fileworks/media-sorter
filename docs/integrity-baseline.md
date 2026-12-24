@@ -11,15 +11,15 @@ in `backend/tests/test_integrity_baseline.py`.
 | `FileSystemService.safe_copy` | Copy and copy-mode quarantine | Stages under a private name, hashes while reading and rereads the closed stage, applies source timestamps, then publishes atomically | Verified; equal-size corruption and interruption never reach the destination path |
 | `FileSystemService.safe_move` | Normal move and move-mode quarantine | Same-volume: link publication and a durable commit record before the source name is removed, through a protected handle on Windows and by atomic capture on macOS/Linux. Cross-volume: staged verified copy, then protected source removal on Windows; source retained on macOS/Linux | Verified; a failed source removal raises with `redundant_verified_copies` rather than losing either copy |
 | `SortingService._process_file` | Normal organization | Authorizes a byte-identical manifest action, journals it, then executes the verified transfer | Verified; the manifest and journal are readable by reconciliation |
-| `SortingService._quarantine*` | Unknown date, future date, junk, duplicate, already-in-destination, failed, corrupted | Routes through the same authorized executor with `kind: quarantine` | Verified; quarantine still has no durable restore relation |
-| `SortingService._process_file` | Image/video conversion | Creates another output, then unlinks the placed original | Conversion is post-placement and is not committed through a shared verified replacement protocol |
+| `SortingService._quarantine*` | Unknown date, future date, junk, duplicate, corrupted | Routes through the same authorized executor with `kind: quarantine` | Verified; quarantine still has no durable restore relation |
+| `SortingService._process_file` | Image/video conversion | Encodes a private candidate, retains the placed original in the quarantine, then publishes the candidate without replacing | The original is retained and recorded before the converted file appears |
 | `SortingService._process_file` / `_apply_rename` | Planned/post-conversion rename | Calls `Path.rename` directly | Rename is outside a manifest/journal boundary |
-| `MetadataService.set_creation_date` | EXIF date override | Rewrites embedded EXIF through `piexif` | Refused unless a reviewed profile authorizes `embedded_metadata`; media bytes change when it is |
-| `MetadataService.write_keywords` | JPEG and video tagging | Rewrites EXIF or remuxes to a temporary file and `os.replace`s the media | Embedded bytes change; replacement has no content/quality contract |
+| `MetadataService.set_creation_date` | EXIF date override | Writes a private copy with new EXIF, which then takes the place of the file | Refused unless a reviewed profile authorizes `embedded_metadata`; media bytes change when it is |
+| `MetadataService.write_keywords` | JPEG and video tagging | Writes a private copy with the keywords, which then takes the place of the file; the previous file is moved aside first and checked | Embedded bytes change; replacement has no content/quality contract |
 | `MetadataService.write_keywords` | PNG/HEIC/RAW tagging | Writes `<media-name>.xmp` | Sidecar is a separate filesystem mutation and is not journaled |
 | `SortingService._process_file` | Filesystem timestamp synchronization | Preserves the source atime/mtime; writes the extracted date only when `preserve_filesystem_timestamps` is off | Verified; requested and observed values are recorded per action |
-| `RepairService.repair_image` | In-place repair | Re-encodes to a temporary file and replaces the media | Refused unless a reviewed profile authorizes `repair`; content may still change when it is |
-| `RepairService.repair_video` | In-place repair | Remuxes to a temporary file and replaces the media | Container bytes change; no manifest or recovery journal |
+| `RepairService.repair_image` | In-place repair | Re-encodes a private copy, which then takes the place of the file; files with several pictures are refused | Refused unless a reviewed profile authorizes `repair`; content may still change when it is |
+| `RepairService.repair_video` | In-place repair | Remuxes a private copy with every stream, which then takes the place of the file | Container bytes change; no manifest or recovery journal |
 | `ConversionService` | Image/video conversion | Produces a collision-free derived file | Refused unless reviewed preservation *and* optimization profiles authorize it; validation and original retention are still delegated to the caller |
 
 There is currently no user-facing restore executor. Operation-history database records
@@ -69,7 +69,7 @@ Every transfer failure carries a stable `reason`, the `phase` it happened in, an
 | `source_removal_failed` | The destination is verified but the source could not be dropped | `redundant_verified_copies` |
 | `transfer_io_error` | An unmapped filesystem error; the raw errno is attached rather than guessed at | `source_retained` |
 
-Stage files are named `.<stem≤12>.ms-stage-<16 hex>.tmp` in the destination directory:
+Stage files are named `.<stem≤12>.ms-stage-<10 hex>-<8 hex>.tmp` in the destination directory:
 hidden, collision-free, and short enough that staging does not push a long destination
 path past the filesystem limit.
 

@@ -8,6 +8,10 @@ decision record. Missing private notes do not block ordinary work.
 
 | Date | Choice | Reason | Owning documentation |
 |---|---|---|---|
+| 2026-12-24 | When the transfer settings are unclear, files are copied | A trailing space in the environment variable, two settings that disagree or a short hand-written file selected Move and removed originals | [settings](settings-reference.md#essentials) |
+| 2026-12-24 | Starting a plan on the command line accepts its proposals | There is no Review there. The preview names every extra copy and says what happens to the originals; nothing is deleted | [headless](headless.md#cli-client) |
+| 2026-12-24 | A plan can be run for 24 hours, and a photo is transferred only with the content its plan saw | A changed photo or companion keeps its whole unit in place, because the reviewed decision was about other bytes | [state and recovery](state-and-recovery.md#saved-plans) |
+| 2026-12-24 | A repair or conversion that would lose pictures or tracks is refused | Rewriting a multi-page or animated file kept only its first picture, and a remux could drop streams | [preservation](preservation-guarantees.md) |
 | 2026-12-24 | Review asks only about the kinds of duplicates the settings look for | The catalog knows every set in the library. With detection off, its sets still blocked the run and could set photos aside | [duplicate review](duplicate-review.md#sets-with-nothing-to-do) |
 | 2026-12-24 | A copy is set aside only behind a file that is really kept, and only while its content is the reviewed one | Kept files are placed first. If one is missing, changed or fails, its copies stay where they are, because the review folder would otherwise hold the only good file. Size and date cannot show a rewrite that puts the old date back, so the plan carries the content hash the preview computed anyway. | [duplicate review](duplicate-review.md) |
 | 2026-12-24 | A stored comparison result is reused only while the change time of the file is the same | A tool can rewrite a photo and restore its date. Where the change time differs, the content is hashed again and the rest is kept. | [content identity](content-identity.md) |

@@ -211,6 +211,20 @@ class TestExpiry:
         assert store.load(plans[-1].plan_id).plan == plans[-1]
         assert store.purge_expired() == ()
 
+    @pytest.mark.parametrize("content", ["[]", "{", '{"expires_at": "2024-01-01T00:00:00"}'])
+    def test_an_old_file_that_is_no_plan_does_not_stop_the_clean_up(
+        self, store: PlanStore, tmp_path: Path, content: str
+    ) -> None:
+        plan = _plan(tmp_path)
+        store.save(plan)
+        foreign = store.path_for("foreign")
+        foreign.write_text(content, "utf8")
+        assert store.purge_expired() == ()
+        os.utime(foreign, (1e9, 1e9))
+
+        assert store.purge_expired() == ("foreign",)
+        assert store.load(plan.plan_id).plan == plan
+
     def test_an_interrupted_write_does_not_stay_forever(
         self, store: PlanStore, tmp_path: Path
     ) -> None:

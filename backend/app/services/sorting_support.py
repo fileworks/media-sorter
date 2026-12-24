@@ -33,7 +33,9 @@ from app.core.sort_plan import (
     FrozenSortAction,
     FrozenSortPlan,
     destination_still_as_planned,
+    matches_review,
     measure_destination,
+    source_fingerprint,
     stale_destination_error,
 )
 from app.services.ai.category_classifier_service import (
@@ -61,7 +63,7 @@ from app.services.extraction_service import DateExtractionService
 from app.services.junk_filter import classify_junk
 from app.services.operation_execution import OperationExecution
 from app.services.rule_engine_service import RuleEngineService
-from app.services.verified_transfer import TransferResult
+from app.services.verified_transfer import TransferResult, stream_sha256
 from app.utils.media_utils import is_video
 from app.utils.path_utils import sanitize_path_segment
 
@@ -231,7 +233,6 @@ def as_reviewed(match: DuplicateMatch, keeper: str | None) -> DuplicateMatch:
 _KEEPER_IS_SAFE = frozenset(
     {
         "success",
-        "kept_in_place",
         "already_in_destination",
         "junk",
         "unknown_date",
@@ -241,33 +242,63 @@ _KEEPER_IS_SAFE = frozenset(
 )
 
 
-def require_reviewed_content(
-    execution: OperationExecution | None, source: Path, content_sha256: str | None
-) -> None:
-    """Refuse a file whose bytes are not the ones Review decided about.
+def is_as_reviewed(
+    execution: OperationExecution | None, source: Path, content_sha256: str | None = None
+) -> bool:
+    """Whether the bytes of a file are still the ones Review decided about.
 
-    Size and date cannot show it: some editors put the old date back. A photo that
-    is unique by now would otherwise be set aside as a copy.
+    Size and date cannot show it: some editors put the old date back.
     """
-    action = execution.planned_action(source) if execution is not None else None
-    if (
-        action is not None
-        and action.content_sha256 is not None
-        and content_sha256 is not None
-        and action.content_sha256 != content_sha256
-    ):
-        raise PlanAuthorizationError(
-            "A planned source changed after preview; generate preview again.",
-            reason="source_changed",
-            source_path=str(source),
+    reviewed = execution.reviewed_file(source) if execution is not None else None
+    if reviewed is None:
+        return True
+    try:
+        if matches_review(reviewed, source_fingerprint(source), content_sha256):
+            return True
+        # Only the change time may differ, and that alone says little.
+        return (
+            content_sha256 is None
+            and reviewed.content_sha256 is not None
+            and stream_sha256(source)[0] == reviewed.content_sha256
         )
+    except OSError:
+        return False
 
 
-def require_keeper(source: Path, keeper: Path, outcome: str | None, *, exact: bool) -> None:
+def require_reviewed_content(
+    execution: OperationExecution | None,
+    source: Path,
+    content_sha256: str | None,
+    companions: Sequence[Path] = (),
+) -> None:
+    """Refuse a file that changed since Review, together with what travels with it.
+
+    A photo that is unique by now would otherwise be set aside as a copy. And a
+    unit whose edits changed would be split: the photo gone, its edits refused.
+    """
+    for path in (source, *companions):
+        if not is_as_reviewed(execution, path, content_sha256 if path is source else None):
+            raise PlanAuthorizationError(
+                "A planned source changed after preview; generate preview again.",
+                reason="source_changed",
+                source_path=str(path),
+            )
+
+
+def require_keeper(
+    source: Path,
+    keeper: Path,
+    outcome: str | None,
+    *,
+    exact: bool,
+    execution: OperationExecution | None = None,
+) -> None:
     """Set a copy aside only while the file it is a copy of is really kept."""
     if outcome is None:
         # Not part of this run, for example a file of the library itself.
         safe = same_content(source, keeper) if exact else keeper.is_file()
+    elif outcome == "kept_in_place":
+        safe = is_as_reviewed(execution, keeper)
     else:
         safe = outcome in _KEEPER_IS_SAFE
     if not safe:

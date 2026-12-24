@@ -279,8 +279,9 @@ def analyze(ctx: click.Context) -> None:
 
 
 @cli.command()
+@click.option("--all", "show_all", is_flag=True, help="List every file, not the first 20.")
 @click.pass_context
-def preview(ctx: click.Context) -> None:
+def preview(ctx: click.Context, show_all: bool) -> None:
     """Show a dry-run preview of what the sort would do."""
     client: APIClient = ctx.obj["client"]
     task_id: str | None = None
@@ -288,7 +289,7 @@ def preview(ctx: click.Context) -> None:
         task_id = client.start_preview()
         envelope = _poll_operation(client, "preview", task_id)
         result = envelope.get("result") or {}
-        click.echo(format_preview(result))
+        click.echo(format_preview(result, limit=None if show_all else 20))
         _show_partial(envelope)
         if result.get("plan_id"):
             click.echo("\nRun exactly this plan:")
@@ -308,7 +309,7 @@ def preview(ctx: click.Context) -> None:
 
 
 @cli.command()
-@click.argument("root", type=click.Path(path_type=Path, exists=True, file_okay=False))
+@click.argument("root")
 @click.option("--subtree", default=None, help="Audit only this relative subtree.")
 @click.option("--date-from", default=None, help="Earliest capture date (YYYY-MM-DD).")
 @click.option("--date-to", default=None, help="Latest capture date (YYYY-MM-DD).")
@@ -323,18 +324,21 @@ def preview(ctx: click.Context) -> None:
 @click.pass_context
 def audit(
     ctx: click.Context,
-    root: Path,
+    root: str,
     subtree: str | None,
     date_from: str | None,
     date_to: str | None,
     sample_proportion: float,
 ) -> None:
-    """Read-only integrity audit of an existing organized library."""
+    """Read-only integrity audit of an existing organized library.
+
+    ROOT is a folder as the backend sees it; inside Docker that is /media/dest.
+    """
     client: APIClient = ctx.obj["client"]
     task_id: str | None = None
     try:
         task_id = client.start_audit(
-            str(root),
+            str(Path(root).resolve()) if Path(root).is_dir() else root,
             subtree=subtree,
             date_from=date_from,
             date_to=date_to,
@@ -505,22 +509,27 @@ def report() -> None:
 @click.option(
     "--output", "-o", default=None, help="Output file path (default: stdout)."
 )
+@click.option("--force", is_flag=True, help="Replace the output file if it exists.")
 @click.pass_context
 def report_export(
-    ctx: click.Context, operation_id: str, fmt: str, output: str | None
+    ctx: click.Context, operation_id: str, fmt: str, output: str | None, force: bool
 ) -> None:
     """Export a historical operation report as JSON or CSV."""
     client: APIClient = ctx.obj["client"]
     try:
         content = client.export_report(operation_id, fmt)
         if output:
-            Path(output).write_bytes(content)
+            with Path(output).open("wb" if force else "xb") as file:
+                file.write(content)
             click.echo(f"✓ Report saved to {output}")
         elif sys.stdout.isatty():
             click.echo(content.decode())
         else:
             # A redirected report is data: keep its bytes, whatever the code page.
             click.echo(content, nl=False)
+    except FileExistsError:
+        click.echo(f"Error: {output} already exists; --force replaces it.", err=True)
+        sys.exit(1)
     except Exception as exc:
         click.echo(f"Error: {exc}", err=True)
         sys.exit(1)
@@ -579,6 +588,16 @@ def _show_partial(envelope: dict[str, Any]) -> None:
     )
 
 
+def _is_complete(report: dict[str, Any]) -> bool:
+    """Whether every reviewed file, with what belongs to it, got where it should."""
+    return (
+        report.get("outcome") not in ("partial", "failed", "cancelled")
+        and not report.get("failed")
+        and not report.get("incomplete_units")
+        and not report.get("partial")
+    )
+
+
 def _watch_task(client: APIClient, task_id: str) -> None:
     """Poll the task and print live progress until it finishes."""
     try:
@@ -592,7 +611,7 @@ def _watch_task(client: APIClient, task_id: str) -> None:
                 click.echo("")
                 if data["status"] == "completed":
                     report_data = client.get_sorting_report(task_id)
-                    complete = not report_data.get("failed")
+                    complete = _is_complete(report_data)
                     click.echo(
                         "✓ Sort completed successfully."
                         if complete
@@ -615,6 +634,7 @@ def _watch_task(client: APIClient, task_id: str) -> None:
     except KeyboardInterrupt:
         click.echo("\nInterrupted. Sort continues in the background.")
         click.echo(f"  Check status: {COMMAND} sort status {task_id}")
+        sys.exit(130)
 
 
 if __name__ == "__main__":

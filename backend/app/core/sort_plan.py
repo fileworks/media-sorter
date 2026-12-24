@@ -36,6 +36,7 @@ from app.core.integrity import MutationActionKind, SourceEffect
 from app.core.media_units import primary_rank
 from app.core.paths import path_identity_key
 from app.core.provenance import OutcomeProvenance
+from app.utils.change_time import change_time_ns
 from app.utils.path_utils import is_windows_system_directory
 
 PlannedDisposition = Literal[
@@ -85,16 +86,12 @@ PLANNED_QUARANTINE_STATUSES = frozenset(
 
 
 def source_fingerprint(path: Path) -> str:
-    """Versioned non-destructive hint used only to detect preview drift."""
-    return _fingerprint_of(path.stat())
+    """What the file system says about a file, to notice a change after preview.
 
-
-def _fingerprint_of(observed: os.stat_result) -> str:
-    return (
-        "v2:cache_hint:"
-        f"{observed.st_size}:{observed.st_mtime_ns}:"
-        f"{getattr(observed, 'st_ctime_ns', 0)}:{observed.st_ino}"
-    )
+    The change time comes last. It also moves when only a name or an attribute
+    changed, so on its own it does not prove other content.
+    """
+    return measured_identity(path)[0]
 
 
 def measured_identity(path: Path) -> tuple[str, int]:
@@ -109,7 +106,23 @@ def measured_identity(path: Path) -> tuple[str, int]:
     had simply written down a size nobody measured.
     """
     observed = path.stat()
-    return _fingerprint_of(observed), observed.st_size
+    fingerprint = (
+        f"v3:{observed.st_size}:{observed.st_mtime_ns}:{observed.st_ino}:{change_time_ns(path)}"
+    )
+    return fingerprint, observed.st_size
+
+
+def _changes_are_visible(fingerprint: str) -> bool:
+    """Whether the fingerprint shows a change behind a restored modification time."""
+    return not fingerprint.endswith(":0")
+
+
+def _reviewed_content(path: Path, fingerprint: str, known: object) -> str | None:
+    """The digest to bind a file to: always there when nothing else shows a change."""
+    if isinstance(known, str) or _changes_are_visible(fingerprint):
+        return known if isinstance(known, str) else None
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
 #: Tokens of a destination that does not exist, for contents and for shape.
@@ -295,7 +308,8 @@ class FrozenSortAction(BaseModel):
     #: never runs the model again. ``None``: tagging was off for this file, or
     #: the plan predates reviewed tags; either way no AI tag is written.
     ai_tags: tuple[str, ...] | None = None
-    #: The content Review decided about. Optional for old plans and companions.
+    #: The content Review decided about. Without one, `source_fingerprint` alone
+    #: shows a change, which is why it is always set where that shows too little.
     content_sha256: str | None = None
 
     @property
@@ -336,6 +350,37 @@ class PlannedNoAction(BaseModel):
     covered_by: str | None = None
     #: The place this file would have had. Copies set aside for it mirror this.
     would_be_destination_path: str | None = None
+    #: What Review saw. Copies are set aside behind this file, so it has to be the
+    #: same one during the run. Optional for old plans.
+    source_fingerprint: str | None = None
+    content_sha256: str | None = None
+
+
+def matches_review(
+    reviewed: FrozenSortAction | PlannedNoAction, current: str, content_sha256: str | None = None
+) -> bool:
+    """Whether a file with the *current* fingerprint is still the reviewed one.
+
+    A digest settles it. Without one every recorded fact has to be the same.
+    """
+    if content_sha256 is not None and reviewed.content_sha256 is not None:
+        return content_sha256 == reviewed.content_sha256
+    if reviewed.source_fingerprint is None:
+        return True
+    return reviewed.source_fingerprint == current and _changes_are_visible(current)
+
+
+def may_transfer(reviewed: FrozenSortAction, current: str) -> bool:
+    """Whether a file with the *current* fingerprint may be handed to the transfer.
+
+    An action with a digest binds the transfer to it. There a different change time
+    alone, for example from a new second name, does not matter: the transfer reads
+    the content anyway and refuses any other.
+    """
+    if matches_review(reviewed, current):
+        return True
+    known = reviewed.source_fingerprint.rpartition(":")[0]
+    return reviewed.content_sha256 is not None and known == current.rpartition(":")[0]
 
 
 class FrozenSortImpact(BaseModel):
@@ -403,11 +448,9 @@ def clean_reviewed_tags(tags: Sequence[str]) -> tuple[str, ...]:
 class ReviewedSet(BaseModel):
     """One duplicate set, and which copy Review decided to keep.
 
-    Set-level rather than hash-keyed because the swap needs both sides. Nothing
-    in a frozen action carries a content hash — `source_fingerprint` is a cache
-    hint (size, mtime, ctime, inode), deliberately not proof of content — so
+    Set-level rather than hash-keyed because the swap needs both sides:
     `{sha256: path}` could name the winner but never the losers whose actions
-    have to change with it.
+    have to change with it, and a set of similar files has no common hash.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -797,6 +840,8 @@ class _PlanDraft:
             reason="already_in_destination",
             covered_by=str(found),
             would_be_destination_path=str(proposed),
+            source_fingerprint=primary.source_fingerprint,
+            content_sha256=primary.content_sha256,
         )
         return True
 
@@ -1101,6 +1146,8 @@ def _leave_unique_files(draft: _PlanDraft, primary_indices: Sequence[int]) -> li
                 source_path=action.source_path,
                 reason="keep_in_place",
                 would_be_destination_path=str(own),
+                source_fingerprint=action.source_fingerprint,
+                content_sha256=action.content_sha256,
             )
         )
     return left
@@ -1283,6 +1330,9 @@ def build_frozen_sort_plan(
             )
             provenance = item.get("provenance")
             planned_fingerprint, measured_size = measured_identity(source_path)
+            content_sha256 = _reviewed_content(
+                source_path, planned_fingerprint, item.get("content_sha256")
+            )
             actions.append(
                 FrozenSortAction(
                     source_path=str(source_path),
@@ -1338,7 +1388,7 @@ def build_frozen_sort_plan(
                         if isinstance(item.get("ai_tags"), list)
                         else None
                     ),
-                    content_sha256=item.get("content_sha256"),
+                    content_sha256=content_sha256,
                 )
             )
         for companion in item.get("companions") or []:
@@ -1355,6 +1405,7 @@ def build_frozen_sort_plan(
             source_path = Path(str(companion_source))
             try:
                 companion_fingerprint, companion_size = measured_identity(source_path)
+                companion_content = _reviewed_content(source_path, companion_fingerprint, None)
             except OSError:
                 # A scan and a preview are not the same instant. A sidecar that
                 # went in between is one companion the run cannot place, not a
@@ -1383,6 +1434,7 @@ def build_frozen_sort_plan(
                         else None
                     ),
                     would_be_destination_path=str(companion_destination),
+                    content_sha256=companion_content,
                     keeper_path=(
                         str(item["duplicate_of"])
                         if status == "duplicate" and item.get("duplicate_of") is not None
@@ -1442,11 +1494,18 @@ def _planned_no_action(item: dict[str, Any], status: str) -> PlannedNoAction:
     if covered_by is not None and item.get("covered_by") == "reference":
         reason = "already_in_reference"
     would_be = item.get("would_be_destination")
+    source = Path(str(item["source"]))
+    fingerprint = content = None
+    with contextlib.suppress(OSError):
+        fingerprint = source_fingerprint(source)
+        content = _reviewed_content(source, fingerprint, item.get("content_sha256"))
     return PlannedNoAction(
-        source_path=str(item["source"]),
+        source_path=str(source),
         reason=reason,
         covered_by=str(covered_by) if covered_by is not None else None,
         would_be_destination_path=str(would_be) if would_be is not None else None,
+        source_fingerprint=fingerprint,
+        content_sha256=content,
     )
 
 
@@ -1499,7 +1558,7 @@ class FrozenPlanGuard:
                 source_path=str(source),
                 destination_path=str(destination),
             )
-        if planned.source_fingerprint != candidate.source_fingerprint:
+        if not may_transfer(planned, candidate.source_fingerprint):
             raise PlanAuthorizationError(
                 "A planned source changed after preview; generate preview again.",
                 reason="source_changed",

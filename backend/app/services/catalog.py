@@ -43,6 +43,7 @@ from app.core.catalog_schema import (
 )
 from app.core.duplicate_plans import AiProvenance
 from app.core.logging_config import get_logger
+from app.utils.change_time import change_time_ns
 
 logger = get_logger(__name__)
 
@@ -103,13 +104,14 @@ class ObservedFile:
     @classmethod
     def from_path(cls, path: Path, root: Path) -> ObservedFile:
         observed = path.stat()
+        changed, sample = change_evidence(path)
         return cls(
             relative_path=str(path.relative_to(root)),
             size_bytes=observed.st_size,
             mtime_ns=observed.st_mtime_ns,
-            ctime_ns=getattr(observed, "st_ctime_ns", None),
+            ctime_ns=changed,
             file_identity=str(observed.st_ino) if observed.st_ino else None,
-            sample_sha256=bounded_sample_sha256(path) if os.name == "nt" else None,
+            sample_sha256=sample,
         )
 
 
@@ -1206,6 +1208,12 @@ def _to_record(row: sqlite3.Row) -> FileRecord:
             None if row["primary_relative_path"] is None else str(row["primary_relative_path"])
         ),
     )
+
+
+def change_evidence(path: Path) -> tuple[int | None, str | None]:
+    """The change time of a file, or a sample of its bytes where none is known."""
+    changed = change_time_ns(path)
+    return (changed, None) if changed else (None, bounded_sample_sha256(path))
 
 
 def bounded_sample_sha256(path: Path, *, sample_bytes: int = 4096) -> str:

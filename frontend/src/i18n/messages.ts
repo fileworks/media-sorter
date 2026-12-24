@@ -495,6 +495,8 @@ export const en = {
   "sort.refused.space": "Not enough space on {path}: {needed} needed, {free} free.",
   "sort.refused.crossVolumeMove":
     "On this system, files can only be moved safely within one drive. Choose Copy and create a new preview.",
+  "sort.refused.conversionAcrossDrives":
+    "On this system, files can only be converted when the destination is on the same drive as MediaSorter's own data. Turn conversion off and create a new preview.",
   "sort.refused.outdated":
     "Something changed since the preview. Create a new one, then start the run.",
   "sort.refused.recoveryInProgress":
@@ -2265,6 +2267,8 @@ export const de: Record<MessageKey, string> = {
   "sort.refused.space": "Zu wenig Platz auf {path}: {needed} nötig, {free} frei.",
   "sort.refused.crossVolumeMove":
     "Auf diesem System lassen sich Dateien nur innerhalb eines Laufwerks sicher verschieben. Wähle Kopieren und erstelle eine neue Vorschau.",
+  "sort.refused.conversionAcrossDrives":
+    "Auf diesem System lassen sich Dateien nur umwandeln, wenn das Ziel auf demselben Laufwerk liegt wie die Daten von MediaSorter. Schalte die Umwandlung aus und erstelle eine neue Vorschau.",
   "sort.refused.outdated":
     "Seit der Vorschau hat sich etwas geändert. Erstelle eine neue und starte dann.",
   "sort.refused.recoveryInProgress":

@@ -102,6 +102,13 @@ class StoredPlan:
     def is_expired(self, *, now: datetime | None = None) -> bool:
         return (now or utc_now()) >= self.expires_at
 
+    def require_current(self, *, now: datetime | None = None) -> None:
+        if self.is_expired(now=now):
+            raise PlanExpiredError(
+                f"the reviewed plan expired at {self.expires_at.isoformat()}; "
+                "generate and review a new preview."
+            )
+
     def is_purgeable(self, *, now: datetime | None = None) -> bool:
         """Past even the diagnostic window, so nothing is lost by removing it."""
         return (now or utc_now()) >= self.expires_at + DIAGNOSTIC_RETENTION
@@ -111,9 +118,12 @@ def _parse_timestamp(value: Any, field: str) -> datetime:
     if not isinstance(value, str):
         raise InvalidPlanStoreError(f"{field} is missing or not a string")
     try:
-        return datetime.fromisoformat(value)
+        moment = datetime.fromisoformat(value)
     except ValueError as exc:
         raise InvalidPlanStoreError(f"{field} is not a valid timestamp: {value!r}") from exc
+    if moment.tzinfo is None:
+        raise InvalidPlanStoreError(f"{field} names no time zone: {value!r}")
+    return moment
 
 
 class PlanStore:
@@ -262,11 +272,7 @@ class PlanStore:
             preview_result=preview_result,
             review_state=review_state,
         )
-        if stored.is_expired(now=now):
-            raise PlanExpiredError(
-                f"the reviewed plan expired at {expires_at.isoformat()}; "
-                "generate and review a new preview."
-            )
+        stored.require_current(now=now)
         self._known_plans[plan_id] = (plan.config_fingerprint, expires_at)
         return stored
 
@@ -356,10 +362,13 @@ class PlanStore:
     def _past_retention(path: Path, moment: datetime) -> bool:
         try:
             envelope = json.loads(path.read_text(encoding="utf-8"))
-            expires_at = _parse_timestamp(envelope.get("expires_at"), "expires_at")
-        except (OSError, ValueError, InvalidPlanStoreError):
+            expires_at = _parse_timestamp(envelope["expires_at"], "expires_at")
+            return moment >= expires_at + DIAGNOSTIC_RETENTION
+        except OSError:
             return False
-        return moment >= expires_at + DIAGNOSTIC_RETENTION
+        except (KeyError, TypeError, ValueError, InvalidPlanStoreError):
+            # Not a plan of this app. The date of the file already says it is old.
+            return True
 
     def _quarantine(self, path: Path, reason: str) -> None:
         """Move an unreadable plan aside. It is evidence, not litter."""

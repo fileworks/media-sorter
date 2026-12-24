@@ -256,4 +256,6 @@ def test_an_event_is_json_serializable_for_every_surface() -> None:
     payload = event.model_dump_json()
 
     assert "act_1" in payload
-    assert hashlib.sha256(b"a.jpg").hexdigest()[:12] in payload
+    assert "<root1>" in payload
+    # The plain hash of a counted camera name could be looked up.
+    assert hashlib.sha256(b"a.jpg").hexdigest()[:12] not in payload

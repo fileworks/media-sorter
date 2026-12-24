@@ -165,6 +165,14 @@ class TestSimilarMedia:
         known = {group.group_id for group in review_routes._current_groups(container)}  # noqa: SLF001
         assert set(listed) <= known
 
+    def test_a_cursor_does_not_outlive_the_video_threshold(self, container: Any) -> None:
+        """The request names only the distance for photos; the one for videos is a setting."""
+        cursor = _page(container, kind="similar", limit=1, max_distance=2).next_cursor
+        container.config.duplicate_perceptual_threshold = 88
+
+        with pytest.raises(CursorError, match="different list"):
+            _page(container, kind="similar", limit=1, max_distance=2, cursor=cursor)
+
 
 class TestACursorIsRefusedRatherThanReinterpreted:
     def test_a_cursor_from_a_different_kind_is_refused(self, container: object) -> None:

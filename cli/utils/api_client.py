@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import os
 import time
 import uuid
@@ -33,6 +34,14 @@ class APIClientError(RuntimeError):
         super().__init__(f"{message}{suffix}")
 
 
+def _is_this_computer(url: str) -> bool:
+    host = httpx.URL(url).host
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return host == "localhost" or host.endswith(".localhost")
+
+
 class APIClient:
     """Synchronous wrapper around the MediaSorter REST API."""
 
@@ -57,6 +66,9 @@ class APIClient:
             base_url=self.base_url,
             timeout=timeout,
             headers=headers,
+            # A proxy from the environment would get the capability of a server on
+            # this computer, and with it every path in the answers.
+            trust_env=not _is_this_computer(self.base_url),
         )
 
     def _request(

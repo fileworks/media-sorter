@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 
 from app.services.catalog import MediaCatalog, ObservedFile
-from app.services.catalog_duplicates import CatalogDuplicateIndex
+from app.services.catalog_duplicates import CatalogDuplicateIndex, SignaturePool
 from app.services.duplicate_grouping import burst_groups, exact_groups, similar_groups
 
 
@@ -157,6 +157,25 @@ class TestSimilarGroups:
             )
             == []
         )
+
+    def test_many_identical_files_are_compared_once(
+        self, catalog: MediaCatalog, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        for number in range(50):
+            add(catalog, "input", f"{number}.jpg", sha256="1" * 64, signature="f" * 16)
+        add(catalog, "input", "other.jpg", sha256="2" * 64, signature="0" * 16)
+        asked: list[int] = []
+        within = SignaturePool.within
+
+        def counted(self: SignaturePool, position: int, distance: int) -> list[tuple[int, int]]:
+            asked.append(position)
+            return within(self, position, distance)
+
+        monkeypatch.setattr(SignaturePool, "within", counted)
+        index = CatalogDuplicateIndex(catalog)
+
+        assert list(similar_groups(catalog, index, max_distance=3, roles=("input",))) == []
+        assert len(asked) == 2
 
     def test_a_file_is_only_used_as_a_seed_once(self, catalog: MediaCatalog) -> None:
         base = int("ffffffffffffffff", 16)

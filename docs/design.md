@@ -1,7 +1,8 @@
 # MediaSorter — Design Notes
 
 Informal notes on how this is put together and *why*. For the exact API shapes, open the
-live OpenAPI docs at `http://127.0.0.1:<port>/api/docs` while the app is running. For
+OpenAPI docs of a [development server](development.md); every request, also to `/api/docs`,
+needs the capability of that launch. For
 the day-to-day workflow, see [development.md](development.md).
 
 ## The shape of the thing
@@ -13,9 +14,9 @@ Tauri shell (Rust)  ──spawns──▶  FastAPI backend (Python)  ──▶  
 
 It's a desktop app, but internally it's a tiny client/server. The Rust shell (Tauri) is
 mostly a launcher — it picks a free port, starts the PyInstaller-frozen Python backend
-on it, and tells the React frontend where to find it via `invoke("get_api_port")`. The
+on it, and tells the React frontend where to find it via `invoke("get_api_session")`. The
 UI then talks to the backend over plain HTTP plus a WebSocket for the live log stream.
-No port is ever hardcoded.
+The app itself never uses a fixed port; only a development build falls back to 8000.
 
 The interface presents one four-stop workflow: **Folders → Rules → Review → Run**, typed
 in `frontend/src/lib/stageModel.ts`. Folders owns typed roots and the non-mutating scan.
@@ -86,7 +87,7 @@ are always diagnosable:
 | Linux | `${XDG_STATE_HOME:-~/.local/state}/MediaSorter/log/` |
 
 The Rust shell writes `mediasort.log`; the Python backend writes `backend.log`. The Rust
-log rotates at 2 MB with one backup. The backend JSON log rotates at 5 MiB with three
+log rotates at 2 MB with five backups. The backend JSON log rotates at 5 MiB with three
 backups plus the active file (about 20 MiB maximum); inability to create the backend
 file never blocks startup.
 
@@ -102,8 +103,7 @@ place, and services are trivial to swap in tests.
 
 `backend/app/services/` — lazy singletons in `core/bootstrap.py`, pulled from the
 container by `api/deps.py`, never constructed by a route. The list is not reproduced
-here: it was written when there were twelve and there are now fifty- nine, and a stale
-inventory is worse than no inventory. `ls` is accurate.
+here, because a stale inventory is worse than none. `ls` is accurate.
 
 Two rules hold across all of them:
 
@@ -117,8 +117,8 @@ Two rules hold across all of them:
 ## Locale ownership
 
 `Config.language` (`en | de`) is captured by each operation when it starts, so a run
-never mixes languages mid-flight. Changing it affects the interface at once and the
-*next* operation.
+never mixes languages mid-flight. Changing it affects the *next* operation. The EN/DE
+switch of the interface is separate and stored per device.
 
 | Side | Owns |
 |---|---|
@@ -144,9 +144,8 @@ filename, size and resolution conditions, always evaluated against the
   reserved names are rejected. Quarantine and duplicate destinations bypass
   routes entirely.
 - Preview and sort share one pure destination plan and one collision reservation
-  (`_001`, `_002`, …). Preview is non-mutating and AI-free, which makes
-  destination files created *after* preview the single intentional parity gap:
-  sort takes the next safe name and reports where the file actually went.
+  (`_001`, `_002`, …). Preview is non-mutating. A destination that changed after the
+  preview is refused, so a run never uses a name nobody reviewed.
 
 Unversioned tag rules migrate locally with stable IDs and sequential priorities, after
 copying the original to `config.pre-rules-v1*.json` — the rollback path. Malformed
@@ -155,8 +154,8 @@ future versions are left alone.
 
 ## AI content tagging
 
-Opt-in (`ai_tagging_enabled`), sort-path only — preview stays AI-free rather than burn
-CPU on a dry run. Best-effort throughout: a missing model logs a warning and yields no
+Opt-in (`ai_tagging_enabled`). The preview runs the model and proposes tags; the run writes
+the reviewed ones without asking the model again. Best-effort throughout: a missing model logs a warning and yields no
 tags instead of failing the sort. Media remains local; there is no cloud tagger.
 
 The local model sits behind one `AITagger` interface with a `build_tagger(config)` factory

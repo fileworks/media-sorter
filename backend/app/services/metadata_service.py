@@ -11,9 +11,9 @@ from xml.sax.saxutils import escape
 
 from app.core.logging_config import get_logger
 from app.services.conversion_publication import ConversionPublicationError, promote_no_clobber
+from app.services.safe_rewrite import rewrite
 from app.utils.ffmpeg_utils import run_ffprobe_json, stream_inventory
 from app.utils.media_utils import is_video
-from app.utils.safe_rewrite import private_candidate, swap_in
 
 logger = get_logger(__name__)
 
@@ -29,9 +29,15 @@ _MOV_LIKE_EXTENSIONS = {".mp4", ".mov", ".m4v", ".m4a"}
 def _insert_exif(path: Path, exif: bytes) -> None:
     import piexif
 
-    with private_candidate(path) as candidate:
-        piexif.insert(exif, str(path), str(candidate))
-        swap_in(candidate, path)
+    with rewrite(path) as new:
+        piexif.insert(exif, str(path), str(new.candidate))
+        new.publish()
+
+
+def _holds_keywords(path: Path, joined: str) -> bool:
+    data = run_ffprobe_json(path, "format_tags", timeout=30) or {}
+    tags = (data.get("format") or {}).get("tags") or {}
+    return any(name.lower() == "keywords" and value == joined for name, value in tags.items())
 
 
 class MetadataService:
@@ -132,7 +138,8 @@ class MetadataService:
         """Write a ``keywords`` metadata tag to a video via an ffmpeg remux."""
         joined = ",".join(keywords)
         try:
-            with private_candidate(path) as tmp:
+            with rewrite(path) as new:
+                tmp = new.candidate
                 cmd = ["ffmpeg", "-v", "error", "-i", str(path)]
                 # Without a map ffmpeg keeps one stream of each kind and drops the rest.
                 cmd += ["-map", "0", "-copy_unknown", "-map_metadata", "0", "-c", "copy"]
@@ -151,7 +158,11 @@ class MetadataService:
                 if before is None or after is None or before - after:
                     logger.warning("Video keywords would lose a stream", path=str(path))
                     return False
-                swap_in(tmp, path)
+                if not _holds_keywords(tmp, joined):
+                    # AVI and MPEG-TS accept the option and drop the tag.
+                    logger.info("This video format cannot hold keywords", path=str(path))
+                    return False
+                new.publish()
             logger.debug("Embedded keywords in video", path=str(path), count=len(keywords))
             return True
         except (subprocess.TimeoutExpired, OSError) as exc:

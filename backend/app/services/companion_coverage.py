@@ -126,20 +126,30 @@ def existing_placement(
 
     if holds(planned):
         return planned
-    # The first suffix is checked even when the plain name is free again.
-    first = planned.with_name(f"{planned.stem}_001{planned.suffix}")
-    if not planned.exists() and not first.exists():
-        return None
     # A deleted file leaves a gap, so the names are listed instead of counted.
-    pattern = re.compile(
-        re.escape(planned.stem) + r"_\d{3,}" + re.escape(planned.suffix), flags=re.IGNORECASE
-    )
     try:
-        with os.scandir(planned.parent) as entries:
-            names = sorted(entry.name for entry in entries if pattern.fullmatch(entry.name))
+        numbered = _numbered_names(planned.parent, planned.parent.stat().st_mtime_ns)
     except OSError:
         return None
+    names = numbered.get(planned.name.casefold(), ())
     return next((path for name in names if holds(path := planned.with_name(name))), None)
+
+
+@lru_cache(maxsize=64)
+def _numbered_names(folder: Path, _changed: int) -> dict[str, list[str]]:
+    """The names like ``photo_002.jpg`` in a folder, by the name without the number.
+
+    A review folder can hold thousands of files, and every one of them asks.
+    """
+    numbered: dict[str, list[str]] = {}
+    with os.scandir(folder) as entries:
+        for entry in entries:
+            if match := re.fullmatch(r"(.+)_\d{3,}(\.[^.]*)?", entry.name):
+                plain = f"{match[1]}{match[2] or ''}".casefold()
+                numbered.setdefault(plain, []).append(entry.name)
+    for names in numbered.values():
+        names.sort()
+    return numbered
 
 
 def known_placement(source: Path, planned: Path, companions: Sequence[Path] = ()) -> Path | None:

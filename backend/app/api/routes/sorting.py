@@ -1,8 +1,9 @@
 """Sorting routes — start, status, cancel, and report."""
 
 import asyncio
+import contextlib
 import sys
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
@@ -41,6 +42,7 @@ from app.core.sort_plan import (
     ReviewedTags,
     destination_shape,
     destination_still_as_planned,
+    may_transfer,
     source_fingerprint,
     stale_destination_error,
 )
@@ -88,6 +90,13 @@ def _volume_of(folder: Path) -> int | None:
         return None
 
 
+def _nearest_volume(folder: Path) -> int | None:
+    """The volume of a folder, or of the parent it would be created in."""
+    while (volume := _volume_of(folder)) is None and folder != folder.parent:
+        folder = folder.parent
+    return volume
+
+
 def _bytes_written(actions: Sequence[FrozenSortAction], target: Path) -> int:
     """What the transfers themselves add to the destination volume.
 
@@ -104,8 +113,7 @@ def _bytes_written(actions: Sequence[FrozenSortAction], target: Path) -> int:
 
 def _folders_on_volume_of(target: Path, actions: Sequence[FrozenSortAction]) -> set[Path]:
     """The source folders a move into *target* can leave without copying."""
-    while (destination := _volume_of(target)) is None and target != target.parent:
-        target = target.parent
+    destination = _nearest_volume(target)
     return {
         folder
         for folder in {Path(action.source_path).parent for action in actions}
@@ -118,10 +126,30 @@ def _refuse_unsafe_moves(target_directory: str, plan: FrozenSortPlan) -> None:
 
     Only Windows can protect a finished copy on another volume while its source is
     deleted. Elsewhere the run would copy everything, keep every source and count
-    each file as failed.
+    each file as failed. A conversion moves too, also in a run that copies: the
+    original it replaces goes from the destination to the app's own store.
     """
     if sys.platform == "win32":
         return
+    store = store_for_state_root(resolve_app_paths().data_dir).root
+    converted = [
+        item
+        for item in plan.actions
+        if item.disposition == "sort" and item.destination_path != item.reviewed_destination_path
+    ]
+    if converted and _nearest_volume(store) != _nearest_volume(Path(target_directory)):
+        raise ConflictError(
+            "On this system files can only be converted when the destination is on the "
+            "drive of MediaSorter's own data; turn conversion off and generate the "
+            "preview again.",
+            details={
+                "reason": "conversion_across_volumes",
+                "plan_id": plan.plan_id,
+                "files": len(converted),
+                "destination": target_directory,
+                "store": str(store),
+            },
+        )
     moved = [item for item in plan.actions if item.source_effect == "remove_after_verification"]
     same_volume = _folders_on_volume_of(Path(target_directory), moved)
     crossing = [item for item in moved if Path(item.source_path).parent not in same_volume]
@@ -292,9 +320,11 @@ def _recovered_scope(container: Any, plan_id: str, snapshot: dict[str, Any]) -> 
     return scope
 
 
-def _recover_plan(container: Any, plan_id: str) -> PlanRecoveryResponse:
+@contextlib.contextmanager
+def _plan_refusals(plan_id: str) -> Iterator[None]:
+    """Turn what the plan store says into the answer the interface understands."""
     try:
-        stored = container.preview_service.stored_plan(plan_id)
+        yield
     except PlanExpiredError as exc:
         raise ConflictError(
             "The reviewed plan expired; generate preview again.",
@@ -310,6 +340,22 @@ def _recover_plan(container: Any, plan_id: str) -> PlanRecoveryResponse:
             "The reviewed plan is no longer available; generate preview again.",
             details={"reason": "missing_plan", "plan_id": plan_id},
         ) from exc
+
+
+def _executable_plan(container: Any, plan_id: str) -> FrozenSortPlan:
+    with _plan_refusals(plan_id):
+        plan: FrozenSortPlan | None = container.preview_service.frozen_plan(plan_id)
+    if plan is None:
+        raise ConflictError(
+            "The reviewed plan is no longer available; generate preview again.",
+            details={"reason": "missing_plan", "plan_id": plan_id},
+        )
+    return plan
+
+
+def _recover_plan(container: Any, plan_id: str) -> PlanRecoveryResponse:
+    with _plan_refusals(plan_id):
+        stored = container.preview_service.stored_plan(plan_id)
     plan = stored.plan
     if stored.preview_result is None:
         raise ConflictError(
@@ -355,7 +401,7 @@ def _recover_plan(container: Any, plan_id: str) -> PlanRecoveryResponse:
                 "The reviewed plan is stale because a source is unavailable.",
                 details={"reason": "stale_recovery", "plan_id": plan_id},
             ) from exc
-        if current != action.source_fingerprint:
+        if not may_transfer(action, current):
             raise ConflictError(
                 "The reviewed plan is stale because a source changed.",
                 details={"reason": "stale_recovery", "plan_id": plan_id},
@@ -426,12 +472,7 @@ async def plan_impact(container: ContainerDep, body: PlanImpactRequest) -> Froze
 
 
 def _resolved_review_plan(container: Any, body: PlanImpactRequest) -> FrozenSortPlan:
-    plan: FrozenSortPlan | None = container.preview_service.frozen_plan(body.plan_id)
-    if plan is None:
-        raise ConflictError(
-            "The reviewed plan is no longer available; generate preview again.",
-            details={"reason": "missing_plan", "plan_id": body.plan_id},
-        )
+    plan = _executable_plan(container, body.plan_id)
     scoped = apply_run_scope(container.config, body.excluded_roots)
     if plan.config_fingerprint != config_fingerprint(scoped.config):
         raise ConflictError(
@@ -510,14 +551,7 @@ async def start_sorting(
     if request.plan_id is not None:
         # Off the event loop: a large plan is parsed here, and deciding sets reads
         # the copies an earlier run left. The window would freeze meanwhile.
-        frozen_plan = await asyncio.to_thread(
-            container.preview_service.frozen_plan, request.plan_id
-        )
-        if frozen_plan is None:
-            raise ConflictError(
-                "The reviewed plan is no longer available; generate preview again.",
-                details={"reason": "missing_plan", "plan_id": request.plan_id},
-            )
+        frozen_plan = await asyncio.to_thread(_executable_plan, container, request.plan_id)
         if frozen_plan.config_fingerprint != current_fingerprint:
             raise ConflictError(
                 "The configuration changed after preview; generate and review a new plan.",

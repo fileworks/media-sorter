@@ -179,6 +179,10 @@ class ConversionService:
         with open_image(source) as img:
             if img is None:
                 raise RuntimeError(f"Cannot open image: {source}")
+            # The second picture of a phone photo (MPO) is only its depth or
+            # brightness map; every other one would be lost without a word.
+            if getattr(img, "n_frames", 1) > 1 and img.format != "MPO":
+                raise RuntimeError(f"Not converted: {source} holds more than one picture")
 
             # For WebP: carry the raw EXIF bytes via Pillow's native exif= kwarg.
             exif_bytes: bytes | None = None

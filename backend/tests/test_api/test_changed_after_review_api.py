@@ -124,11 +124,16 @@ def test_a_photo_replaced_in_the_library_is_recognised_by_its_new_content(tmp_pa
         assert statuses(library.preview())["second.jpg"] == "already_in_destination"
 
 
-def test_an_undated_file_is_recognised_behind_a_gap_in_the_names(tmp_path: Path) -> None:
+@pytest.mark.parametrize("plain_name_taken", [True, False])
+def test_an_undated_file_is_recognised_behind_a_gap_in_the_names(
+    tmp_path: Path, plain_name_taken: bool
+) -> None:
     library = Library(tmp_path)
     source = photo(library.source / "A.jpg", 1, date=None)
     undated = library.destination / "_undated"
-    photo(undated / "A.jpg", 2, date=None)
+    undated.mkdir()
+    if plain_name_taken:
+        photo(undated / "A.jpg", 2, date=None)
     os.utime(source, (315_576_000, 315_576_000))
     copy(source, undated / "A_002.jpg")
     before = library.placed()
@@ -151,7 +156,7 @@ def test_a_dry_run_works_before_the_destination_exists(tmp_path: Path) -> None:
 
 def test_a_corrected_date_does_not_reach_a_reference(tmp_path: Path) -> None:
     """A move on one drive gives the photo a second name; the first may be protected."""
-    from app.utils.safe_rewrite import detach
+    from app.services.safe_rewrite import detach
 
     protected = photo(tmp_path / "protected.jpg", 1)
     placed = tmp_path / "placed.jpg"

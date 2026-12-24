@@ -145,6 +145,14 @@ version already closed without storing them are not reopened: files may have bee
 deliberately since. The endpoints are in the
 [API contract](kb-api-contract.md#interrupted-runs).
 
+### Interrupted rewrites
+
+Writing a date or keywords into a file, and repairing it, happens in a hidden folder
+`.mediasort-rewrite-…` beside the file. The finished version takes its place by two renames.
+After a power loss exactly between them the folder holds both versions: `previous.<ext>` is
+the file as it was and the other one is the finished version. Move either back by hand and
+delete the folder. Without a crash the folder disappears by itself.
+
 ## Saved plans
 
 Every finished preview is saved as `plans/<plan-id>.plan.json` in the data directory, and

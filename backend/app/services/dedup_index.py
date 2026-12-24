@@ -596,7 +596,7 @@ class DedupIndex:
         cancel_event: CancellationToken | None,
     ) -> bool:
         """Whether a row of the same size and date still describes this content."""
-        if prior["changed"] == changed:
+        if changed != 0 and prior["changed"] == changed:
             return True
         try:
             digest = duplicates.compute_hash(file_path, cancel_token=cancel_event)

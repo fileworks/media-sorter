@@ -167,10 +167,17 @@ def similar_groups(
     """
     pool = index.signature_pool(kind, roles)
     seen: set[int] = set()
+    asked: set[tuple[str, str]] = set()
     produced = 0
     for position, anchor in enumerate(pool.entries):
         if position in seen:
             continue
+        if exclude_exact and anchor.sha256 is not None:
+            # An identical file has the same neighbours. A thousand copies of one
+            # picture would otherwise look a thousand times at a thousand entries.
+            if (anchor.value, anchor.sha256) in asked:
+                continue
+            asked.add((anchor.value, anchor.sha256))
         # Identical signatures with identical bytes are an exact group's business;
         # a perceptual group claiming them would double-count.
         close = [

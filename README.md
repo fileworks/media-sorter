@@ -186,7 +186,7 @@ bypass batching and require review.
 - [Contributing](CONTRIBUTING.md)
 - [Release signing](docs/release-signing.md)
 
-Commits use Conventional Commits because semantic release derives versions and
+Commits use Conventional Commits because `release-it` derives versions and
 changelogs from them. Keep credentials out of tracked files; clone-specific
 instructions belong in ignored `CLAUDE.local.md`.
 

@@ -217,12 +217,32 @@ def test_write_keywords_video_invokes_ffmpeg(
 
     monkeypatch.setattr(mod.subprocess, "run", fake_run)  # type: ignore[attr-defined]  # monkeypatching a module attribute the module imported but does not re-export
     monkeypatch.setattr(mod, "stream_inventory", lambda _path: Counter({("video", "h264"): 1}))
+    tags = {"format": {"tags": {"KEYWORDS": "beach,vacation"}}}
+    monkeypatch.setattr(mod, "run_ffprobe_json", lambda *_args, **_options: tags)
     result = svc.write_keywords(src, ["beach", "vacation"])
     assert result == "embedded"
     assert "-metadata" in captured["cmd"]
     assert "keywords=beach,vacation" in captured["cmd"]
     assert "use_metadata_tags" in captured["cmd"]  # mp4 needs this flag
     assert src.read_bytes() == b"remuxed-with-tags"  # temp replaced the original
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="needs ffmpeg")
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [("clip.mp4", "embedded"), ("clip.mkv", "embedded"), ("clip.avi", "sidecar")],
+)
+def test_a_video_format_without_keywords_gets_a_sidecar(
+    svc: MetadataService, tmp_path: Path, name: str, expected: str
+) -> None:
+    clip = tmp_path / name
+    source = ["-f", "lavfi", "-i", "testsrc=size=64x64:duration=1:rate=5"]
+    subprocess.run(["ffmpeg", "-v", "error", *source, str(clip)], check=True, timeout=60)
+    before = clip.read_bytes()
+
+    assert svc.write_keywords(clip, ["beach"]) == expected
+    assert (clip.read_bytes() == before) == (expected == "sidecar")
+    assert clip.with_name(f"{name}.xmp").exists() == (expected == "sidecar")
 
 
 def test_a_video_that_cannot_be_rewritten_gets_a_sidecar(
@@ -289,14 +309,14 @@ def test_an_interrupted_date_or_tag_write_leaves_the_photo_whole(
     svc: MetadataService, jpeg_with_exif: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Power loss while writing: after a move this file is the only copy."""
-    from app.services import metadata_service as mod
+    from app.services import safe_rewrite
 
     before = jpeg_with_exif.read_bytes()
 
-    def stop(candidate: Path, path: Path) -> None:
+    def stop(_rewrite: object) -> None:
         raise OSError("the computer stopped")
 
-    monkeypatch.setattr(mod, "swap_in", stop)
+    monkeypatch.setattr(safe_rewrite.Rewrite, "publish", stop)
     assert svc.set_creation_date(jpeg_with_exif, datetime(2020, 1, 2)) is False
     assert svc.write_keywords(jpeg_with_exif, ["dog"]) == ""
     assert jpeg_with_exif.read_bytes() == before

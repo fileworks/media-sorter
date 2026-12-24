@@ -11,6 +11,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import re
+import secrets
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -154,13 +155,15 @@ class PathTokenizer:
 
     def __init__(self) -> None:
         self._roots: dict[str, str] = {}
+        # A camera counts its photos, so a plain hash of a name could be guessed.
+        self._salt = secrets.token_hex(8)
 
     def token(self, value: Path | str) -> str:
         path = Path(value)
         anchor = str(path.anchor or path.parts[0] if path.parts else "")
         root = self._roots.setdefault(anchor, f"root{len(self._roots) + 1}")
         depth = max(len(path.parts) - 1, 0)
-        return f"<{root}>/…{depth}/{_digest(path.name)}" if path.name else f"<{root}>"
+        return f"<{root}>/…{depth}/{_digest(self._salt + path.name)}" if path.name else f"<{root}>"
 
 
 def _digest(value: str) -> str:
@@ -217,10 +220,8 @@ def _scalarize(value: Any, tokenizer: PathTokenizer) -> Any:
     if isinstance(value, bytes):
         return f"<{len(value)} bytes>"
     if isinstance(value, Mapping):
-        return {
-            str(k): (REDACTED if _is_secret_key(k) else _scalarize(v, tokenizer))
-            for k, v in value.items()
-        }
+        # A report holds its paths two levels down; there they are just as private.
+        return sanitize_context(value, tokenizer=tokenizer)
     if isinstance(value, (list, tuple, set, frozenset)):
         return [_scalarize(item, tokenizer) for item in value]
     return f"<{type(value).__name__}>"

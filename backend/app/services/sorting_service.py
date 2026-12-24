@@ -81,6 +81,7 @@ from app.services.quarantine import store_for_state_root
 from app.services.repair_service import RepairService
 from app.services.rule_engine_service import RuleEngineService
 from app.services.run_log import publish_file_lines
+from app.services.safe_rewrite import detach
 from app.services.sorting_support import (
     NOT_CONVERTED,
     NOT_REPAIRED,
@@ -111,7 +112,6 @@ from app.utils.path_utils import (
     canonicalize_target,
     sanitize_path_segment,
 )
-from app.utils.safe_rewrite import detach
 
 __all__ = ["SortingService", "root_identifier"]
 
@@ -489,11 +489,7 @@ class SortingService(SortingSupportMixin):
         )
         # Files the preview could not resolve as duplicate or not stay in place:
         # the plan holds no reviewed destination for them (MS-01).
-        unresolved_sources: set[str] = (
-            {path_identity_key(source) for source in frozen_plan.unresolved_sources}
-            if frozen_plan is not None
-            else set()
-        )
+        unresolved_sources = set(frozen_plan.unresolved_sources if frozen_plan is not None else ())
         bytes_done = 0
         # Snapshot locale-sensitive dependencies. A config update can replace
         # the container's live services while this coroutine is running; these
@@ -560,7 +556,7 @@ class SortingService(SortingSupportMixin):
                 cancel_signal=cancel_signal,
                 execution=execution,
                 force_distinct=str(units[idx].primary) in distinct_sources,
-                left_unresolved=path_identity_key(str(units[idx].primary)) in unresolved_sources,
+                left_unresolved=str(units[idx].primary) in unresolved_sources,
             )
             record = unit_records[0]
             if record["status"] == "cancelled":
@@ -568,7 +564,7 @@ class SortingService(SortingSupportMixin):
             records[idx] = unit_records
 
             status = record["status"]
-            outcomes[path_identity_key(str(units[idx].primary))] = status
+            outcomes[str(units[idx].primary)] = status
             count_outcome(stats, unit_records, references)
 
             if execution is not None:
@@ -947,7 +943,7 @@ class SortingService(SortingSupportMixin):
                 # Reuse the hash the duplicate check already paid for, so
                 # authorizing the placement costs no second full read.
                 record["content_sha256"] = match.content_sha256
-                require_reviewed_content(execution, file_path, match.content_sha256)
+            require_reviewed_content(execution, file_path, match.content_sha256, companions)
 
             if match.is_duplicate:
                 # Evidence is recorded either way — the relationship is real and
@@ -1096,8 +1092,9 @@ class SortingService(SortingSupportMixin):
                     require_keeper(
                         file_path,
                         keeper,
-                        outcomes.get(path_identity_key(str(keeper))),
+                        outcomes.get(str(keeper)),
                         exact=match.match_type == "exact",
+                        execution=execution,
                     )
                 reviewed_copy = (
                     planned_destinations.get(str(file_path))

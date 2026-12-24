@@ -17,7 +17,7 @@ from pathlib import Path
 
 from app.core.logging_config import get_logger
 from app.core.media_units import CompanionHandling, bind_media_units
-from app.services.catalog import MediaCatalog, ObservedFile, bounded_sample_sha256
+from app.services.catalog import MediaCatalog, ObservedFile, change_evidence
 from app.services.pipeline import batched
 from app.utils.media_utils import is_media
 from app.utils.path_utils import is_directory_link, is_windows_system_directory, path_relationship
@@ -173,13 +173,14 @@ def walk(
             unit_member = membership.get(entry)
             unit = unit_member[0] if unit_member is not None else None
             member = unit_member[1] if unit_member is not None else None
+            changed, sample = change_evidence(entry)
             yield ObservedFile(
                 relative_path=str(entry.relative_to(root)),
                 size_bytes=observed.st_size,
                 mtime_ns=observed.st_mtime_ns,
-                ctime_ns=getattr(observed, "st_ctime_ns", None),
+                ctime_ns=changed,
                 file_identity=str(observed.st_ino) or None,
-                sample_sha256=bounded_sample_sha256(entry) if os.name == "nt" else None,
+                sample_sha256=sample,
                 unit_id=None if unit is None else unit.unit_id,
                 companion_role=None if member is None else member.companion_role,
                 unit_primary=False if member is None else member.is_primary,

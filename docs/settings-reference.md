@@ -2,8 +2,11 @@
 
 Every option MediaSorter exposes, what it does, and its default. Settings are edited on
 **Rules → All settings** (folders on **Folders**), or directly in `config.json` in
-your config directory. Any field can also be overridden by an environment variable named
-`MEDIASORT_<FIELD>` (e.g. `MEDIASORT_COPY_INSTEAD_OF_MOVE=true`).
+your config directory. Fields that hold a single value or a list of words can also be
+overridden by an environment variable named `MEDIASORT_<FIELD>` (e.g.
+`MEDIASORT_COPY_INSTEAD_OF_MOVE=true`). Structured fields such as `library_profile` cannot.
+A value that does not fit is ignored with a warning in the log; an unreadable
+`MEDIASORT_COPY_INSTEAD_OF_MOVE` always means copy.
 
 > **Duplicates are never deleted.** Files that cannot be placed are moved into
 > clearly named quarantine folders you can review.
@@ -29,7 +32,7 @@ not it takes originals away.
 | **Organize or import media** *(recommended)* | combine scattered folders, then regularly add new media | copy, year/month folders, original names, exact + near duplicate review, junk filter | Source and reference folders stay unchanged; renaming and preserved event folders are optional |
 | **Clean up a library** | the folders are already the right shape | `deduplicate_only`, move, exact + near duplicate review, junk filter, no rename | Only unwanted copies and junk leave where they were found; nothing is filed by date |
 | **Archive and normalise** | odd formats and damaged files | copy, year/month folders, date rename, JPEG/MP4 conversion, repair | Rewrites image and video bytes; requires a reviewed mutation profile. Every original is retained until its replacement verifies |
-| **Start from scratch** | none of the above | copy, year folders, exact duplicates only — everything else off | The smallest coherent run, to build on |
+| **Start from scratch** | none of the above | copy, year folders, exact duplicates only, no conversion, tagging or renaming; camera folders and burst detection keep their setting | The smallest coherent run, to build on |
 
 Local AI tagging and categorization are off in every card. They are the one
 capability a recipe cannot promise: the model has to be downloaded and the tier
@@ -53,8 +56,9 @@ A user can name the current run behaviour and reuse it later.
 Stored on `Config.saved_recipes` as `SavedRecipe` records
 (`backend/app/core/recipes.py`). The captured slice is an explicit `RecipeSettings`
 model rather than a free-form mapping, so the round trip stays typed and a recipe
-written by an older build loads with the current defaults filled in. At most 50 recipes;
-names are whitespace-collapsed, at most 60 characters, and may not shadow a built-in id.
+written by an older build loads with defaults for what it lacks (the keep rule becomes
+`newest`). At most 50 recipes; names are whitespace-collapsed and at most 60 characters. The
+ids of the built-in recipes are reserved.
 
 ### Where settings appear
 
@@ -72,12 +76,12 @@ is normally decided for each run or library.
 
 | Setting | Key | Default | What it does |
 |---|---|---|---|
-| What the run is for | `run_mode` | `"organize"` | `organize` places every file into the destination structure. `deduplicate_only` moves **nothing but duplicates and junk** — the input tree is left exactly as found and the destination is used only for the review folders. |
+| What the run is for | `run_mode` | `"organize"` | `organize` places every file into the destination structure. `deduplicate_only` places **nothing but extra copies and junk**, both in the review folders of the destination. All other files stay where they are. With Move, the extra copies and the junk leave the input; with Copy, the input stays exactly as found. |
 | Organise into date folders | `sort` | `true` | `false` runs the scan and the reviews without producing any placement. |
-| Language | `language` | `"en"` | Interface language and language for application-generated labels in future operations: `en` or `de`. Switching is immediate and prospective; existing files, reports, user-entered names, and an operation already in progress are not translated. |
+| Language | `language` | `"en"` | Language for application-generated labels in future operations: `en` or `de`. The EN/DE switch in the window changes only the interface on that device. A change is prospective; existing files, reports, user-entered names, and an operation already in progress are not translated. |
 | Source folder | `source_directory` | *(required)* | The messy folder to scan. Never modified except for a `move`. |
 | Destination folder | `target_directory` | *(required)* | Where the organised library is written. |
-| Copy instead of move | `copy_instead_of_move` | `true` | New configurations and profiles copy by default. `false` explicitly moves files. Copy needs enough free disk space. Existing explicit choices and legacy migration semantics are preserved. |
+| Copy instead of move | `copy_instead_of_move` | `true` | New configurations and profiles copy by default. `false` explicitly moves files. Copy needs enough free disk space. Existing explicit choices are preserved. The profile stores the same choice as `transfer_mode`; if a hand-edited file disagrees with itself, or an old file does not say, files are copied. |
 | Companion media | `companion_handling` | `"keep_with_primary"` | `keep_with_primary` binds recognized sidecars, Live Photo motion, RAW siblings, video thumbnails, and audio notes into one unit. `leave_in_place` reports the split and transfers only the primary. `ignore` reproduces media-only behavior. Override with `MEDIASORT_COMPANION_HANDLING`. |
 | Date folder levels | `sort_criteria` | `["year"]` | Folder depth of the date hierarchy: `["year"]` → `2024/`, `["year","month"]` → `2024/03/`, `["year","month","day"]` → `2024/03/15/`. |
 
@@ -153,7 +157,7 @@ failures fall back to on-demand rendering and never block media access.
 | Detect duplicates | `remove_duplicates` | `true` | Master switch for duplicate detection (per sort run). Each extra copy is verified under root-level `_copies/<keeper's relative folders>/`; it is never silently deleted. When off, MediaSorter does not check whether a file is already in the destination, so a repeated Copy run adds every file again under a numbered name. |
 | Exact-match duplicates | `duplicate_exact_enabled` | `true` | SHA-256 byte-identical detection. |
 | Visual-similarity duplicates | `duplicate_perceptual_enabled` | `true` | Perceptual-hash near-duplicate detection (images and video). |
-| Similarity threshold | `duplicate_perceptual_threshold` | `95` | 0–100; how visually similar two files must be to count as duplicates. Higher = stricter. |
+| Similarity threshold | `duplicate_perceptual_threshold` | `95` | 85–100; how visually similar two files must be to count as duplicates. Higher = stricter. |
 | Default keep rule | `duplicate_keeper_policy` | `"smart"` | Which copy a group keeps when nobody has chosen one by hand: `smart` (identical copies: no copy marker in the name, simplest folder, oldest; similar pictures: like `best_quality`) · `best_quality` (most pixels, then largest) · `largest` · `smallest` · `newest` · `oldest` · `highest_resolution` · `longest_filename` · `shortest_filename` · `manual`. A *default* — Review overrides it per group or in bulk, and a protected reference member always wins regardless. `highest_resolution` refuses a group whose dimensions could not all be read; `best_quality` falls back to size for those. |
 | Indexing threads | `index_workers` | `null` | Threads used to read and compare files. `null` picks `min(8, CPU count)`; set a lower number to keep the computer responsive. |
 | Dedup index path | `dedup_index_path` | `null` | Override where the index database lives. `null` → `<destination>/.mediasort-dedup-index.sqlite3`. |
@@ -218,8 +222,9 @@ A profile holds several typed roots, each with one role:
 Copy/Move is profile-wide: it is one decision for the run, not per root.
 
 Each root carries its own `exclusions` — relative subtrees skipped for that root only. A
-root that is offline or unreadable contributes a partial-result issue and the remaining
-roots still run; one disconnected drive never fails the operation.
+input or reference that is offline stops the preview and is named; reconnect it or skip it
+for this run. A folder inside a root that cannot be read makes the result partial, and the
+rest still runs.
 
 The Folders screen can also skip a complete input or reference root for one run without changing the
 saved profile. That root is removed before traversal, so scan, analysis, preview, duplicate
@@ -247,7 +252,7 @@ starts.
 | `allow_repair` | `false` | Permits `repair_enabled` to rewrite a file. |
 | `allow_conversion` / `allow_compression` | `false` | Permit `convert_images` / `convert_videos`. |
 | `preserve_filesystem_timestamps` | `true` | Copies the original atime/mtime to the destination. Set to `false` to write the extracted media date instead. |
-| `derived_metadata` | `"report_only"` | Where derived tags and date corrections go when they are not embedded. `sidecar_and_report` also writes a `<file>.xmp` sidecar. |
+| `derived_metadata` | `"report_only"` | Where derived tags and date corrections go when they are not embedded. `sidecar_and_report` also writes the tags to a `<file>.xmp` sidecar; date corrections are only in the report. |
 | `acknowledged_at` | `null` | Timestamp of the explicit acknowledgement. `explicit_mutation` without it is refused. |
 | `requires_review` | `false` | Set by migration when an older config already enabled mutating settings. Blocks execution until reviewed. |
 
@@ -294,7 +299,7 @@ are rejected rather than cleaned up. Routes never apply to technical folders suc
 
 Preview and sort share destination planning. Existing and same-batch conflicts receive
 deterministic `_001`, `_002`, … suffixes without overwriting. If the destination changes
-after preview, the report records the safe path actually used by sort.
+after the preview, the run is refused and needs a new preview.
 
 Legacy `rules` arrays are migrated once to tag rules with sequential priorities. Before
 the config is rewritten, MediaSorter saves `config.pre-rules-v1.json` (or a numbered
@@ -320,7 +325,7 @@ Use either, both, or neither.
 
 The local AI section in Rules probes your machine (`GET /api/hardware`) and shows a **capability
 chip**: your CPU/RAM/GPU summary and the recommended tier. If the machine is below the
-minimum for local AI (needs ≥4 CPU cores and ≥4 GB RAM), local features auto-disable and
+minimum for local AI (needs 4 logical CPUs and 3.5 GiB RAM, which a 4 GB machine reports), local features auto-disable and
 the UI explains that tagging/categorization are unavailable offline. Choosing a tier heavier than recommended
 is allowed but flagged **"may be slow"**, so the choice is always informed.
 
@@ -334,9 +339,9 @@ probabilities.
 
 | Setting | Key | Default | What it does |
 |---|---|---|---|
-| Tag media by content | `ai_tagging_enabled` | `false` | Master switch for content tagging. Runs during a real sort, not in preview. |
+| Tag media by content | `ai_tagging_enabled` | `false` | Master switch for content tagging. The preview proposes the tags, Review can change them, and the run writes exactly those. |
 | Max tags per file | `ai_tagging_max_tags` | `10` | Cap on tags written per file. |
-| Add place names from GPS | `ai_location_tags_enabled` | `false` | Adds the nearest town (GeoNames, within 25 km) and the country, in the interface language, for photos and videos with a GPS position. Off for new users; configurations saved before this setting keep it on when tagging was on. Coordinates are never logged. |
+| Add place names from GPS | `ai_location_tags_enabled` | `false` | Adds the nearest town (GeoNames, within 25 km) and the country, in the language of the `language` setting, for photos and videos with a GPS position. Off for new users; configurations saved before this setting keep it on when tagging was on. Coordinates are never logged. |
 | Tag confidence | `ai_tagging_confidence_threshold` | `0.5` | Minimum confidence (0–1) to keep a tag. For the local tagger this is how much better the label fits than a generic "a photo" background (0.5 = the natural midpoint). |
 | Store generated tags | `embed_tags_in_files` + `preservation_profile.derived_metadata` | Report only | Report only leaves `embed_tags_in_files=false` and `derived_metadata=report_only`. XMP sidecar files explicitly selects `sidecar_and_report`, without rewriting media. Into the image files requests embedding (EXIF keywords for JPEG, `keywords` for video, `.xmp` sidecar otherwise), which still needs a reviewed mutation profile. The old `ai_tagging_embed_in_files` key is read for compatibility. |
 | Tag labels | `ai_tagging_labels` | bundled concepts | The vocabulary the local tagger scores. Untouched bundled concepts emit localized English/German labels; editing the list marks it custom and preserves every value verbatim. |
@@ -378,9 +383,7 @@ loader maintains, not choices anybody makes.
 `quarantine_budget_bytes` (10 GiB) and `quarantine_warning_age_days` (30) only decide when
 the diagnostics recommend cleaning up retained originals. Nothing is deleted because of them.
 
-`analyze` is a persisted field that nothing reads — it survives in the schema but has no
-effect. It is listed here so its absence from the tables above is not mistaken for an
-oversight.
+`analyze` was removed. An old file that still contains it loads, and the key is dropped.
 
 ## Where things live
 

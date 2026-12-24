@@ -263,6 +263,11 @@ export function withKeeper(
   return next.set(setId, { kind: "keeper", memberId });
 }
 
+interface KeeperChoice {
+  groupId: string;
+  memberId: string;
+}
+
 /**
  * The bulk form. A rule run over many sets never overturns an answer outside the
  * batch, and a set it cannot decide keeps the answer it had.
@@ -270,8 +275,22 @@ export function withKeeper(
 export function withKeepers(
   current: ReadonlyMap<string, DuplicateDecision>,
   sets: ReadonlyMap<string, DecisionSet>,
-  choices: readonly { groupId: string; memberId: string }[],
+  choices: readonly KeeperChoice[],
 ): Map<string, DuplicateDecision> {
+  for (let batch = choices; ;) {
+    const { next, lost } = applyKeepers(current, sets, batch);
+    if (lost.size === 0) return next;
+    // These sets keep their answer from the start, so the new ones respect it.
+    batch = batch.filter(({ groupId }) => !lost.has(groupId));
+  }
+}
+
+/** One attempt, and which sets it would cost the answer they had. */
+function applyKeepers(
+  current: ReadonlyMap<string, DuplicateDecision>,
+  sets: ReadonlyMap<string, DecisionSet>,
+  choices: readonly KeeperChoice[],
+): { next: Map<string, DuplicateDecision>; lost: Set<string> } {
   const next = new Map(current);
   for (const choice of choices) next.delete(choice.groupId);
   const demotions = demotionsOf(next, sets);
@@ -292,12 +311,14 @@ export function withKeepers(
     return true;
   };
   const refused = choices.filter(({ groupId, memberId }) => !keep(groupId, memberId));
+  const lost = new Set<string>();
   for (const { groupId } of refused) {
     const before = current.get(groupId);
-    if (before?.kind === "keeper") keep(groupId, before.memberId);
-    else if (before !== undefined) next.set(groupId, before);
+    if (before?.kind === "keeper") {
+      if (!keep(groupId, before.memberId)) lost.add(groupId);
+    } else if (before !== undefined) next.set(groupId, before);
   }
-  return next;
+  return { next, lost };
 }
 
 /** Keep every member of many sets, under the same promise as `withKeepers`. */

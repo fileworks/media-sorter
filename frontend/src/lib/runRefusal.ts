@@ -20,6 +20,7 @@ const OUTDATED: ReadonlySet<string> = new Set([
 
 const REASONS: Readonly<Record<string, string>> = {
   cross_volume_move: "sort.refused.crossVolumeMove",
+  conversion_across_volumes: "sort.refused.conversionAcrossDrives",
   recovery_in_progress: "sort.refused.recoveryInProgress",
   recovery_check_failed: "sort.refused.recoveryCheckFailed",
 };

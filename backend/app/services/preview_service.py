@@ -191,7 +191,7 @@ class PreviewService:
         # In-memory for the current process, *and* on disk. The dictionary was
         # the only home, so a backend restart discarded every reviewed plan
         # while the sort route still accepted a start without one.
-        self._plans: dict[str, FrozenSortPlan] = {}
+        self._plans: dict[str, StoredPlan] = {}
         self._plan_store = plan_store or store_for_state_root(resolve_app_paths().data_dir)
 
     def latest_outcomes(self, paths: list[str]) -> tuple[str | None, list[dict[str, Any]]]:
@@ -222,7 +222,8 @@ class PreviewService:
         """
         remembered = self._plans.get(plan_id)
         if remembered is not None:
-            return remembered
+            remembered.require_current()
+            return remembered.plan
         try:
             return self._plan_store.load(plan_id).plan
         except InvalidPlanStoreError:
@@ -668,7 +669,6 @@ class PreviewService:
         # identifier can therefore never silently select an older set of
         # consequences. The store keeps it across a restart, where the same rule
         # is enforced by the plan's own expiry rather than by this dictionary.
-        self._plans = {plan.plan_id: plan}
         result = {
             "config_fingerprint": fingerprint,
             "excluded_roots": list(scope.excluded_paths),
@@ -693,7 +693,8 @@ class PreviewService:
         # the exact evidence Review rendered. Keeping both in one atomic
         # envelope avoids storing a potentially large library in localStorage
         # and lets a backend restart restore the same reviewed screen.
-        self._plan_store.save(plan, preview_result=result)
+        stored = self._plan_store.save(plan, preview_result=result)
+        self._plans = {plan.plan_id: replace(stored, preview_result=None)}
         try:
             self._plan_store.purge_expired()
         except OSError as exc:

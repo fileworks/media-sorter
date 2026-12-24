@@ -1,6 +1,7 @@
 """Tests for the persistent destination dedup index (P0-1)."""
 
 import asyncio
+import os
 import threading
 import time
 from collections.abc import Iterator
@@ -53,6 +54,23 @@ class TestRefresh:
         assert len(registry.images) == 1
         assert registry.images[0].path.endswith("a.jpg")
         assert registry.images[0].mean_rgb is not None
+
+    def test_a_file_system_without_change_times_is_read_again(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr("app.services.dedup_index.change_time_ns", lambda _path: 0)
+        index, svc = DedupIndex(tmp_path / "index.db"), DuplicateService()
+        photo = _photo(tmp_path / "dest" / "a.jpg")
+        index.refresh(tmp_path / "dest", svc, perceptual=False, sample_video=False)
+        before = photo.stat()
+        content = bytearray(photo.read_bytes())
+        content[-10] ^= 0xFF
+        photo.write_bytes(content)
+        os.utime(photo, ns=(before.st_atime_ns, before.st_mtime_ns))
+
+        index.refresh(tmp_path / "dest", svc, perceptual=False, sample_video=False)
+
+        assert list(index.load_registry().exact) == [svc.compute_hash(photo)]
 
     def test_incremental_reuse_and_removal(self, tmp_path: Path) -> None:
         dest = tmp_path / "dest"

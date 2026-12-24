@@ -7,6 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+from PIL import Image
 from support import authorize_mutations
 
 from app.services.conversion_service import ConversionService
@@ -77,6 +78,17 @@ def test_convert_rgba_png_to_jpeg_flattens_alpha(svc: ConversionService, rgba_pn
     PIL_Image = pytest.importorskip("PIL.Image")
     with PIL_Image.open(result) as img:
         assert img.mode == "RGB"
+
+
+def test_an_animation_is_not_reduced_to_its_first_picture(
+    svc: ConversionService, tmp_path: Path
+) -> None:
+    source = tmp_path / "a.gif"
+    frames = [Image.new("RGB", (8, 8), color) for color in ("red", "blue")]
+    frames[0].save(source, save_all=True, append_images=frames[1:])
+    with pytest.raises(RuntimeError, match="more than one picture"):
+        svc.convert_image(source, "jpeg")
+    assert list(tmp_path.iterdir()) == [source]
 
 
 def test_convert_jpeg_to_jpeg_same_format_noop(svc: ConversionService, jpeg_source: Path) -> None:

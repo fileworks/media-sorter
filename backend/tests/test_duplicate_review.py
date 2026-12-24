@@ -1047,6 +1047,28 @@ class TestTwoPreviewCyclesThroughTheRoutes:
         assert isinstance(stale.json().get("detail"), str)
 
 
+def test_a_bulk_rule_applies_only_as_it_was_previewed(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    groups = [group(member("a"), member("b"), group_id=name) for name in ("one", "two")]
+    monkeypatch.setattr(review_routes, "_live_generation", lambda _c: 1)
+    monkeypatch.setattr(review_routes, "_current_groups", lambda _c: groups)
+    asked = {"scope": "selected_groups", "group_ids": ["one"], "policy_id": "smart"}
+    impact = client.post("/api/review/policy/preview", json=asked).json()
+    assert impact["matched_groups"] == 1
+
+    for other in (
+        {"group_ids": ["one", "two"]},
+        {"policy_id": "newest"},
+        {"preferred_roots": ["archive"]},
+        {"scope": "all_unresolved_exact"},
+    ):
+        refused = client.post("/api/review/policy/apply", json={**asked, **other, "impact": impact})
+        assert refused.status_code == 409, other
+    applied = client.post("/api/review/policy/apply", json={**asked, "impact": impact})
+    assert applied.json() == {"applied_groups": 1}
+
+
 class TestPolicyPreviewFailures:
     def test_an_unknown_group_id_returns_409_and_never_500(self, client: TestClient) -> None:
         response = client.post(

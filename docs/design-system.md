@@ -38,12 +38,12 @@ component; do not introduce a one-off color at the use site.
 `brand`, `decor-success`, and `decor-warning` are decorative. Text uses the matching
 contrast-tested semantic token. Focus is always a visible two-pixel `ring` treatment.
 
-**One hue, one meaning — and two greens.** `suggest` is advice the reader has not
+**One hue, one meaning.** `suggest`, a violet, is advice the reader has not
 taken: the recommendation panel, the "Recommended" badge, the dashed edge on a
 proposed copy, the "suggested" tag in Browse, and the button that accepts a
-proposal. `success` is a settled fact: a decided set, a kept copy, a completed
-run, a passing safety check. They wore one colour, so a plan full of untaken
-offers looked like a plan full of confirmations. `destructive` is the filled
+proposal. `success`, the green, is a settled fact: a decided set, a kept copy, a
+completed run, a passing safety check. They once shared a colour, so a plan full of
+untaken offers looked like a plan full of confirmations. `destructive` is the filled
 pairing of `error` and never forks from it.
 
 A disabled control changes its fill, its edge and its ink. `opacity` is never

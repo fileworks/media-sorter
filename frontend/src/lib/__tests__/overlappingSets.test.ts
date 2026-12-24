@@ -233,6 +233,15 @@ describe("changing one answer when sets overlap", () => {
     expect(next.get("wide")).toEqual(current.get("wide"));
   });
 
+  it("keeps both earlier answers when the new ones contradict each other", () => {
+    const current = new Map([keep("exact", A), keep("wide", A)]);
+    const next = withKeepers(current, sets, [
+      { groupId: "exact", memberId: `exact:${B}` },
+      { groupId: "wide", memberId: `wide:${A}` },
+    ]);
+    expect(next).toEqual(current);
+  });
+
   it("keeps all copies in bulk without undoing an answer given elsewhere", () => {
     const current = new Map([keep("exact", A)]);
     const next = withManyKeptWhole(current, sets, ["wide", "similar"]);

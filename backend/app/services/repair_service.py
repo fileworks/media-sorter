@@ -5,9 +5,9 @@ import subprocess
 from pathlib import Path
 
 from app.core.logging_config import get_logger
-from app.utils.ffmpeg_utils import run_ffprobe_json
+from app.services.safe_rewrite import rewrite
+from app.utils.ffmpeg_utils import run_ffprobe_json, stream_inventory
 from app.utils.media_utils import is_image, is_video
-from app.utils.safe_rewrite import private_candidate, swap_in
 
 logger = get_logger(__name__)
 
@@ -116,9 +116,14 @@ class RepairService:
         prev = ImageFile.LOAD_TRUNCATED_IMAGES
         try:
             ImageFile.LOAD_TRUNCATED_IMAGES = True  # scoped — restored in finally
-            with private_candidate(path) as tmp:
+            with rewrite(path) as new:
+                tmp = new.candidate
                 with open_image(path) as img:
                     if img is None:
+                        return False
+                    if getattr(img, "n_frames", 1) > 1:
+                        # An animation or a second picture inside the file: saving it
+                        # again keeps the first one only.
                         return False
                     img.load()
                     # Date, camera, place and colours belong to the photo as much
@@ -139,7 +144,7 @@ class RepairService:
                 ok, _ = RepairService.validate_image(tmp)
                 if not ok:
                     return False
-                swap_in(tmp, path)
+                new.publish()
             logger.info("Repaired image", path=str(path))
             return True
         except Exception as exc:
@@ -156,15 +161,18 @@ class RepairService:
         original (False returned) or a verified-valid replacement (True returned).
         """
         try:
-            with private_candidate(path) as tmp:
+            with rewrite(path) as new:
+                tmp = new.candidate
                 command = ["ffmpeg", "-err_detect", "ignore_err", "-i", str(path)]
                 command += ["-map", "0", "-copy_unknown", "-map_metadata", "0"]
                 command += ["-c", "copy", "-y", str(tmp)]
                 result = subprocess.run(command, capture_output=True, text=True, timeout=3600)
                 if result.returncode == 0 and tmp.exists():
                     valid, _ = RepairService.validate_video(tmp)
-                    if valid:
-                        swap_in(tmp, path)
+                    before, after = stream_inventory(path), stream_inventory(tmp)
+                    complete = before is not None and after is not None and not before - after
+                    if valid and complete:
+                        new.publish()
                         logger.info("Repaired video", path=str(path))
                         return True
             logger.warning("Video repair failed", path=str(path), stderr=result.stderr[:200])

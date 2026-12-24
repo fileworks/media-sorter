@@ -54,8 +54,8 @@ is still only recorded metadata.
 A file whose name starts the way platforms name screenshots ("Screenshot_…",
 "Screen Shot …", "Bildschirmfoto …", "Capture d’écran …" and other languages), or
 whose EXIF/XMP user comment is "Screenshot" (iOS, macOS), is filed into the
-screenshots category and tagged "screenshot" without asking the model. Review says
-which signal decided. Files without these signals go to the model as before. An
+screenshots category without asking the model. It is also tagged "screenshot"; with
+tagging on, the model adds its other tags. Review says which signal decided. Files without these signals go to the model as before. An
 OCR pass for documents was not added: it would need another runtime and an
 explicitly installed model pack, and the evaluated SigLIP path already separates
 documents, receipts, maps and graphs.
@@ -101,7 +101,7 @@ fails when the data was not collected.
 
 `scripts/evaluate_local_ai.py` scores the shipped tagger and categorizer, and
 alternatives, against `scripts/ai-eval/commons-manifest.json`: 227 Wikimedia
-Commons thumbnails (640 px) under free licences, each pinned by SHA-256 with its
+Commons thumbnails (960 px; seven in their original size) under free licences, each pinned by SHA-256 with its
 licence, author and source page. Images are downloaded on demand into a cache
 outside the repository and never committed. Labels were assigned by visual review:
 `labels` must be found (alternatives such as `sunset|sunrise`), `acceptable` may

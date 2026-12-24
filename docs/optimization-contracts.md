@@ -25,6 +25,9 @@ other.
   allows a profile to exist, and reaching it is a deliberate code change
   accompanied by fixture results.
 
+These contracts concern replacing a file under a quality promise. The conversion settings
+and the Archive preset do not use them: they re-encode to JPEG and MP4 and keep the original.
+
 `enabled_contracts()` returns nothing today, and
 `backend/tests/test_optimization_contracts.py` fails if that changes without the
 corresponding validation work.
