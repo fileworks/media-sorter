@@ -9,11 +9,13 @@ import os
 import secrets
 import shutil
 import stat
+import sys
 import tempfile
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from app.core.logging_config import get_logger
 from app.services.verified_transfer import _rename_no_replace, stream_sha256
@@ -82,11 +84,63 @@ def rewrite(path: Path) -> Iterator[Rewrite]:
 
 
 def _discard(file: Path) -> None:
-    """Delete a file of the private folder, also a write-protected one on Windows."""
-    with contextlib.suppress(OSError):
-        if os.name == "nt":
-            file.chmod(stat.S_IWRITE)
-        file.unlink()
+    """Delete a file of the private folder, also a write-protected one on Windows.
+
+    Its other names share the write protection. They keep it, and when that is not
+    possible the file stays in the private folder.
+    """
+    try:
+        file.unlink(missing_ok=True)
+    except OSError:
+        if sys.platform == "win32" and not _unlink_protected(file):
+            with contextlib.suppress(OSError):
+                if file.stat().st_nlink == 1:
+                    file.chmod(stat.S_IWRITE)
+                    file.unlink()
+
+
+def _unlink_protected(file: Path) -> bool:
+    """Delete one name of a write-protected file without a change to the file itself."""
+    import ctypes
+    from ctypes import wintypes
+
+    delete, share_all, open_existing = 0x00010000, 0x00000007, 3
+    disposition_ex = 21
+    delete_now_and_ignore_protection = 0x1 | 0x2 | 0x10
+
+    namespace: Any = ctypes
+    kernel32 = namespace.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateFileW.argtypes = (
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.LPVOID,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.HANDLE,
+    )
+    kernel32.CreateFileW.restype = wintypes.HANDLE
+    kernel32.SetFileInformationByHandle.argtypes = (
+        wintypes.HANDLE,
+        ctypes.c_int,
+        wintypes.LPVOID,
+        wintypes.DWORD,
+    )
+    kernel32.SetFileInformationByHandle.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+
+    handle = kernel32.CreateFileW(str(file), delete, share_all, None, open_existing, 0, None)
+    if handle == ctypes.c_void_p(-1).value:
+        return False
+    try:
+        flags = wintypes.DWORD(delete_now_and_ignore_protection)
+        return bool(
+            kernel32.SetFileInformationByHandle(
+                handle, disposition_ex, ctypes.byref(flags), ctypes.sizeof(flags)
+            )
+        )
+    finally:
+        kernel32.CloseHandle(handle)
 
 
 def detach(path: Path) -> None:

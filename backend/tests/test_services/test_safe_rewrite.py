@@ -12,7 +12,7 @@ from PIL import Image
 
 from app.services import safe_rewrite
 from app.services.metadata_service import MetadataService
-from app.services.safe_rewrite import rewrite
+from app.services.safe_rewrite import detach, rewrite
 
 
 def _photo(tmp_path: Path) -> Path:
@@ -153,6 +153,18 @@ def test_a_write_protected_photo_leaves_nothing_behind(tmp_path: Path) -> None:
         new.candidate.write_bytes(b"not wanted after all")
     assert path.read_bytes() == b"new version"
     assert list(tmp_path.iterdir()) == [path]
+
+
+def test_another_name_of_a_write_protected_photo_keeps_its_protection(tmp_path: Path) -> None:
+    path = _photo(tmp_path)
+    other = tmp_path / "reference.jpg"
+    os.link(path, other)
+    path.chmod(0o444)
+    detach(path)
+    assert path.stat().st_nlink == other.stat().st_nlink == 1
+    assert not path.stat().st_mode & 0o222
+    assert not other.stat().st_mode & 0o222
+    assert sorted(tmp_path.iterdir()) == sorted([path, other])
 
 
 def test_a_change_before_the_details_are_read_is_kept(

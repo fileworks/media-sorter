@@ -52,4 +52,5 @@ for several at once. Non-selected whole units are proposed for the ordinary quar
 and are never deleted.
 
 The app starts no run while a group is undecided; the button names how many are left. The
-command line has no Review: it leaves every frame of an undecided burst in its normal place.
+command line has no Review and knows no bursts: every frame gets its normal place, unless it
+also counts as a similar photo. Then the [saved plan](headless.md) shows what happens to it.
