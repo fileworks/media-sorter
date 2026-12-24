@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import errno
 import os
+import sys
 from pathlib import Path
+from typing import Any
 
 import piexif
 import pytest
@@ -159,6 +161,35 @@ def test_an_edit_through_an_open_file_during_the_swap_is_kept(
     (kept,) = (other for other in tmp_path.iterdir() if other != path)
     assert kept.name.startswith("kept-")
     assert kept.read_bytes() == b"late edit"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="only Windows keeps writers out")
+@pytest.mark.parametrize("still_open", [True, False])
+def test_the_old_version_stays_while_a_program_can_write_to_it(
+    tmp_path: Path, still_open: bool
+) -> None:
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32: Any = ctypes.WinDLL("kernel32")  # type: ignore[attr-defined,unused-ignore]
+    kernel32.CreateFileW.restype = wintypes.HANDLE
+    kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+    path = _photo(tmp_path)
+    old = path.read_bytes()
+    # Reads and writes, and allows everybody everything, a new name included.
+    writer = kernel32.CreateFileW(str(path), 0xC0000000, 7, None, 3, 0, None)
+    try:
+        if not still_open:
+            kernel32.CloseHandle(writer)
+        with rewrite(path) as new:
+            new.candidate.write_bytes(b"new version")
+            new.publish()
+    finally:
+        if still_open:
+            kernel32.CloseHandle(writer)
+    assert path.read_bytes() == b"new version"
+    kept = [other.read_bytes() for other in tmp_path.iterdir() if other != path]
+    assert kept == ([old] if still_open else [])
 
 
 def test_a_write_protected_photo_leaves_nothing_behind(tmp_path: Path) -> None:
