@@ -75,14 +75,18 @@ def _fill(library: Library, reference: Path) -> None:
     known = photo(source / "IMG_3.jpg", 3)
     copy(known, reference / f"{PRIVATE_NAME}.jpg")
     photo(source / "undated.jpg", 4, date=None)
-    photo(source / "20240311_120000.jpg", 5, date="1902:01:01 00:00:00")
+    described = photo(source / "20240311_120000.jpg", 5, date="1902:01:01 00:00:00")
+    xmp = b"http://ns.adobe.com/xap/1.0/\x00<dc:description>By the sea</dc:description>"
+    whole = described.read_bytes()
+    segment = b"\xff\xe1" + (len(xmp) + 2).to_bytes(2, "big") + xmp
+    described.write_bytes(whole[:2] + segment + whole[2:])
     whole = photo(source / "IMG_6.jpg", 6).read_bytes()
     (source / "IMG_6.jpg").write_bytes(whole[: len(whole) // 2])
     (source / "20240310_120009.jpg").write_bytes(b"\xff\xd8\xff\xe0 not a picture")
     (source / "20240310_120009.jpg.xmp").write_text("edits of a damaged photo", "utf8")
     # A camera that saves every photo in two formats.
     (source / "20240315_120000.dng").write_bytes(b"raw picture" * 50)
-    photo(source / "20240315_120000.jpg", 8)
+    photo(source / "20240315_120000.jpeg", 8)
     photo(source / "20240314_120000_thumb.jpg", 7)
     Image.new("RGB", (300, 300), "teal").save(source / "20240312_120000.png")
     # A different photo already has a name one of the new ones wants.
@@ -113,7 +117,7 @@ def _settings(chosen: frozenset[str]) -> dict[str, Any]:
         "override_metadata": "override" in chosen,
         "repair_enabled": "repair" in chosen,
         "convert_images": "convert" in chosen,
-        "image_format": "webp",
+        "image_format": "jpeg" if "rename" in chosen else "webp",
         "rename": "rename" in chosen,
         "duplicate_perceptual_enabled": "look_alikes" in chosen,
         "junk_filter_enabled": "junk" in chosen,
@@ -144,6 +148,8 @@ def _settings(chosen: frozenset[str]) -> dict[str, Any]:
 
 def _claims_are_true(items: Iterable[dict[str, Any]]) -> None:
     for item in items:
+        for companion in item.get("companions") or []:
+            assert "identical" not in (companion["warning"] or "").lower(), companion
         if item["status"] == "already_in_destination":
             same = Path(item["duplicate_of"]).read_bytes() == Path(item["source"]).read_bytes()
             assert same == (item["duplicate_type"] == "exact"), item
@@ -151,6 +157,15 @@ def _claims_are_true(items: Iterable[dict[str, Any]]) -> None:
                 "derived",
                 None,
             ), item
+
+
+def _totals(result: dict[str, Any]) -> dict[str, int]:
+    """What a run did. Whether a conversion works only shows when it is tried."""
+    return {
+        name: value
+        for name, value in result.items()
+        if isinstance(value, int) and name != "sorted_with_note"
+    }
 
 
 def check(root: Path, chosen: frozenset[str]) -> None:
@@ -167,7 +182,11 @@ def check(root: Path, chosen: frozenset[str]) -> None:
         assert _digests(library.source) == originals
         assert _digests(library.destination) == earlier, "the preview wrote something"
         _claims_are_true(preview["items"])
-        records = library.records(library.run(preview))
+        tried = _totals(library.dry_run())
+        assert _digests(library.destination) == earlier, "the dry run wrote something"
+        result = library.run(preview)
+        assert tried == _totals(result)
+        records = library.records(result)
 
         # The run did what the preview said, for every file.
         planned = {
@@ -213,26 +232,34 @@ def check(root: Path, chosen: frozenset[str]) -> None:
             assert exif[piexif.ImageIFD.ImageDescription] == CAPTION
             words = bytes(exif[piexif.ImageIFD.XPKeywords]).decode("utf-16le").rstrip("\x00")
             assert words.split(";")[:2] == ["family", "scans"]
-            embedded = "embed" in chosen and "convert" not in chosen
+            embedded = "embed" in chosen and placed.endswith(".jpg")
             assert ("Beach" in words) == embedded
         if "embed" in chosen:
             # Tags of a format without EXIF keywords go into a sidecar.
             lone = Path(records["source/20240311_120000.jpg"]["dest_path"])
-            if lone.suffix != ".jpg":
+            if lone.suffix == ".jpg":
+                # The caption stands in the XMP part, so none is made up for the EXIF part.
+                exif = piexif.load(str(lone))["0th"]
+                assert piexif.ImageIFD.ImageDescription not in exif
+                assert b"By the sea" in lone.read_bytes()
+            else:
                 assert "Beach" in lone.with_name(f"{lone.name}.xmp").read_text("utf8")
 
         # No working files stay behind, and no private name travels along.
         for path in library.destination.rglob("*"):
-            assert path.is_dir() or path.stat().st_size, path
+            if path.is_dir():
+                continue
+            assert path.stat().st_size, path
+            assert PRIVATE_NAME.encode() not in path.read_bytes(), path
             if path.name.startswith("."):
                 assert path.name.startswith(".mediasort-dedup-index.sqlite3"), path
-                assert PRIVATE_NAME.encode() not in path.read_bytes()
 
         # Another run finds everything done.
         again = library.preview()
         _claims_are_true(again["items"])
         if "no_duplicate_check" not in chosen:
-            library.run(again)
+            tried = _totals(library.dry_run())
+            assert tried == _totals(library.run(again))
             added = {str(path) for path in _digests(library.destination) if path not in now}
             assert {name for name in added if not name.startswith(".")} == set()
 

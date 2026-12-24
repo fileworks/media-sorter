@@ -122,19 +122,27 @@ def validate_configured_library(
     )
     if profile.profile_id == "default-library" and not profile.inputs:
         validate_source_root(config.source_directory)
-    require_index_outside_references(config.dedup_index_path, profile)
+    require_outside_references(config.dedup_index_path, profile)
     return validate_library_profile(profile, require_destination=require_destination)
 
 
-def require_index_outside_references(index: str | None, profile: LibraryProfile) -> None:
-    """Refuse an index location in a "Compare only" folder: opening it writes there."""
-    if not index:
-        return
-    location = Path(index).expanduser().resolve(strict=False)
-    for root in profile.roots:
-        if root.role == "reference" and path_relationship(
-            Path(root.path).expanduser().resolve(strict=False), location
-        ) in ("equal", "left_contains_right"):
+def require_outside_references(index: str | None, profile: LibraryProfile) -> None:
+    """Refuse a destination or index that would write into a "Compare only" folder."""
+    location = Path(index).expanduser().resolve(strict=False) if index else None
+    target = profile.destination
+    destination = Path(target.path).expanduser().resolve(strict=False) if target else None
+    for root in profile.references:
+        folder = Path(root.path).expanduser().resolve(strict=False)
+        if destination is not None and path_relationship(folder, destination) is not None:
+            raise _root_error(
+                root,
+                "The destination and this folder must be separate; neither may contain the other.",
+                "root_overlap",
+            )
+        if location is not None and path_relationship(folder, location) in (
+            "equal",
+            "left_contains_right",
+        ):
             raise _root_error(
                 root,
                 f"The duplicate index must not be inside this folder: {location}",

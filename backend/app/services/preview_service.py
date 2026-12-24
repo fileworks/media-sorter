@@ -368,6 +368,7 @@ class PreviewService:
                 config,
                 library,
                 self._dups,
+                saved_roots,
                 keep_index=False,
                 cancel_event=task.cancel_event if task is not None else None,
                 task=task,

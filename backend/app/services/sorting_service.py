@@ -273,6 +273,7 @@ class SortingService(SortingSupportMixin):
         transition_task(task, "scanning_source")
         # Every configured input contributes files, each remembering the root
         # it came from so relative layout and quarantine structure stay correct.
+        saved_roots = await asyncio.to_thread(configured_roots, saved)
         enumerated = await self._fs.traverse_roots(
             [(item.canonical_path, item.exclusions) for item in library.inputs],
             recursive=config.recursive_scan,
@@ -283,7 +284,7 @@ class SortingService(SortingSupportMixin):
             cancel_token=cancel_signal,
             task=rich_task,
             companion_handling=config.companion_handling,
-            configured_roots=await asyncio.to_thread(configured_roots, saved),
+            configured_roots=saved_roots,
         )
         traversal = enumerated.result
         root_of = enumerated.root_of
@@ -405,7 +406,7 @@ class SortingService(SortingSupportMixin):
         # unchanged files) and reports its own "indexing" phase so the bar
         # never sits frozen.
         if not dry_run:
-            await asyncio.to_thread(forget_foreign_names, config)
+            await asyncio.to_thread(forget_foreign_names, config, saved_roots)
         dest_registry: DuplicateRegistry | None = None
         if config.remove_duplicates and not cancel_signal.is_set():
             dest_registry = await asyncio.to_thread(
@@ -413,6 +414,7 @@ class SortingService(SortingSupportMixin):
                 config,
                 library,
                 self._duplicates,
+                saved_roots,
                 keep_index=not dry_run,
                 cancel_event=cancel_signal,
                 task=rich_task,
@@ -756,6 +758,7 @@ class SortingService(SortingSupportMixin):
                 dry_run=dry_run,
                 operation_id=operation_id,
                 planned_destinations=planned_destinations,
+                reserved_destinations=reserved_destinations,
                 primary_was_planned=primary_was_planned,
                 cancel_signal=cancel_signal,
                 execution=execution,

@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from app.core.config import Config
+from app.core.destination_paths import reservation_key
 from app.core.exceptions import ConflictError, MutationPolicyError, PlanAuthorizationError
 from app.core.integrity import (
     MutationActionKind,
@@ -469,6 +470,7 @@ class SortingSupportMixin:
         dry_run: bool,
         operation_id: str,
         planned_destinations: Mapping[str, Path],
+        reserved_destinations: set[str],
         primary_was_planned: bool,
         cancel_signal: Any,
         execution: OperationExecution | None,
@@ -512,6 +514,15 @@ class SortingSupportMixin:
                 if coverage and not primary_was_planned
                 else None
             )
+            missing = coverage.get(member.path)
+            if dry_run and repair is None and missing is not None and missing.state == "missing":
+                # Without a plan this is the first to decide it, just like the preview.
+                key = reservation_key(missing.path)
+                if key in reserved_destinations:
+                    coverage[member.path] = replace(missing, state="conflict")
+                else:
+                    reserved_destinations.add(key)
+                    repair = missing.path
             if repair is None and primary["status"] in {"already_in_destination", "kept_in_place"}:
                 covered = coverage.get(member.path)
                 companion["status"] = "kept_in_place"

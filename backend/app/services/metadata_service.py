@@ -54,8 +54,8 @@ class MetadataService:
         """Embed *keywords* (tags) into the media file at *path*.
 
         Strategy by type:
-          * JPEG → EXIF ``XPKeywords`` (the Windows Explorer "Tags" field) plus
-            ``ImageDescription`` when the photo has no caption yet. Everything
+          * JPEG → EXIF ``XPKeywords`` (the Windows Explorer "Tags" field). No
+            caption is written: it may stand elsewhere in the file. Everything
             else in the file stays byte for byte as it was, and keywords it
             already has stay in front of the new ones.
           * Everything else, and a JPEG whose EXIF is damaged → a portable
@@ -89,13 +89,11 @@ class MetadataService:
 
     @staticmethod
     def _write_exif_keywords(path: Path, keywords: list[str]) -> bool:
-        """Write keywords to EXIF XPKeywords + ImageDescription (JPEG)."""
+        """Write keywords to EXIF XPKeywords (JPEG)."""
         try:
             _change_exif(
                 path,
-                lambda data: with_keywords(
-                    data, lambda existing: _with_new(existing, keywords), ", ".join(keywords)
-                ),
+                lambda data: with_keywords(data, lambda existing: _with_new(existing, keywords)),
             )
             logger.debug("Embedded keywords in EXIF", path=str(path), count=len(keywords))
             return True

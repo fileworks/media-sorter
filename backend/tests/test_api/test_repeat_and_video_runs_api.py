@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -12,7 +13,7 @@ from PIL import Image
 
 from app.core.integrity import OptimizationProfile, PreservationProfile
 from app.core.paths import resolve_app_paths
-from app.services.dedup_index import DedupIndex
+from app.services.dedup_index import DedupIndex, resolve_index_path
 from app.services.filesystem_service import TraversalIssue
 from app.services.sorting_support import (
     DATE_NOT_CORRECTED,
@@ -256,16 +257,18 @@ def test_a_changed_copy_does_not_stand_for_a_wanted_conversion(tmp_path: Path) -
     assert {Path(name).suffix for name in _library_files(library)} == {".jpg", ".webp"}
 
 
-def test_a_photo_the_camera_saved_twice_keeps_both_files(tmp_path: Path) -> None:
+@pytest.mark.parametrize("second", [".jpg", ".jpeg", ".JPG"])
+def test_a_photo_the_camera_saved_twice_keeps_both_files(tmp_path: Path, second: str) -> None:
     """RAW beside a JPEG: converting the first would take the second one's name."""
     library = Library(tmp_path)
     whole = library.source / "20240310_120000.dng"
     whole.write_bytes(b"raw picture" * 50)
-    beside = photo(library.source / "20240310_120000.jpg", 1)
+    beside = photo(library.source / f"20240310_120000{second}", 1)
     wanted = {**_converting(), "image_format": "jpeg", "copy_instead_of_move": False}
     contents = {whole.name: whole.read_bytes(), beside.name: beside.read_bytes()}
     with library.running(library.config(**wanted)):
         preview = library.preview()
+        assert Path(preview["items"][0]["destination"]).suffix == ".dng"
         records = library.records(library.run(preview))
     assert {record["status"] for record in records.values()} == {"success"}
     assert {path.name: path.read_bytes() for path in library.destination.glob("2024/*")} == contents
@@ -285,3 +288,79 @@ def test_a_sidecar_stays_with_a_photo_that_cannot_be_converted(tmp_path: Path) -
         "2024/20240310_120000.jpg.xmp",
     }
     assert not list(library.source.iterdir())
+
+
+def test_a_failed_conversion_does_not_meet_the_edits_of_another_photo(tmp_path: Path) -> None:
+    library = Library(tmp_path)
+    broken = library.source / "20240310_120000.jpg"
+    broken.write_bytes(b"\xff\xd8\xff\xe0 cut off")
+    broken.with_name(f"{broken.name}.xmp").write_text("edits", "utf8")
+    other = library.destination / "2024" / f"{broken.name}.xmp"
+    other.parent.mkdir()
+    other.write_text("edits of another photo", "utf8")
+    with library.running(library.config(**_converting(), copy_instead_of_move=False)):
+        records = library.records(library.run(library.preview()))
+    assert {record["status"] for record in records.values()} == {"success"}
+    placed = other.with_name("20240310_120000_001.jpg.xmp")
+    assert placed.with_suffix("").is_file()
+    assert (placed.read_text("utf8"), other.read_text("utf8")) == (
+        "edits",
+        "edits of another photo",
+    )
+
+
+def test_a_later_sidecar_is_added_as_preview_and_dry_run_say(tmp_path: Path) -> None:
+    library = Library(tmp_path)
+    original = photo(library.source / "a.jpg", 1)
+    with library.running(library.config(**_converting())):
+        library.run(library.preview())
+        original.with_name("a.xmp").write_text("edits", "utf8")
+        preview = library.preview()
+        tried = library.dry_run()
+        done = library.run(preview)
+    (companion,) = preview["items"][0]["companions"]
+    assert [result["uncovered_companions"] for result in (tried, done)] == [0, 0]
+    assert Path(companion["destination"]).read_text("utf8") == "edits"
+
+
+def test_a_companion_of_a_converted_photo_is_not_told_about_an_identical_one(
+    tmp_path: Path,
+) -> None:
+    library = Library(tmp_path)
+    original = photo(library.source / "a.jpg", 1)
+    with library.running(library.config(**_converting())):
+        library.run(library.preview())
+        renamed = original.rename(library.source / "other.jpg")
+        renamed.with_name("other.xmp").write_text("edits", "utf8")
+        (item,) = library.preview()["items"]
+    assert item["duplicate_type"] == "derived"
+    assert "identical" not in item["companions"][0]["warning"].lower()
+
+
+def test_a_preview_knows_what_an_interrupted_run_wrote_last(tmp_path: Path) -> None:
+    library = Library(tmp_path)
+    photo(library.source / "a.jpg", 1)
+    config = library.config(**_converting())
+    index = resolve_index_path(config)
+    # Another reader keeps the newest changes in the file beside the index.
+    with library.running(config):
+        library.run(library.preview())
+        photo(library.source / "b.jpg", 2)
+        reader = sqlite3.connect(index)
+        reader.execute("SELECT count(*) FROM files").fetchone()
+        preview = library.preview()
+        library.run(preview)
+        assert index.with_name(f"{index.name}-wal").stat().st_size
+        again = library.preview()
+        reader.close()
+    assert set(statuses(again).values()) == {"already_in_destination"}
+
+
+def test_the_plan_counts_only_files_it_changes(tmp_path: Path) -> None:
+    library = Library(tmp_path)
+    photo(library.source / "20240310_120000.jpg", 1)
+    (library.source / "20240310_120000.dng").write_bytes(b"raw picture" * 50)
+    Image.new("RGB", (64, 64), "red").save(library.source / "20240311_120000.png")
+    with library.running(library.config(**{**_converting(), "image_format": "jpeg"})):
+        impact = library.preview()["impact"]
+    assert impact["conversion_originals_retained"] == 1

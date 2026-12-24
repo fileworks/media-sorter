@@ -39,7 +39,7 @@ from app.core.media_units import (
     UnmatchedCompanion,
     bind_media_units,
 )
-from app.core.root_guard import is_within
+from app.core.root_guard import leads_into
 from app.services.verified_transfer import TransferResult, transfer_path
 
 # The media extension registries live in app.utils.media_utils (the single source
@@ -404,12 +404,6 @@ def _uninspectable_entry(entry: Path, exc: OSError) -> TraversalIssue:
     return TraversalIssue(str(entry), type(exc).__name__, message)
 
 
-def _leads_into(entry: Path, roots: Sequence[Path]) -> bool:
-    """Whether following the link ``entry`` would reach one of ``roots``."""
-    target = entry.resolve(strict=False)
-    return any(is_within(root, target) or is_within(target, root) for root in roots)
-
-
 def is_within_any(path: Path, roots: Sequence[Path]) -> bool:
     """Whether ``path`` sits under any root, including filesystem aliases."""
     return any(path_relationship(root, path) in {"equal", "left_contains_right"} for root in roots)
@@ -757,7 +751,7 @@ class FileSystemService:
             is_file_entry = stat.S_ISREG(mode)
             is_dir_entry = stat.S_ISDIR(mode)
 
-            if linked and _leads_into(entry, off_limits):
+            if linked and leads_into(entry, off_limits):
                 result.skipped_directories.append(SkippedDirectory(str(entry), "configured_folder"))
                 continue
 

@@ -52,7 +52,7 @@ class CompanionCoverage:
                 "this companion stays in the source."
             )
         return (
-            "An identical main file is in the library, but not from this folder; "
+            "The main file is already in the library, but not from this folder; "
             "this companion stays in the source."
         )
 

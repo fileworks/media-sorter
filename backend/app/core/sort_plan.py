@@ -33,7 +33,7 @@ from app.core.destination_paths import (
 )
 from app.core.exceptions import ConflictError, PlanAuthorizationError
 from app.core.integrity import MutationActionKind, SourceEffect
-from app.core.media_units import primary_rank
+from app.core.media_units import JPEG_EXTENSIONS, primary_rank
 from app.core.paths import path_identity_key
 from app.core.provenance import OutcomeProvenance
 from app.utils.change_time import change_time_ns, is_settled
@@ -1267,9 +1267,14 @@ def build_impact(
     companion_only = set(_unit_primaries(actions)) - {
         action.source_path if action.unit_id is not None else None for action in primaries
     }
-    sortable_primaries = sum(
-        action.disposition == "sort" and action.companion_role is None for action in actions
-    )
+    sorted_files = [action for action in primaries if action.disposition == "sort"]
+    converted = [
+        action
+        for action in sorted_files
+        if converts_media
+        and Path(action.reviewed_destination_path).suffix.casefold()
+        != Path(action.source_path).suffix.casefold()
+    ]
     return FrozenSortImpact(
         # A count of reviewed primary files the run will act on, not a flag.
         # Companions are separate actions but remain part of their primary's
@@ -1287,18 +1292,14 @@ def build_impact(
         # no conversion discards its original. The counter that drove the
         # "originals will not be retained" warning now drives nothing.
         conversion_without_originals=0,
-        conversion_originals_retained=sortable_primaries if converts_media else 0,
-        estimated_converted_bytes=(
-            sum(
-                action.expected_size_bytes
-                for action in actions
-                if action.disposition == "sort" and action.companion_role is None
-            )
-            if converts_media
-            else 0
-        ),
+        conversion_originals_retained=len(converted),
+        estimated_converted_bytes=sum(action.expected_size_bytes for action in converted),
         companions_left_in_place=companions_left_in_place,
-        embedded_tag_count=sortable_primaries if embeds_tags else 0,
+        # Only a JPEG is ever changed; every other format gets a sidecar.
+        embedded_tag_count=sum(
+            embeds_tags and Path(action.reviewed_destination_path).suffix.lower() in JPEG_EXTENSIONS
+            for action in sorted_files
+        ),
         unresolved_count=unresolved_count,
     )
 

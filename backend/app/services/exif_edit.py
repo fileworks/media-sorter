@@ -11,9 +11,11 @@ from __future__ import annotations
 import struct
 from collections.abc import Callable
 
-IMAGE_DESCRIPTION, DATE_TIME, XP_KEYWORDS = 0x010E, 0x0132, 0x9C9E
+DATE_TIME, XP_KEYWORDS = 0x0132, 0x9C9E
 DATE_TIME_ORIGINAL, DATE_TIME_DIGITIZED = 0x9003, 0x9004
-_EXIF_POINTER = 0x8769
+_EXIF_POINTER, _GPS_POINTER, _INTEROP_POINTER = 0x8769, 0x8825, 0xA005
+_SUB_DIRECTORIES, _THUMBNAIL = 0x014A, (0x0201, 0x0202)
+_POINTERS = {_EXIF_POINTER, _GPS_POINTER, _INTEROP_POINTER}
 _BYTE, _ASCII, _LONG, _UTF8 = 1, 2, 4, 129
 _SIZES = {1: 1, 2: 1, 3: 2, 4: 4, 5: 8, 6: 1, 7: 1, 8: 2, 9: 4, 10: 8, 11: 4, 12: 8, _UTF8: 1}
 
@@ -57,15 +59,54 @@ class _Tiff:
         return value
 
     def directory(self, offset: int) -> tuple[list[tuple[int, bytes]], bytes]:
-        """The raw entries of one directory and the pointer to the next one."""
+        """The raw entries of one directory and what follows it.
+
+        That is the pointer to the thumbnail's directory after the first one.
+        Programs often leave it out elsewhere, so nothing else may rely on it.
+        """
         start, count = offset + 2, self.read("H", offset)
         end = start + 12 * count
-        if offset < 8 or end + 4 > len(self.data):
+        if offset < 8 or end > len(self.data):
             raise ValueError("damaged EXIF directory")
         entries = [
             (self.read("H", at), self.data[at + 2 : at + 12]) for at in range(start, end, 12)
         ]
         return entries, self.data[end : end + 4]
+
+    def check(self) -> None:
+        """Every field must lie inside the block, before anything is added to it.
+
+        A pointer that leads behind the end would find the new bytes there, and
+        a program would show them as the camera's name.
+        """
+        first = self.read("I", 4)
+        following = self.directory(first)[1]
+        waiting, seen = [first], set[int]()
+        if thumbnails := struct.unpack(self.order + "I", following)[0]:
+            waiting.append(thumbnails)
+        while waiting:
+            offset = waiting.pop()
+            if offset in seen:
+                raise ValueError("EXIF directory leads back to itself")
+            seen.add(offset)
+            entries, _following = self.directory(offset)
+            for tag, raw in entries:
+                kind, count, place = struct.unpack(self.order + "HII", raw)
+                size = _SIZES.get(kind, 1) * count
+                if size > 4 and (place < 8 or place + size > len(self.data)):
+                    raise ValueError("EXIF field outside its block")
+                if tag in _POINTERS:
+                    waiting.append(place)
+                elif tag == _SUB_DIRECTORIES:
+                    raise ValueError("EXIF directories of an unusual kind")
+            thumbnail = [
+                struct.unpack_from(self.order + "I", raw, 6)[0]
+                for wanted in _THUMBNAIL
+                for tag, raw in entries
+                if tag == wanted
+            ]
+            if sum(thumbnail) > len(self.data):
+                raise ValueError("thumbnail outside the EXIF block")
 
     def value(self, entries: list[tuple[int, bytes]], tag: int, kinds: set[int]) -> bytes | None:
         """The content of a field, None without one."""
@@ -109,6 +150,7 @@ def _changed(jpeg: bytes, change: Callable[[_Tiff], None]) -> bytes:
     try:
         start, end, content = _exif_segment(jpeg)
         tiff = _Tiff(content)
+        tiff.check()
         change(tiff)
     except struct.error as exc:
         raise ValueError("damaged EXIF") from exc
@@ -127,8 +169,8 @@ def _text(content: bytes | None) -> str:
     return (content or b"").decode("utf-16-le").rstrip("\x00")
 
 
-def with_keywords(jpeg: bytes, merge: Callable[[list[str]], list[str]], caption: str) -> bytes:
-    """Add keywords to those the photo has, and a caption when it has none."""
+def with_keywords(jpeg: bytes, merge: Callable[[list[str]], list[str]]) -> bytes:
+    """Add keywords to those the photo has."""
 
     def change(tiff: _Tiff) -> None:
         entries, following = tiff.directory(tiff.read("I", 4))
@@ -137,9 +179,6 @@ def with_keywords(jpeg: bytes, merge: Callable[[list[str]], list[str]], caption:
         fields: Fields = {
             XP_KEYWORDS: (_BYTE, ";".join(words).encode("utf-16-le") + b"\x00\x00"),
         }
-        described = tiff.value(entries, IMAGE_DESCRIPTION, {_BYTE, _ASCII, 7, _UTF8})
-        if not (described or b"").strip(b"\x00 "):
-            fields[IMAGE_DESCRIPTION] = (_ASCII, caption.encode("ascii", "ignore") + b"\x00")
         _point_to(tiff, tiff.rewrite(entries, following, fields))
 
     return _changed(jpeg, change)
@@ -152,13 +191,13 @@ def with_dates(jpeg: bytes, date: str) -> bytes:
     def change(tiff: _Tiff) -> None:
         entries, following = tiff.directory(tiff.read("I", 4))
         pointer = tiff.value(entries, _EXIF_POINTER, {_LONG})
-        inner, after = (
-            ([], b"\x00" * 4)
+        inner = (
+            []
             if pointer is None
-            else tiff.directory(struct.unpack(tiff.order + "I", pointer)[0])
+            else tiff.directory(struct.unpack(tiff.order + "I", pointer)[0])[0]
         )
         dates: Fields = {DATE_TIME_ORIGINAL: value, DATE_TIME_DIGITIZED: value}
-        offset = tiff.rewrite(inner, after, dates)
+        offset = tiff.rewrite(inner, b"\x00" * 4, dates)
         fields = {DATE_TIME: value, _EXIF_POINTER: (_LONG, struct.pack(tiff.order + "I", offset))}
         _point_to(tiff, tiff.rewrite(entries, following, fields))
 

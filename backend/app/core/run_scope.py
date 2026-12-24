@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING
 
 from app.core.exceptions import LibraryProfileError
 from app.core.library_profiles import LibraryProfile, LibraryRoot
-from app.core.library_validation import require_index_outside_references
+from app.core.library_validation import require_outside_references
 from app.utils.path_utils import path_relationship
 
 if TYPE_CHECKING:
@@ -45,7 +45,7 @@ def apply_run_scope(config: Config, excluded_roots: Iterable[str] = ()) -> Appli
         copy_instead_of_move=snapshot.copy_instead_of_move,
     )
     # A reference left out of this run is still never written to.
-    require_index_outside_references(snapshot.dedup_index_path, profile)
+    require_outside_references(snapshot.dedup_index_path, profile)
     requested = tuple(dict.fromkeys(value.strip() for value in excluded_roots if value.strip()))
     if not requested:
         return AppliedRunScope(snapshot, (), ())

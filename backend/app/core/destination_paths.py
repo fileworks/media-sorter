@@ -23,7 +23,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Protocol
 
-from app.core.media_units import EDIT_SIDECAR_EXTENSIONS
+from app.core.media_units import EDIT_SIDECAR_EXTENSIONS, JPEG_EXTENSIONS
 from app.core.paths import path_identity_key
 from app.core.provenance import OutcomeProvenance, PathSegmentProvenance
 from app.utils.path_utils import sanitize_path_segment
@@ -126,8 +126,8 @@ def reserve_destination(
     Companions inherit their primary's final stem, so a name is only free when
     every companion's name beside it is free as well. The whole unit takes the
     same suffix; otherwise one of two equally named sidecars would be lost.
-    A file that will be converted first arrives in its own format, so that name
-    must be free too.
+    A file that will be converted first arrives in its own format, and stays that
+    way when the conversion fails, so those names must be free too.
 
     The reservation set holds `path_identity_key` strings rather than `Path`
     objects (C-06). Keyed by `Path`, two spellings of one accented name — NFC
@@ -148,7 +148,9 @@ def reserve_destination(
             *(companion_destination(candidate, companion, source) for companion in companions),
         ]
         if source is not None and candidate.suffix.casefold() != source.suffix.casefold():
-            names.append(initial_transfer_destination(candidate, source))
+            unconverted = initial_transfer_destination(candidate, source)
+            names.append(unconverted)
+            names.extend(companion_destination(unconverted, item, source) for item in companions)
         keys = [reservation_key(name) for name in names]
         if not any(key in reserved or name.exists() for key, name in zip(keys, names, strict=True)):
             break
@@ -188,9 +190,14 @@ def destination_beside(proposed: Path, source: Path, companions: Sequence[Path])
     the RAW as well would give two files of one unit the same name, so it keeps
     its own format.
     """
-    own = reservation_key(proposed)
+
+    def name_and_format(path: Path) -> str:
+        jpeg = path.suffix.lower() in JPEG_EXTENSIONS
+        return reservation_key(path.with_suffix(".jpg") if jpeg else path)
+
+    own = name_and_format(proposed)
     if proposed.suffix.casefold() != source.suffix.casefold() and any(
-        reservation_key(companion_destination(proposed, companion, source)) == own
+        name_and_format(companion_destination(proposed, companion, source)) == own
         for companion in companions
     ):
         return initial_transfer_destination(proposed, source)

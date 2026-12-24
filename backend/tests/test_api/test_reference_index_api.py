@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -12,6 +12,7 @@ from app.core.library_validation import validate_configured_library
 from app.core.run_scope import apply_run_scope
 from app.services.dedup_index import DEFAULT_INDEX_FILENAME, DedupIndex, reference_index_path
 from app.services.duplicate_service import DuplicateService
+from tests.capabilities import link_directory
 from tests.library_scenario import Library, copy, photo, statuses
 
 
@@ -78,24 +79,62 @@ def test_another_library_with_a_similar_name_covers_nothing(tmp_path: Path) -> N
             library.run(library.preview())
 
 
-@pytest.mark.skipif(sys.platform != "win32", reason="needs a junction")
-def test_a_link_to_a_reference_is_not_read_as_the_destination(tmp_path: Path) -> None:
-    import _winapi
-
+@pytest.mark.parametrize("target", ["reference", "folder around it"])
+@pytest.mark.parametrize("excluded", [False, True])
+@pytest.mark.parametrize("elsewhere", [False, True])
+def test_a_link_to_a_reference_is_not_read_as_the_destination(
+    tmp_path: Path, target: str, excluded: bool, elsewhere: bool
+) -> None:
     library = Library(tmp_path)
-    reference = tmp_path / "old-library"
+    reference = tmp_path / "archive" / "old-library"
     copy(photo(library.source / "known.jpg", 9), reference / "medical-history.jpg")
-    _winapi.CreateJunction(str(reference), str(library.destination / "mount"))
-    index = library.destination / DEFAULT_INDEX_FILENAME
+    link_directory(
+        library.destination / "mount", reference if target == "reference" else reference.parent
+    )
+    index = library.destination / ("own.sqlite3" if elsewhere else DEFAULT_INDEX_FILENAME)
     DedupIndex(index).refresh(
         library.destination, DuplicateService(), perceptual=False, sample_video=False
     )
     assert b"medical-history" in _names_in(index)
-    with library.running(library.config(references=[reference])):
-        preview = library.preview()
-        assert [item["covered_by"] for item in preview["items"]] == ["reference"]
-        library.run(preview)
+    settings: dict[str, Any] = {"dedup_index_path": str(index)} if elsewhere else {}
+    skipped = ["reference-1"] if excluded else []
+    with library.running(library.config(references=[reference], **settings)):
+        preview = library.preview(skipped)
+        assert [item["covered_by"] for item in preview["items"]] == [
+            None if excluded else "reference"
+        ]
+        library.run(preview, excluded_roots=skipped)
     assert b"medical-history" not in _names_in(index)
+
+
+def test_a_chosen_index_in_the_destination_loses_old_names_too(tmp_path: Path) -> None:
+    library = Library(tmp_path)
+    photo(library.source / "new.jpg", 1)
+    photo(tmp_path / "old-library" / "medical-history.jpg", 2)
+    index = library.destination / "own.sqlite3"
+    DedupIndex(index).refresh(
+        tmp_path / "old-library", DuplicateService(), perceptual=False, sample_video=False
+    )
+    with library.running(library.config(dedup_index_path=str(index))):
+        library.run(library.preview())
+    assert b"medical-history" not in _names_in(index)
+
+
+@pytest.mark.parametrize("inside", ["destination", "reference"])
+def test_a_skipped_reference_is_still_kept_apart_from_the_destination(
+    tmp_path: Path, inside: str
+) -> None:
+    library = Library(tmp_path)
+    if inside == "destination":
+        reference = tmp_path / "old-library"
+        library.destination = reference / "new"
+        library.destination.mkdir(parents=True)
+    else:
+        reference = library.destination / "old-library"
+        reference.mkdir()
+    config = library.config(references=[reference])
+    with pytest.raises(LibraryProfileError, match="must be separate"):
+        apply_run_scope(config, ["reference-1"])
 
 
 @pytest.mark.parametrize("folder", ["", "inside"])

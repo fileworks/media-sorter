@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shutil
 import sqlite3
 import tempfile
@@ -24,6 +25,7 @@ from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from functools import cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -31,6 +33,7 @@ from app.background_tasks.task_manager import CancellationToken
 from app.core.config import Config
 from app.core.logging_config import get_logger
 from app.core.paths import path_identity_key, resolve_app_paths
+from app.core.root_guard import is_within, leads_into
 from app.services.destination import (
     CONTEXTUAL_COPY_FOLDER,
     RECOGNIZED_SET_ASIDE_FOLDERS,
@@ -47,7 +50,11 @@ from app.services.filesystem_service import TraversalIssue
 from app.services.verified_transfer import stream_sha256
 from app.utils.change_time import change_time_ns
 from app.utils.media_utils import is_image, is_media, is_video
-from app.utils.path_utils import is_directory_link, is_windows_system_directory
+from app.utils.path_utils import (
+    is_directory_link,
+    is_windows_system_directory,
+    path_relationship,
+)
 
 if TYPE_CHECKING:
     from app.background_tasks.task_manager import Task
@@ -101,17 +108,22 @@ def remember_derived_result(
         logger.warning("Converted file not remembered", path=str(result), error=str(exc))
 
 
-def forget_foreign_names(config: Config) -> None:
-    """Clear names of other folders from the index an earlier version left.
+def forget_foreign_names(config: Config, folders: Sequence[Path]) -> None:
+    """Clear names of other folders from the indexes earlier versions left.
 
-    It lies in the destination even when this run uses another index or none.
+    They lie in the destination even when this run uses another index or none.
     """
-    index = Path(config.target_directory) / DEFAULT_INDEX_FILENAME
-    try:
-        if index.is_file():
-            DedupIndex(index).forget_outside(Path(config.target_directory).resolve())
-    except (OSError, sqlite3.Error) as exc:
-        logger.warning("Old library index not cleaned", path=str(index), error=str(exc))
+    destination = Path(config.target_directory).resolve()
+    for index in {destination / DEFAULT_INDEX_FILENAME, resolve_index_path(config)}:
+        try:
+            if index.is_file() and is_within(destination, index):
+                DedupIndex(index).forget_outside(destination, _others(folders, destination))
+        except (OSError, sqlite3.Error) as exc:
+            logger.warning("Old library index not cleaned", path=str(index), error=str(exc))
+
+
+def _others(folders: Sequence[Path], root: Path) -> tuple[Path, ...]:
+    return tuple(folder for folder in folders if path_relationship(folder, root) != "equal")
 
 
 @dataclass(frozen=True)
@@ -151,6 +163,7 @@ def comparison_registry(
     config: Config,
     library: ValidatedLibraryProfile,
     duplicates: DuplicateService,
+    folders: Sequence[Path],
     *,
     keep_index: bool,
     cancel_event: CancellationToken | None = None,
@@ -161,19 +174,23 @@ def comparison_registry(
     Preview and run both build it here. They once disagreed about references, so
     Review promised copies that the run then did not make. Without ``keep_index``
     the stored indexes are only read and the work happens in temporary copies.
+    ``folders`` are all folders of the saved library, also those a run skips.
     """
     registry = DuplicateRegistry(result_suffix=lambda path: converted_suffix(path, config))
-    protected = [item.canonical_path for item in library.references]
     parts = [(item, reference_index_path(item.canonical_path)) for item in library.references]
     if library.destination is not None:
         parts.insert(0, (library.destination, resolve_index_path(config)))
     with tempfile.TemporaryDirectory(prefix="mediasort-preview-index-") as folder:
         for number, (item, stored) in enumerate(parts):
+            if cancel_event is not None and cancel_event.is_set():
+                break
+            others = _others(folders, item.canonical_path)
             if keep_index:
                 index = DedupIndex(stored)
             else:
                 index = DedupIndex(Path(folder) / f"{number}.sqlite3")
                 index.seed_from(stored)
+                index.forget_outside(item.canonical_path, others)
             index.refresh(
                 item.canonical_path,
                 duplicates,
@@ -182,7 +199,7 @@ def comparison_registry(
                 cancel_event=cancel_event,
                 task=task,
                 exclusions=item.exclusions,
-                protected=protected if item is library.destination else (),
+                protected=others,
             )
             index.load_registry([item.canonical_path], exclusions=item.exclusions, into=registry)
     return registry
@@ -251,24 +268,45 @@ class DedupIndex:
         """Start a throw-away index from the library's own, which is only read.
 
         Unchanged files keep their signatures, so a preview neither reads the
-        whole library again nor forgets which files were converted. A library
-        index another process is writing, or one that cannot be read, is left
-        out: the refresh then simply computes everything itself.
+        whole library again nor forgets which files were converted. What an
+        interrupted run wrote last is still in the file beside it. An index that
+        cannot be read is left out: the refresh then computes everything itself.
         """
-        wal = library_index.with_name(library_index.name + "-wal")
+        if not library_index.is_file():
+            return
+        copies = {
+            library_index.with_name(library_index.name + suffix): self._path.with_name(
+                self._path.name + suffix
+            )
+            for suffix in ("", "-wal")
+        }
         try:
-            if not library_index.is_file() or (wal.exists() and wal.stat().st_size):
-                return
-            shutil.copyfile(library_index, self._path)
+            for stored, copied in copies.items():
+                copied.unlink(missing_ok=True)
+                if stored.exists():
+                    shutil.copyfile(stored, copied)
             self._init_schema()
+            with self._connect() as conn:
+                if conn.execute("PRAGMA quick_check(1)").fetchone()[0] != "ok":
+                    raise sqlite3.DatabaseError("damaged copy")
         except (OSError, sqlite3.Error) as exc:
             logger.info("Library index not reused for the preview", error=str(exc))
-            self._path.unlink(missing_ok=True)
+            for suffix in ("", "-wal", "-shm"):
+                self._path.with_name(self._path.name + suffix).unlink(missing_ok=True)
             self._init_schema()
 
-    def forget_outside(self, destination: Path) -> None:
-        """Remove files of other folders, which earlier versions also listed."""
+    def forget_outside(self, destination: Path, others: Sequence[Path]) -> None:
+        """Remove files of ``others``, which earlier versions also listed.
+
+        A link inside the destination gave some of them a name that looks local.
+        """
         root = [_scope_key(destination)]
+
+        @cache
+        def foreign(folder: str) -> bool:
+            path = Path(folder)
+            return _scope_key(path.resolve()) != _scope_key(path) and leads_into(path, others)
+
         with self._connect() as conn:
             conn.executemany(
                 "DELETE FROM files WHERE path = ?",
@@ -276,6 +314,7 @@ class DedupIndex:
                     (row["path"],)
                     for row in conn.execute("SELECT path FROM files").fetchall()
                     if _scope_rank(row["path"], root, ()) is None
+                    or foreign(os.path.dirname(row["path"]))
                 ],
             )
 
@@ -535,8 +574,8 @@ class DedupIndex:
     ) -> tuple[list[Path], list[TraversalIssue], bool]:
         """All media files under the destination, minus quarantine outcomes.
 
-        A link into a ``protected`` folder is not followed: those files belong
-        to that folder and are compared there.
+        A link that reaches a ``protected`` folder is not followed: those files
+        belong to that folder and are compared there, or not at all.
         """
         if not dest_root.is_dir():
             return [], [], False
@@ -554,7 +593,7 @@ class DedupIndex:
             if cancel_event is not None and cancel_event.is_set():
                 return results, issues, True
             try:
-                if any(current.resolve().is_relative_to(root) for root in linked):
+                if linked and leads_into(current, linked):
                     continue
                 marker = current.stat()
                 if (marker.st_dev, marker.st_ino) in visited:

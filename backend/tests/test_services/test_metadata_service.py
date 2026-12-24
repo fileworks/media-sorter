@@ -207,6 +207,15 @@ def test_only_the_wanted_fields_of_a_photo_change(
         pytest.param(_tiff("<", [(0x9C9E, 3, 1, b"\x42\x00\x00\x00")]), id="wrong type"),
         pytest.param(_tiff("<", [])[:9], id="cut off"),
         pytest.param(b"XX\x00\x00", id="no header"),
+        # New bytes behind the block would have become the name of the camera.
+        pytest.param(_tiff("<", [(0x010F, 2, 10, struct.pack("<I", 26))]), id="camera elsewhere"),
+        pytest.param(_tiff("<", [(0x8769, 4, 1, struct.pack("<I", 9000))]), id="lost directory"),
+        pytest.param(_tiff("<", [])[:-4] + struct.pack("<I", 999), id="lost next directory"),
+        pytest.param(_tiff("<", [])[:-4] + struct.pack("<I", 8), id="circle"),
+        pytest.param(
+            _tiff("<", [(0x0201, 4, 1, struct.pack("<I", 30)), (0x0202, 4, 1, b"\x40\0\0\0")]),
+            id="thumbnail elsewhere",
+        ),
     ],
 )
 def test_a_photo_with_damaged_exif_is_not_rewritten(
@@ -221,23 +230,24 @@ def test_a_photo_with_damaged_exif_is_not_rewritten(
 
 
 @pytest.mark.parametrize("kind", [2, 129])
-def test_a_caption_stays_in_either_text_format(
-    svc: MetadataService, jpeg_no_exif: Path, kind: int
-) -> None:
+def test_a_caption_stays_as_it_is(svc: MetadataService, jpeg_no_exif: Path, kind: int) -> None:
     caption = "Küste im Süden".encode()
-    _with_exif(
-        jpeg_no_exif, _tiff("<", [(0x010E, kind, len(caption), struct.pack("<I", 26))], caption)
-    )
+    field = (0x010E, kind, len(caption), struct.pack("<I", 26))
+    _with_exif(jpeg_no_exif, _tiff("<", [field], caption))
     assert svc.write_keywords(jpeg_no_exif, ["beach"]) == "embedded"
-    block = jpeg_no_exif.read_bytes()
-    assert (
-        block.count(caption) == 1
-        and block.count(struct.pack("<HHI", 0x010E, kind, len(caption))) == 2
-    )
+    assert jpeg_no_exif.read_bytes().count(caption) == 1
+
+
+def test_no_caption_is_made_up(svc: MetadataService, jpeg_no_exif: Path) -> None:
+    """It may already stand in the XMP part, where a second one would contradict it."""
+    piexif = pytest.importorskip("piexif")
+    assert svc.write_keywords(jpeg_no_exif, ["Küste", "東京"]) == "embedded"
+    assert piexif.ImageIFD.ImageDescription not in piexif.load(str(jpeg_no_exif))["0th"]
+    assert _read_xpkeywords(jpeg_no_exif) == "Küste;東京"
 
 
 def test_a_full_exif_block_is_not_cut(svc: MetadataService, jpeg_no_exif: Path) -> None:
-    before = _with_exif(jpeg_no_exif, _tiff("<", [], b"x" * 65_480))
+    before = _with_exif(jpeg_no_exif, _tiff("<", [], b"x" * 65_500))
     assert svc.write_keywords(jpeg_no_exif, ["dog"]) == "sidecar"
     assert not svc.set_creation_date(jpeg_no_exif, datetime(2020, 1, 2))
     assert jpeg_no_exif.read_bytes() == before
