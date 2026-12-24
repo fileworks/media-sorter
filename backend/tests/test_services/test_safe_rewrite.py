@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import errno
 import os
+import time
 from pathlib import Path
 
 import pytest
@@ -38,6 +39,7 @@ def test_a_photo_saved_meanwhile_stays(tmp_path: Path, keeps_date: bool) -> None
         rewrite(path) as new,
     ):
         new.candidate.write_bytes(b"new version")
+        time.sleep(0.05)  # longer than one tick of the clock that dates the change
         path.write_bytes(b"0riginal" if keeps_date else b"edited by another program")
         if keeps_date:
             os.utime(path, (1_600_000_000, 1_600_000_000))
