@@ -98,6 +98,7 @@ def format_preview(preview: Dict[str, Any], limit: int | None = 20) -> str:
     companions = [entry for item in items for entry in item.get("companions") or []]
     placed = [entry for entry in companions if entry.get("destination")]
     unmatched = preview.get("unmatched_companions") or []
+    embedded = impact.get("embedded_tag_count") or 0
     originals = (
         "are removed once their copy is verified"
         if moves
@@ -115,6 +116,11 @@ def format_preview(preview: Dict[str, Any], limit: int | None = 20) -> str:
         f"{len(companions) - len(placed) + len(unmatched)} stay where they are",
         f"  Will fail:     {stats.get('will_fail', 0)}",
         f"  Originals:     {originals}",
+        *(
+            [f"  Tags:          written into up to {embedded} files, which changes them"]
+            if embedded
+            else []
+        ),
         "=" * 50,
     ]
 

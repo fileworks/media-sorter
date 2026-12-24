@@ -68,6 +68,8 @@ class DuplicateMatch:
     # What the matched destination file must hash to when it is not a byte copy
     # but the file an earlier run made from this content, such as a conversion.
     keeper_sha256: str | None = None
+    # The library file was made from this one, so its bytes differ.
+    made_from_source: bool = False
 
 
 @dataclass
@@ -148,6 +150,19 @@ class DuplicateRegistry:
     #: Original content -> the library file an earlier run made from it, and
     #: that file's own checksum.
     derived: dict[str, tuple[str, str]] = field(default_factory=dict)
+    #: The suffix this run would give a file. A library file of another format
+    #: is not what the run would make, so it does not stand for the original.
+    result_suffix: Callable[[Path], str] | None = field(default=None, repr=False)
+
+    def makes_again(self, source: Path, result: Path) -> bool:
+        """Whether ``result`` has the format this run would give ``source``.
+
+        Its own format counts as well: that is what a failed conversion keeps.
+        """
+        if self.result_suffix is None:
+            return True
+        formats = {self.result_suffix(source).lower(), source.suffix.lower()}
+        return result.suffix.lower() in formats
 
     def find_exact(self, sha256: str) -> str | None:
         """First-seen path for this content, from memory or from the catalog."""
@@ -266,7 +281,11 @@ class DuplicateService:
                         True, "exact", 100, already_there, scope="destination", content_sha256=h
                     )
                 made_from_this = destination_registry.derived.get(h)
-                if made_from_this is not None and self._still_holds(*made_from_this, cancel_token):
+                if (
+                    made_from_this is not None
+                    and destination_registry.makes_again(file_path, Path(made_from_this[0]))
+                    and self._still_holds(*made_from_this, cancel_token)
+                ):
                     path, keeper_sha256 = made_from_this
                     return DuplicateMatch(
                         True,
@@ -276,6 +295,7 @@ class DuplicateService:
                         scope="destination",
                         content_sha256=h,
                         keeper_sha256=keeper_sha256,
+                        made_from_source=True,
                     )
             seen_this_run = registry.find_exact(h)
             # A file is never a duplicate of itself. In an ordinary run the

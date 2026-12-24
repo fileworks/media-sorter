@@ -274,6 +274,7 @@ function reasonOf(item: PreviewItem, stack: RowStack | null): RowReason {
         ? { key: "review.reason.junkBecause", params: { rule: item.quarantine_reason } }
         : { key: "review.reason.junk" };
     case "already_in_destination":
+      if (item.made_from_source) return { key: "review.reason.versionThere" };
       return {
         key:
           item.covered_by === "reference"

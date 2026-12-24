@@ -256,6 +256,8 @@ export const en = {
   "review.reason.junk": "Matched the junk filter.",
   "review.reason.junkBecause": "Matched the junk filter: {rule}.",
   "review.reason.alreadyThere": "An identical file is already at the destination.",
+  "review.reason.versionThere":
+    "The destination already has a file made from this one, for example a converted one. The original itself is not there.",
   "review.reason.inReference": "An identical file is already in a “Compare only” folder.",
   "review.reason.duplicatePending": "Still being compared — the run will not move it until it is.",
   "review.reason.duplicatePlain": "A duplicate of a file already in this run.",
@@ -562,6 +564,8 @@ export const en = {
   "report.note.notConverted":
     "The file could not be converted. It was sorted in its original format.",
   "report.note.notRepaired": "The file was sorted, but it is damaged and could not be repaired.",
+  "report.note.madeFromSource":
+    "That file was made from this one, for example converted. The original itself is not at the destination.",
   "report.note.changed":
     "The file or its destination changed after the preview, so it was left alone. Create a new preview.",
   "report.note.added":
@@ -595,7 +599,7 @@ export const en = {
   "report.column.destination": "Now at",
   "report.column.date": "Date",
   "report.column.size": "Size",
-  "report.sameFileAt": "Same file already at",
+  "report.sameFileAt": "Already at",
   "report.similarity": "{percent}%",
   "report.perPage": "Rows per page",
   "report.facet.result.all": "All results",
@@ -1327,7 +1331,7 @@ export const en = {
   "review.browse.stays.baseline.rule": "“Compare only” folders are never written to.",
   "review.browse.stays.already_there": "Already at the destination",
   "review.browse.stays.already_there.rule":
-    "An identical file is already there, so there is nothing to move.",
+    "An identical file, or one made from it, is already there, so there is nothing to move.",
   "review.browse.expand": "Open or close {folder}",
   "review.browse.showContents": "Show the contents of {folder}",
   "review.impactRefused":
@@ -2014,6 +2018,8 @@ export const de: Record<MessageKey, string> = {
   "review.reason.junk": "Vom Ausschussfilter erfasst.",
   "review.reason.junkBecause": "Vom Ausschussfilter erfasst: {rule}.",
   "review.reason.alreadyThere": "Eine identische Datei liegt bereits im Zielordner.",
+  "review.reason.versionThere":
+    "Im Zielordner liegt bereits eine daraus erstellte Datei, zum Beispiel eine umgewandelte. Das Original selbst liegt dort nicht.",
   "review.reason.inReference":
     "Eine identische Datei liegt bereits in einem „Nur vergleichen“-Ordner.",
   "review.reason.duplicatePending":
@@ -2336,6 +2342,8 @@ export const de: Record<MessageKey, string> = {
     "Die Datei ließ sich nicht umwandeln. Sie wurde im ursprünglichen Format einsortiert.",
   "report.note.notRepaired":
     "Die Datei wurde einsortiert, ist aber beschädigt und ließ sich nicht reparieren.",
+  "report.note.madeFromSource":
+    "Diese Datei wurde aus dem Original erstellt, zum Beispiel umgewandelt. Das Original selbst liegt nicht im Zielordner.",
   "report.note.changed":
     "Die Datei oder ihr Ziel hat sich nach der Vorschau geändert und blieb deshalb unberührt. Erstelle eine neue Vorschau.",
   "report.note.added":
@@ -2369,7 +2377,7 @@ export const de: Record<MessageKey, string> = {
   "report.column.destination": "Liegt jetzt in",
   "report.column.date": "Datum",
   "report.column.size": "Größe",
-  "report.sameFileAt": "Gleiche Datei liegt in",
+  "report.sameFileAt": "Liegt bereits in",
   "report.similarity": "{percent} %",
   "report.perPage": "Zeilen pro Seite",
   "report.facet.result.all": "Alle Ergebnisse",
@@ -3126,7 +3134,7 @@ export const de: Record<MessageKey, string> = {
   "review.browse.stays.baseline.rule": "In „Nur vergleichen“-Ordner wird nie geschrieben.",
   "review.browse.stays.already_there": "Bereits im Zielordner",
   "review.browse.stays.already_there.rule":
-    "Eine identische Datei liegt bereits dort, es gibt nichts zu verschieben.",
+    "Eine identische oder daraus erstellte Datei liegt bereits dort, es gibt nichts zu verschieben.",
   "review.browse.expand": "{folder} öffnen oder schließen",
   "review.browse.showContents": "Inhalt von {folder} anzeigen",
   "review.impactRefused":

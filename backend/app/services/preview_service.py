@@ -46,6 +46,7 @@ from app.services.dedup_index import (
     DedupIndex,
     comparison_registry,
     is_covered_by,
+    reference_index_path,
     resolve_index_path,
 )
 from app.services.destination import (
@@ -367,11 +368,18 @@ class PreviewService:
             with tempfile.TemporaryDirectory(prefix="mediasort-preview-index-") as index_dir:
                 index = DedupIndex(Path(index_dir) / "dedup.sqlite3")
                 await asyncio.to_thread(index.seed_from, resolve_index_path(config))
+                references_path = Path(index_dir) / "references.sqlite3"
+                if library.references:
+                    await asyncio.to_thread(
+                        DedupIndex(references_path).seed_from, reference_index_path()
+                    )
                 dest_registry = await asyncio.to_thread(
                     comparison_registry,
                     index,
+                    references_path,
                     library,
                     self._dups,
+                    config,
                     perceptual=config.duplicate_perceptual_enabled,
                     sample_video=True,
                     cancel_event=task.cancel_event if task is not None else None,
@@ -1091,6 +1099,7 @@ class PreviewService:
             "duplicate_type": dup_type,
             "duplicate_similarity": dup_similarity,
             "duplicate_of": dup_of,
+            "made_from_source": match.made_from_source,
             "duplicate_evaluation": dup_evaluation,
             "duplicate_unknown_reason": dup_unknown_reason,
             "source_root": str(source_root),

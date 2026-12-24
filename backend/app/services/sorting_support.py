@@ -124,6 +124,8 @@ def require_reviewed_destination(
 DATE_NOT_CORRECTED = "The wrong date inside this file could not be corrected."
 NOT_CONVERTED = "This file could not be converted. It was sorted in its original format."
 NOT_REPAIRED = "This file is damaged and could not be repaired. It was sorted unchanged."
+#: Said on a file that stayed because the library holds what a run made from it.
+MADE_FROM_SOURCE = "The destination holds a file made from this one, not the original itself."
 
 
 def operation_outcome(stats: dict[str, Any], *, cancelled: bool) -> OperationOutcomeCode:

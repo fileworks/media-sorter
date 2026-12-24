@@ -224,6 +224,20 @@ describe("toReviewRows", () => {
     });
   });
 
+  it("does not call a converted file identical to its original", () => {
+    const [row] = toReviewRows(
+      result(
+        item({
+          status: "already_in_destination",
+          destination: null,
+          covered_by: "destination",
+          made_from_source: true,
+        }),
+      ),
+    );
+    expect(row.reason.key).toBe("review.reason.versionThere");
+  });
+
   it.each([
     ["reference", "review.reason.inReference", "review.plannedStatus.inReference"],
     ["destination", "review.reason.alreadyThere", "review.plannedStatus.alreadyThere"],

@@ -28,8 +28,12 @@ from typing import TYPE_CHECKING, Any
 from app.background_tasks.task_manager import CancellationToken
 from app.core.config import Config
 from app.core.logging_config import get_logger
-from app.core.paths import path_identity_key
-from app.services.destination import CONTEXTUAL_COPY_FOLDER, RECOGNIZED_SET_ASIDE_FOLDERS
+from app.core.paths import path_identity_key, resolve_app_paths
+from app.services.destination import (
+    CONTEXTUAL_COPY_FOLDER,
+    RECOGNIZED_SET_ASIDE_FOLDERS,
+    converted_suffix,
+)
 from app.services.duplicate_service import (
     DuplicateCheckCancelled,
     DuplicateRegistry,
@@ -64,6 +68,14 @@ def resolve_index_path(config: Config) -> Path:
     if config.dedup_index_path:
         return Path(config.dedup_index_path)
     return Path(config.target_directory) / DEFAULT_INDEX_FILENAME
+
+
+def reference_index_path() -> Path:
+    """The index of "Compare only" folders, private to this computer.
+
+    Their file names have no business in the destination, which people share.
+    """
+    return resolve_app_paths().data_dir / "reference-index.sqlite3"
 
 
 def remember_derived_result(config: Config, source_sha256: str | None, result: Path) -> None:
@@ -130,8 +142,10 @@ def is_covered_by(path: str, roots: Sequence[Path]) -> bool:
 
 def comparison_registry(
     index: DedupIndex,
+    reference_index: Path,
     library: ValidatedLibraryProfile,
     duplicates: DuplicateService,
+    config: Config,
     *,
     perceptual: bool,
     sample_video: bool,
@@ -143,9 +157,14 @@ def comparison_registry(
     Preview and run both build it here. They once disagreed about references, so
     Review promised copies that the run then did not make.
     """
-    roots = [item for item in (library.destination, *library.references) if item is not None]
-    for item in roots:
-        index.refresh(
+    registry = DuplicateRegistry(result_suffix=lambda path: converted_suffix(path, config))
+    groups = [(index, [library.destination] if library.destination is not None else [])]
+    if library.references:
+        groups.append((DedupIndex(reference_index), list(library.references)))
+    if library.destination is not None:
+        index.forget_outside(library.destination.canonical_path)
+    for part, item in [(part, item) for part, roots in groups for item in roots]:
+        part.refresh(
             item.canonical_path,
             duplicates,
             perceptual=perceptual,
@@ -154,10 +173,13 @@ def comparison_registry(
             task=task,
             exclusions=item.exclusions,
         )
-    return index.load_registry(
-        [item.canonical_path for item in roots],
-        exclusions=[path for item in roots for path in item.exclusions],
-    )
+    for part, roots in groups:
+        part.load_registry(
+            [item.canonical_path for item in roots],
+            exclusions=[path for item in roots for path in item.exclusions],
+            into=registry,
+        )
+    return registry
 
 
 class DedupIndex:
@@ -234,6 +256,27 @@ class DedupIndex:
             logger.info("Library index not reused for the preview", error=str(exc))
             self._path.unlink(missing_ok=True)
             self._init_schema()
+
+    def forget_outside(self, destination: Path) -> None:
+        """Remove files of other folders from an index kept inside the destination.
+
+        Earlier versions also listed "Compare only" folders there. An index
+        elsewhere may serve several destinations and keeps its rows.
+        """
+        root = [_scope_key(destination)]
+        if not _is_within(str(self._path), destination):
+            return
+        with self._connect() as conn:
+            # Without this the names would stay readable in the freed pages.
+            conn.execute("PRAGMA secure_delete=ON")
+            conn.executemany(
+                "DELETE FROM files WHERE path = ?",
+                [
+                    (row["path"],)
+                    for row in conn.execute("SELECT path FROM files").fetchall()
+                    if _scope_rank(row["path"], root, ()) is None
+                ],
+            )
 
     def record_derived(self, source_sha256: str, path: Path) -> None:
         """Remember that ``path`` was made from this original content."""
@@ -612,7 +655,11 @@ class DedupIndex:
     # ------------------------------------------------------------------ #
 
     def load_registry(
-        self, roots: Sequence[Path] | None = None, *, exclusions: Sequence[Path] = ()
+        self,
+        roots: Sequence[Path] | None = None,
+        *,
+        exclusions: Sequence[Path] = (),
+        into: DuplicateRegistry | None = None,
     ) -> DuplicateRegistry:
         """Materialise the rows of the given roots as a read-only registry.
 
@@ -621,10 +668,11 @@ class DedupIndex:
         cover nothing any more, so a match against them would silently leave a
         source unsorted. Earlier roots win when content exists in several.
         Without ``roots`` every row is returned, whatever it belonged to.
+        ``into`` adds the rows to a registry whose own entries come first.
         """
         import imagehash
 
-        registry = DuplicateRegistry()
+        registry = DuplicateRegistry() if into is None else into
         scope = None if roots is None else [_scope_key(root) for root in roots]
         excluded = [_scope_key(path) for path in exclusions]
         with self._connect() as conn:

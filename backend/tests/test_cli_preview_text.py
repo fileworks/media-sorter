@@ -37,3 +37,8 @@ def test_nothing_that_is_added_or_left_behind_hides_behind_the_limit() -> None:
     assert "out/last.xmp  (added to the library, copy)" in text
     assert "in/orphan.xmp" in text
     assert "4 placed beside their main file, 1 stay where they are" in text
+
+
+def test_the_command_line_says_when_tags_change_the_files() -> None:
+    assert "written into up to 3 files" in format_preview({"impact": {"embedded_tag_count": 3}})
+    assert "Tags:" not in format_preview({"impact": {"embedded_tag_count": 0}})

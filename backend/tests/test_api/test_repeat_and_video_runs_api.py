@@ -14,7 +14,12 @@ from app.core.integrity import OptimizationProfile, PreservationProfile
 from app.core.paths import resolve_app_paths
 from app.services.dedup_index import DedupIndex
 from app.services.filesystem_service import TraversalIssue
-from app.services.sorting_support import DATE_NOT_CORRECTED, NOT_CONVERTED, NOT_REPAIRED
+from app.services.sorting_support import (
+    DATE_NOT_CORRECTED,
+    MADE_FROM_SOURCE,
+    NOT_CONVERTED,
+    NOT_REPAIRED,
+)
 from tests.library_scenario import Library, copy, photo, statuses
 
 
@@ -172,7 +177,7 @@ def test_a_new_preview_removes_plans_nobody_needs(
 
 def test_the_interface_translates_every_note_on_a_sorted_file() -> None:
     known = (Path(__file__).parents[3] / "frontend/src/lib/runLog.ts").read_text("utf8")
-    for note in (DATE_NOT_CORRECTED, NOT_CONVERTED, NOT_REPAIRED):
+    for note in (DATE_NOT_CORRECTED, MADE_FROM_SOURCE, NOT_CONVERTED, NOT_REPAIRED):
         assert f'"{note}"' in known
 
 
@@ -189,3 +194,24 @@ def test_a_photo_is_converted_beside_another_with_its_old_name(tmp_path: Path) -
 
     assert [(r["status"], r["error_message"]) for r in records.values()] == [("success", None)]
     assert _library_files(library) == {kept, kept.replace(".jpg", "_001.webp")}
+
+
+def test_a_converted_file_is_never_called_the_original(tmp_path: Path) -> None:
+    library = Library(tmp_path)
+    original = photo(library.source / "a.jpg", 1)
+    with library.running(library.config(**_converting())):
+        library.run(library.preview())
+        again = library.preview()
+        (item,) = again["items"]
+        assert (item["status"], item["made_from_source"]) == ("already_in_destination", True)
+        (record,) = library.records(library.run(again)).values()
+        assert record["error_message"] == MADE_FROM_SOURCE
+    # Without the conversion the original is wanted, and the library does not have it.
+    with library.running(library.config()):
+        preview = library.preview()
+        assert set(statuses(preview).values()) == {"sort"}
+        library.run(preview)
+        kept = [library.destination / name for name in _library_files(library)]
+        assert original.read_bytes() in [path.read_bytes() for path in kept]
+        (item,) = library.preview()["items"]
+        assert (item["status"], item["made_from_source"]) == ("already_in_destination", False)

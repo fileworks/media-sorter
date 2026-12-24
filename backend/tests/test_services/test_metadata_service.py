@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from app.services.metadata_service import MetadataService
-from app.utils.ffmpeg_utils import stream_inventory
+from app.utils.ffmpeg_utils import run_ffprobe_json, stream_inventory
 from tests.capabilities import requires_symlinks
 
 
@@ -118,6 +118,52 @@ def test_write_keywords_jpeg_preserves_existing_exif(
     # The pre-existing DateTimeOriginal must survive the keyword write.
     assert data["Exif"][piexif.ExifIFD.DateTimeOriginal] == b"2024:06:15 10:00:00"
     assert _read_xpkeywords(jpeg_with_exif) == "dog"
+
+
+def test_keywords_join_what_a_photo_already_says(svc: MetadataService, jpeg_no_exif: Path) -> None:
+    piexif = pytest.importorskip("piexif")
+    caption = b"Grandma's wedding, May 1970"
+    before = {
+        "0th": {
+            piexif.ImageIFD.ImageDescription: caption,
+            piexif.ImageIFD.XPKeywords: "family;Scans".encode("utf-16le") + b"\x00\x00",
+        }
+    }
+    piexif.insert(piexif.dump(before), str(jpeg_no_exif))
+
+    assert svc.write_keywords(jpeg_no_exif, ["Beach", "scans"]) == "embedded"
+
+    assert _read_xpkeywords(jpeg_no_exif) == "family;Scans;Beach"
+    after = piexif.load(str(jpeg_no_exif))
+    assert after["0th"][piexif.ImageIFD.ImageDescription] == caption
+
+
+def test_a_photo_with_unreadable_exif_is_not_rewritten(
+    svc: MetadataService, jpeg_with_exif: Path
+) -> None:
+    broken = jpeg_with_exif.read_bytes().replace(b"Exif\x00\x00", b"Exif\x00\x00??????", 1)
+    jpeg_with_exif.write_bytes(broken)
+
+    assert svc.write_keywords(jpeg_with_exif, ["dog"]) == ""
+    assert not svc.set_creation_date(jpeg_with_exif, datetime(2020, 1, 2))
+    assert jpeg_with_exif.read_bytes() == broken
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="needs ffmpeg")
+@pytest.mark.parametrize("name", ["clip.mp4", "clip.mkv"])
+def test_keywords_join_those_of_a_video(svc: MetadataService, tmp_path: Path, name: str) -> None:
+    clip = tmp_path / name
+    source = ["-f", "lavfi", "-i", "testsrc=size=64x64:duration=1:rate=5"]
+    tags = ["-movflags", "use_metadata_tags"] if name.endswith("mp4") else []
+    tags += ["-metadata", "keywords=family,scans", "-metadata", "title=Wedding"]
+    subprocess.run(["ffmpeg", "-v", "error", *source, *tags, str(clip)], check=True, timeout=60)
+
+    assert svc.write_keywords(clip, ["Beach", "Family"]) == "embedded"
+
+    data = run_ffprobe_json(clip, "format_tags", timeout=30)
+    assert data is not None
+    found = {key.lower(): value for key, value in data["format"]["tags"].items()}
+    assert (found["keywords"], found["title"]) == ("family,scans,Beach", "Wedding")
 
 
 def test_write_keywords_png_writes_xmp_sidecar(svc: MetadataService, tmp_path: Path) -> None:

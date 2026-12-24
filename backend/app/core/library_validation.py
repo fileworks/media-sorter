@@ -122,7 +122,18 @@ def validate_configured_library(
     )
     if profile.profile_id == "default-library" and not profile.inputs:
         validate_source_root(config.source_directory)
-    return validate_library_profile(profile, require_destination=require_destination)
+    library = validate_library_profile(profile, require_destination=require_destination)
+    if config.dedup_index_path:
+        # Opening the index writes, and a "Compare only" folder is never written to.
+        location = Path(config.dedup_index_path).resolve(strict=False)
+        for item in library.references:
+            if path_relationship(item.canonical_path, location) in ("equal", "left_contains_right"):
+                raise _root_error(
+                    item.root,
+                    f"The duplicate index must not be inside this folder: {location}",
+                    "index_inside_reference",
+                )
+    return library
 
 
 def _validated_exclusions(root: LibraryRoot, canonical_root: Path) -> tuple[Path, ...]:

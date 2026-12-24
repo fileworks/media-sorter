@@ -114,6 +114,8 @@ const NOTES: Readonly<Record<string, string>> = {
     "report.note.notConverted",
   "This file is damaged and could not be repaired. It was sorted unchanged.":
     "report.note.notRepaired",
+  "The destination holds a file made from this one, not the original itself.":
+    "report.note.madeFromSource",
   "A planned source changed after preview; generate preview again.": "report.note.changed",
   "A planned source changed size after preview; generate preview again.": "report.note.changed",
   "The final destination differs from the reviewed plan; generate preview again.":

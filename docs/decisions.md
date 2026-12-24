@@ -8,6 +8,9 @@ decision record. Missing private notes do not block ordinary work.
 
 | Date | Choice | Reason | Owning documentation |
 |---|---|---|---|
+| 2026-12-24 | Embedded tags are added to the keywords and caption a file already has; unreadable metadata is left alone | Embedding replaced a caption and keywords the user had written, and Move left no original with them | [settings](settings-reference.md) |
+| 2026-12-24 | A file made by an earlier run stands for its original only while the run would make the same format, and is never called identical | After a conversion the original was reported as identical content in the destination, so someone could delete it | [settings](settings-reference.md) |
+| 2026-12-24 | “Compare only” folders are indexed in the app's data folder, never in the destination | The index inside a shared destination held file names from folders that were never copied there | [settings](settings-reference.md) |
 | 2026-12-24 | When the transfer settings are unclear, files are copied | A trailing space in the environment variable, two settings that disagree or a short hand-written file selected Move and removed originals | [settings](settings-reference.md#essentials) |
 | 2026-12-24 | Starting a plan on the command line accepts its proposals | There is no Review there. The preview names every extra copy and says what happens to the originals; nothing is deleted | [headless](headless.md#cli-client) |
 | 2026-12-24 | A plan can be run for 24 hours, and a photo is transferred only with the content its plan saw | A changed photo or companion keeps its whole unit in place, because the reviewed decision was about other bytes | [state and recovery](state-and-recovery.md#saved-plans) |

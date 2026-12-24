@@ -50,6 +50,7 @@ from app.services.conversion_service import (
 from app.services.dedup_index import (
     DedupIndex,
     comparison_registry,
+    reference_index_path,
     remember_derived_result,
     resolve_index_path,
 )
@@ -83,6 +84,7 @@ from app.services.rule_engine_service import RuleEngineService
 from app.services.run_log import publish_file_lines
 from app.services.safe_rewrite import detach
 from app.services.sorting_support import (
+    MADE_FROM_SOURCE,
     NOT_CONVERTED,
     NOT_REPAIRED,
     SortingSupportMixin,
@@ -419,8 +421,10 @@ class SortingService(SortingSupportMixin):
                 dest_registry = await asyncio.to_thread(
                     comparison_registry,
                     index,
+                    index_path.with_name("refs.sqlite3") if dry_run else reference_index_path(),
                     library,
                     self._duplicates,
+                    config,
                     perceptual=config.duplicate_perceptual_enabled,
                     sample_video=True,
                     cancel_event=cancel_signal,
@@ -1078,6 +1082,7 @@ class SortingService(SortingSupportMixin):
                         # the skip, but do not manufacture another copy of it.
                         record.update(
                             status="already_in_destination",
+                            error_message=MADE_FROM_SOURCE if match.made_from_source else None,
                             dest_path=None,
                             provenance=provenance.model_dump(mode="json"),
                         )
