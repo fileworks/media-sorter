@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import sqlite3
 import subprocess
 import sys
@@ -181,7 +182,9 @@ def test_a_database_of_another_program_is_left_alone(
     other = library.destination / "photos.db"
     with closing(sqlite3.connect(other)) as connection:
         connection.execute(f"CREATE TABLE {table} (path TEXT PRIMARY KEY, sha256 TEXT, edits TEXT)")
-        connection.execute(f"INSERT INTO {table} VALUES ('2021/family.jpg', '', 'crop')")
+        connection.execute(
+            f"INSERT INTO {table} (path, sha256, edits) VALUES ('2021/family.jpg', '', 'crop')"
+        )
         connection.commit()
     before = other.read_bytes()
     with library.running(library.config(dedup_index_path=str(other), remove_duplicates=compare)):
@@ -310,3 +313,71 @@ def test_an_interrupted_renewal_continues(tmp_path: Path, steps: int) -> None:
     ended = subprocess.run([sys.executable, "-c", script, str(index), str(steps - 1)], check=False)
     assert ended.returncode == (7 if steps <= 7 else 0)
     assert DedupIndex(index).load_registry().exact == {}
+
+
+@pytest.mark.parametrize("sign", ["edits TEXT", "user_version = 9", "application_id = 1346916180"])
+def test_a_database_that_only_resembles_an_index_is_left_alone(tmp_path: Path, sign: str) -> None:
+    other = tmp_path / "photos.db"
+    columns = "size, mtime, sha256, phash, mean_rgb, video_frames, kind, indexed_at"
+    extra = f", {sign}" if sign.startswith("edits") else ""
+    with closing(sqlite3.connect(other)) as connection:
+        connection.execute(f"CREATE TABLE files (path TEXT PRIMARY KEY, {columns}{extra})")
+        connection.execute("INSERT INTO files (path) VALUES ('2021/family.jpg')")
+        if not extra:
+            connection.execute(f"PRAGMA {sign}")
+        connection.execute("PRAGMA journal_mode=WAL")
+        connection.commit()
+    before = other.read_bytes()
+    with pytest.raises(LibraryProfileError, match="not a duplicate index"):
+        DedupIndex(other)
+    # Nothing was changed, and nothing was put beside it.
+    assert other.read_bytes() == before
+    assert [path.name for path in tmp_path.iterdir()] == ["photos.db"]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows' long spelling of a path")
+@pytest.mark.parametrize("what", ["destination", "index", "source"])
+def test_the_long_spelling_of_a_path_changes_nothing(tmp_path: Path, what: str) -> None:
+    library = Library(tmp_path)
+    reference = tmp_path / "old-library"
+    photo(reference / "a.jpg", 1)
+    parent = library.source if what == "source" else reference
+    photo(library.source / "b.jpg", 2)
+    long = f"\\\\?\\{parent}\\new"
+    index = f"{long}.db" if what == "index" else None
+    config = library.config(references=[reference], dedup_index_path=index)
+    if what != "index":
+        assert config.library_profile is not None
+        config.library_profile = config.library_profile.model_copy(
+            update={
+                "roots": [
+                    root.model_copy(update={"path": long}) if root.role == "destination" else root
+                    for root in config.library_profile.roots
+                ]
+            }
+        )
+        config.target_directory = long
+    before = sorted(tmp_path.rglob("*"))
+    with library.running(config):
+        body = {"excluded_roots": ["reference-1"]}
+        started = library.client.post("/api/preview/start", json=body)
+        if started.status_code == 200:
+            status = library._finished(f"/api/preview/{started.json()['task_id']}")
+            assert status["status"] == "failed", status
+    assert sorted(tmp_path.rglob("*")) == before
+
+
+@pytest.mark.skipif(sys.platform == "darwin", reason="macOS takes both spellings for one folder")
+def test_two_spellings_of_an_umlaut_are_two_folders(tmp_path: Path) -> None:
+    library = Library(tmp_path)
+    library.destination = tmp_path / "B\u00e4r"
+    reference = tmp_path / "Ba\u0308r"
+    library.destination.mkdir()
+    reference.mkdir()
+    kept = photo(library.source / "a.jpg", 1)
+    copy(kept, library.destination / "2024" / "a.jpg")
+    with library.running(library.config(references=[reference])):
+        tried = library.dry_run()
+        result = library.run(library.preview())
+    assert (tried["already_in_reference"], result["already_in_reference"]) == (0, 0)
+    assert result["already_in_destination"] == 1

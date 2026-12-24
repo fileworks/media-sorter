@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import sqlite3
+from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -14,7 +15,7 @@ from PIL import Image
 from app.core.integrity import OptimizationProfile, PreservationProfile
 from app.core.paths import resolve_app_paths
 from app.core.rules import ExtensionCondition, RuleSet, TagRule
-from app.services.dedup_index import DedupIndex, resolve_index_path
+from app.services.dedup_index import DEFAULT_INDEX_FILENAME, DedupIndex, resolve_index_path
 from app.services.filesystem_service import TraversalIssue
 from app.services.sorting_support import (
     DATE_NOT_CORRECTED,
@@ -468,16 +469,47 @@ def test_every_jpeg_spelling_is_recognised_after_tags_were_written(
         assert library.placed() == placed
 
 
-def test_edits_follow_an_unconverted_photo_whose_name_was_taken(tmp_path: Path) -> None:
+@pytest.mark.parametrize("taken_name", ["20240310_120000.webp", "20240310_120000.webp.xmp"])
+def test_edits_follow_an_unconverted_photo_whose_name_was_taken(
+    tmp_path: Path, taken_name: str
+) -> None:
     library = Library(tmp_path)
     main = library.source / "20240310_120000.jpg"
     main.write_bytes(b"\xff\xd8\xff\xe0 cut off")
-    taken = library.destination / "2024" / "20240310_120000.webp"
+    edits = main.with_name(f"{main.name}.xmp")
+    edits.write_text("edits", "utf8")
+    taken = library.destination / "2024" / taken_name
     taken.parent.mkdir()
-    Image.new("RGB", (64, 64), "red").save(taken)
+    if taken.suffix == ".webp":
+        Image.new("RGB", (64, 64), "red").save(taken)
+    else:
+        taken.write_text("of another photo", "utf8")
     with library.running(library.config(**_converting())):
+        # As after a run that ended between the photo and its edits.
         library.run(library.preview())
-        main.with_name(f"{main.name}.xmp").write_text("edits", "utf8")
+        (taken.parent / "20240310_120000_001.jpg.xmp").unlink()
         records = library.records(library.run(library.preview()))
     assert records[f"source/{main.name}.xmp"]["status"] == "success", records
     assert (taken.parent / "20240310_120000_001.jpg.xmp").read_text("utf8") == "edits"
+
+
+def test_a_renamed_destination_keeps_what_it_knows(tmp_path: Path) -> None:
+    """Another folder name or drive letter must not add every converted photo again."""
+    library = Library(tmp_path)
+    for number in range(2):
+        photo(library.source / f"{number}.jpg", number)
+    settings = _converting()
+    with library.running(library.config(**settings)):
+        assert library.run(library.preview())["sorted"] == 2
+    placed = library.placed()
+    library.destination = library.destination.rename(tmp_path / "Bilder")
+    with library.running(library.config(**settings)):
+        preview = library.preview()
+        assert set(statuses(preview).values()) == {"already_in_destination"}
+        library.run(preview)
+    assert library.placed() == placed
+    # The index inside the folder lists this folder and no earlier one.
+    with closing(sqlite3.connect(library.destination / DEFAULT_INDEX_FILENAME)) as connection:
+        names = [row[0] for row in connection.execute("SELECT path FROM files")]
+    assert len(names) == 2
+    assert all(Path(name).is_file() for name in names)

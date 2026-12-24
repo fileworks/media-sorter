@@ -18,6 +18,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import platform
 import shutil
 import sqlite3
 import tempfile
@@ -66,10 +67,10 @@ logger = get_logger(__name__)
 
 DEFAULT_INDEX_FILENAME = ".mediasort-dedup-index.sqlite3"
 # Earlier indexes also list files of other folders. They are built anew.
-_INDEX_VERSION = 3
-_CONTENTS = "SELECT type, name FROM sqlite_master"
+_INDEX_VERSION = 4
 _OWN_TABLES = {"files", "derived", "made_files", "sqlite_stat1"}
 _OWN_COLUMNS = {"path", "size", "mtime", "sha256", "phash", "video_frames", "kind", "indexed_at"}
+_LATER_COLUMNS = {"mean_rgb", "changed"}
 
 # Top-level quarantine folders are *outcomes* of previous runs, not library
 # content — indexing them would make e.g. an already-quarantined duplicate
@@ -158,8 +159,12 @@ class RefreshStats:
 def _scope_key(path: str | Path) -> str:
     # Rows are written from canonical roots, so a spelling comparison is exact
     # and costs nothing, unlike resolving every indexed file again. ``straße``
-    # and ``strasse`` are two folders, so nothing is folded beyond the system's own rule.
-    name = os.path.normcase(path_identity_key(str(path), case_sensitive=True))
+    # and ``strasse`` are two folders, so nothing is folded beyond the system's own
+    # rule. Only macOS takes the two ways to write an umlaut for one name.
+    name = str(path)
+    if platform.system() == "Darwin":
+        name = path_identity_key(name, case_sensitive=True)
+    name = os.path.normcase(name)
     return name.replace("\\", "/").rstrip("/")
 
 
@@ -264,13 +269,22 @@ class DedupIndex:
             return
         try:
             # Read only: closing a normal connection would already tidy up its journal.
+            # Without a journal, "immutable" keeps SQLite from putting one beside it.
+            mode = "ro" if path.with_name(f"{path.name}-wal").exists() else "ro&immutable=1"
             place = quote(path.resolve().as_posix(), safe="/:")
-            uri = f"file://{'' if place.startswith('/') else '/'}{place}?mode=ro"
+            uri = f"file://{'' if place.startswith('/') else '/'}{place}?mode={mode}"
             with closing(sqlite3.connect(uri, uri=True)) as conn:
-                present = {(row[0], row[1]) for row in conn.execute(_CONTENTS)}
+                present = set(conn.execute("SELECT type, name FROM sqlite_master"))
                 columns = {row[1] for row in conn.execute("PRAGMA table_info(files)")}
+                version = conn.execute("PRAGMA user_version").fetchone()[0]
+                program = conn.execute("PRAGMA application_id").fetchone()[0]
             tables = {name for kind, name in present if kind == "table"}
-            own = not present or (tables <= _OWN_TABLES and columns >= _OWN_COLUMNS)
+            own = not present or (
+                tables <= _OWN_TABLES
+                and _OWN_COLUMNS <= columns <= _OWN_COLUMNS | _LATER_COLUMNS
+                and 0 <= version <= _INDEX_VERSION
+                and program == 0
+            )
         except sqlite3.DatabaseError as exc:
             if isinstance(exc, sqlite3.OperationalError):
                 raise
@@ -306,10 +320,9 @@ class DedupIndex:
                 CREATE INDEX IF NOT EXISTS idx_files_sha256 ON files(sha256);
                 CREATE TABLE IF NOT EXISTS made_files (
                     source_sha256 TEXT NOT NULL,
-                    path TEXT NOT NULL,
                     result_sha256 TEXT NOT NULL,
                     wanted_suffix TEXT NOT NULL,
-                    PRIMARY KEY (source_sha256, path)
+                    PRIMARY KEY (source_sha256, result_sha256, wanted_suffix)
                 );
                 """
             )
@@ -348,8 +361,9 @@ class DedupIndex:
             self._init_schema()
 
     def record_derived(self, source_sha256: str, path: Path, *, wanted: str) -> None:
-        """Remember that ``path`` was made from this original content.
+        """Remember that the content of ``path`` was made from this original content.
 
+        No path is kept, so it stays true when a folder or drive gets another name.
         ``wanted`` is the suffix the run was asked for. A failed conversion keeps
         the old one, and asking for the same again would change nothing.
         """
@@ -358,9 +372,9 @@ class DedupIndex:
             return
         with self._connect() as conn:
             conn.execute(
-                "INSERT OR REPLACE INTO made_files "
-                "(source_sha256, path, result_sha256, wanted_suffix) VALUES (?, ?, ?, ?)",
-                (source_sha256, str(path), result_sha256, wanted.lower()),
+                "INSERT OR IGNORE INTO made_files "
+                "(source_sha256, result_sha256, wanted_suffix) VALUES (?, ?, ?)",
+                (source_sha256, result_sha256, wanted.lower()),
             )
 
     # ------------------------------------------------------------------ #
@@ -556,20 +570,22 @@ class DedupIndex:
             # destination, and a file already present there stopped being
             # recognised as a duplicate. The two refreshes share one index by
             # design; each is only authoritative about its own root.
-            removed = 0
-            if complete:
-                own_root = [_scope_key(dest_root)]
-                stale = [
-                    (row["path"],)
-                    for row in conn.execute(
-                        "SELECT path FROM files WHERE NOT EXISTS "
-                        "(SELECT 1 FROM seen_paths WHERE seen_paths.path = files.path)"
-                    )
-                    # Rows are written from this spelling of the root.
-                    if _scope_rank(row["path"], own_root, ()) is not None
-                ]
-                conn.executemany("DELETE FROM files WHERE path = ?", stale)
-                removed = len(stale)
+            #
+            # An index inside the root describes that root alone. Rows of another
+            # place are left from before the folder or its drive got a new name.
+            own_root = [_scope_key(dest_root)]
+            inside = _scope_rank(str(self._path.resolve()), own_root, ()) is not None
+            stale = [
+                (row["path"],)
+                for row in conn.execute(
+                    "SELECT path FROM files WHERE NOT EXISTS "
+                    "(SELECT 1 FROM seen_paths WHERE seen_paths.path = files.path)"
+                )
+                # Rows are written from this spelling of the root.
+                if (complete if _scope_rank(row["path"], own_root, ()) is not None else inside)
+            ]
+            conn.executemany("DELETE FROM files WHERE path = ?", stale)
+            removed = len(stale)
 
         stats = RefreshStats(
             indexed=indexed,
@@ -803,9 +819,8 @@ class DedupIndex:
             # Only while the made file still exists with the bytes the run wrote.
             # An edited or replaced file no longer stands for the original.
             for row in conn.execute(
-                "SELECT source_sha256, made_files.path, result_sha256, wanted_suffix "
-                "FROM made_files JOIN files ON files.path = made_files.path "
-                "AND files.sha256 = result_sha256 ORDER BY made_files.path"
+                "SELECT source_sha256, files.path, result_sha256, wanted_suffix "
+                "FROM made_files JOIN files ON files.sha256 = result_sha256 ORDER BY files.path"
             ):
                 if (only is None or row["path"] in only) and _scope_rank(
                     row["path"], scope, excluded

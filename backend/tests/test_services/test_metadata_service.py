@@ -226,6 +226,21 @@ def test_only_the_wanted_fields_of_a_photo_change(
             + b"\x00" * 4,
             id="raw thumbnail",
         ),
+        pytest.param(
+            struct.pack("<2sHIH", b"II", 42, 8, 2)
+            + struct.pack("<HHII", 0x0111, 4, 1, 38)
+            + struct.pack("<HHII", 0x0117, 4, 1, 12)
+            + b"\x00" * 4,
+            id="raw picture",
+        ),
+        pytest.param(
+            _tiff("<", [])[:-4]
+            + struct.pack("<IH", 14, 2)
+            + struct.pack("<HHII", 0x0144, 4, 1, 44)
+            + struct.pack("<HHII", 0x0145, 4, 1, 12)
+            + b"\x00" * 4,
+            id="tiled thumbnail",
+        ),
     ],
 )
 def test_a_photo_with_damaged_exif_is_not_rewritten(

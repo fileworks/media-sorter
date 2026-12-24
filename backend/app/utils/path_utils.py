@@ -236,6 +236,12 @@ def canonicalize_target(directory: str) -> Path:
 
 def _identity_parts(path: Path) -> tuple[str, ...]:
     if os.name == "nt":
+        name = str(path)
+        # ``\\?\C:\Photos`` is Windows' long spelling of ``C:\Photos``.
+        if name.startswith("\\\\?\\UNC\\"):
+            path = Path("\\\\" + name[8:])
+        elif name.startswith("\\\\?\\"):
+            path = Path(name[4:])
         return tuple(os.path.normcase(part) for part in path.parts)
     return path.parts
 

@@ -253,12 +253,10 @@ def is_own_placement(
         or not re.fullmatch(re.escape(would_be.stem) + r"_\d{3,}", found.stem, flags=re.IGNORECASE)
     ):
         return False
-    return (
-        would_be.exists()
-        or wanted.exists()
-        or any(
-            companion_destination(would_be, companion, primary).exists() for companion in companions
-        )
+    return any(
+        place.exists()
+        or any(companion_destination(place, each, primary).exists() for each in companions)
+        for place in {would_be, wanted}
     )
 
 
