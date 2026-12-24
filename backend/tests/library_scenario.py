@@ -38,7 +38,7 @@ def similar(original: Path, path: Path) -> Path:
     """The same picture at another quality: looks alike, different bytes."""
     path.parent.mkdir(parents=True, exist_ok=True)
     with Image.open(original) as image:
-        image.save(path, "JPEG", quality=70, exif=image.info["exif"])
+        image.save(path, "JPEG", quality=70, exif=image.info.get("exif", b""))
     return path
 
 

@@ -416,18 +416,15 @@ def test_the_plan_warns_about_tags_in_a_photo_that_may_stay_a_jpeg(tmp_path: Pat
         assert library.preview()["impact"]["embedded_tag_count"] == 1
 
 
-@pytest.mark.parametrize("kind", ["junk", "unknown_date"])
+@pytest.mark.parametrize("kind", ["junk", "future_date"])
 def test_a_set_aside_file_that_looks_like_another_keeps_its_reason(
     tmp_path: Path, kind: str
 ) -> None:
     library = Library(tmp_path)
-    kept = photo(library.destination / "2024" / "a.jpg", 1)
-    name = "20240314_120000_thumb.jpg" if kind == "junk" else "b.jpg"
-    if kind == "junk":
-        similar(kept, library.source / name)
-    else:
-        with Image.open(kept) as image:
-            image.save(library.source / name, "JPEG", quality=70)
+    photo(library.destination / "2024" / "a.jpg", 1)
+    # A date written out in the name is taken as it is, also one that lies ahead.
+    name = "20240314_120000_thumb.jpg" if kind == "junk" else "2999-01-15.jpg"
+    similar(photo(tmp_path / "other.jpg", 1, date=None), library.source / name)
     config = library.config(duplicate_perceptual_enabled=True, junk_filter_enabled=kind == "junk")
     with library.running(config):
         preview = library.preview()
