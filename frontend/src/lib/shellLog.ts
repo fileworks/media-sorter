@@ -63,6 +63,12 @@ export function shellLog(level: ShellLogLevel, message: string): void {
   );
 }
 
+/** The shell asks before closing during a run, and has to ask in this language. */
+export function tellShellLanguage(language: string): void {
+  if (!isTauri) return;
+  void invoke("frontend_language", { language }).catch(() => undefined);
+}
+
 function describe(reason: unknown): string {
   if (reason instanceof Error) {
     const frame = reason.stack?.split("\n")[1]?.trim() ?? "";

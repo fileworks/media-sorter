@@ -7,6 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+from PIL import Image
 from support import authorize_mutations
 
 from app.services.conversion_service import ConversionService
@@ -77,6 +78,34 @@ def test_convert_rgba_png_to_jpeg_flattens_alpha(svc: ConversionService, rgba_pn
     PIL_Image = pytest.importorskip("PIL.Image")
     with PIL_Image.open(result) as img:
         assert img.mode == "RGB"
+
+
+def test_an_animation_is_not_reduced_to_its_first_picture(
+    svc: ConversionService, tmp_path: Path
+) -> None:
+    source = tmp_path / "a.gif"
+    frames = [Image.new("RGB", (8, 8), color) for color in ("red", "blue")]
+    frames[0].save(source, save_all=True, append_images=frames[1:])
+    with pytest.raises(RuntimeError, match="more than one picture"):
+        svc.convert_image(source, "jpeg")
+    assert list(tmp_path.iterdir()) == [source]
+
+
+@pytest.mark.parametrize("comment", [b"left eye", b"hdrgm:Version=1.0"])
+def test_only_a_helper_picture_of_a_phone_photo_may_go(
+    svc: ConversionService, tmp_path: Path, comment: bytes
+) -> None:
+    """Two pictures of a 3D camera have the same form as a photo with a brightness map."""
+    source = tmp_path / "a.jpg"
+    photo, second = (Image.new("RGB", (32, 32), color) for color in ("red", "blue"))
+    second.info["comment"] = comment
+    photo.save(source, format="MPO", save_all=True, append_images=[second])
+    if comment == b"left eye":
+        with pytest.raises(RuntimeError, match="more than one picture"):
+            svc.convert_image(source, "png")
+        assert list(tmp_path.iterdir()) == [source]
+    else:
+        assert svc.convert_image(source, "png").exists()
 
 
 def test_convert_jpeg_to_jpeg_same_format_noop(svc: ConversionService, jpeg_source: Path) -> None:
@@ -161,6 +190,33 @@ def test_convert_jpeg_to_tiff(svc: ConversionService, jpeg_source: Path) -> None
     assert result.exists()
     with PIL_Image.open(result) as img:
         assert img.format == "TIFF"
+
+
+@pytest.mark.parametrize("target", ["jpeg", "png", "webp", "tiff"])
+def test_conversion_keeps_date_place_camera_and_colours(
+    svc: ConversionService, tmp_path: Path, target: str
+) -> None:
+    piexif = pytest.importorskip("piexif")
+    from PIL import Image, ImageCms
+
+    profile = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
+    exif = piexif.dump(
+        {
+            "0th": {piexif.ImageIFD.Make: b"Canon", piexif.ImageIFD.ImageWidth: 9999},
+            "Exif": {piexif.ExifIFD.DateTimeOriginal: b"2020:01:02 03:04:05"},
+            "GPS": {piexif.GPSIFD.GPSLatitudeRef: b"N"},
+        }
+    )
+    source = tmp_path / ("photo.webp" if target == "jpeg" else "photo.jpg")
+    Image.new("RGB", (40, 30), "red").save(source, exif=exif, icc_profile=profile)
+
+    with Image.open(svc.convert_image(source, target_format=target)) as converted:
+        details = converted.getexif()
+        assert converted.size == (40, 30)
+        assert converted.info["icc_profile"] == profile
+        assert details[0x010F] == "Canon"
+        assert details.get_ifd(0x8769)[0x9003] == "2020:01:02 03:04:05"
+        assert details.get_ifd(0x8825)[1] == "N"
 
 
 # ------------------------------------------------------------------ #

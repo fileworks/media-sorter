@@ -5,10 +5,10 @@ destructive action.
 
 | Consumer | Identity | Role | Invalidated when |
 | --- | --- | --- | --- |
-| Catalog hashes and media facts | Catalog fingerprint v2 | Cache hint | Size, mtime, change time, file identity, or the platform sample changes |
+| Catalog hashes and media facts | Catalog fingerprint v3 | Cache hint | Size, mtime, change time or file identity changes; a byte sample where the change time is unknown |
 | Catalog duplicate index | Current catalog fingerprint plus stored SHA-256 | Candidate hint | The catalog fingerprint/version changes; execution still rehashes |
 | Thumbnail cache | Thumbnail key v2 with metadata and bounded byte samples | Display-only cache hint | Metadata, sample, renderer, requested size, or path changes |
-| Frozen sort plan | Source fingerprint v2 | Preview-drift hint | Size, mtime, change time, or file identity changes |
+| Frozen sort plan | Source fingerprint v3, and the SHA-256 the preview read | Preview drift | Size, mtime, change time or file identity changes; the run also compares the content with the reviewed hash |
 | Resume checkpoint | Catalog schema and algorithm versions | Compatibility hint | A recorded schema, profile, root, or algorithm version changes |
 | Verified transfer/quarantine | Fresh streaming SHA-256 with pre/post stat checks | Destructive proof | The digest differs or the source identity changes during validation |
 
@@ -23,8 +23,9 @@ filesystem identity before and after the read. A cross-volume action hashes duri
 staged copy and independently hashes the closed stage. The source is retained whenever
 validation, publication, or journalling does not complete.
 
-The v2 cache hint uses change time on POSIX. On Windows, where `ctime` can mean creation
-time, discovery also hashes bounded first/last byte samples. Network filesystems can
+The cache hint uses the change time the file system keeps, on Windows the one NTFS records
+and not `ctime`, which is the creation time there. Where a file system has none, discovery
+hashes bounded first/last byte samples instead. Network filesystems can
 expose weaker or server-specific metadata; this affects cache hit rates only because
 destructive actions always use the full-digest protocol.
 
@@ -43,8 +44,8 @@ memory for the stream, at least 20 MiB/second for full hashing, and one progress
 per 1 MiB chunk. These are regression budgets rather than promises about a particular
 NAS.
 
-Unchanged rescans remain metadata-only on POSIX and read bounded first/last samples on
-Windows. A changed cache hint invalidates derived facts lazily. A destructive preflight
+Unchanged rescans remain metadata-only, except on file systems without a change time, where
+they read bounded first/last samples. A changed cache hint invalidates derived facts lazily. A destructive preflight
 always reads the complete file, so its I/O cost is exactly one source pass before a
 same-volume move and the staged-copy verification passes documented in the transfer
 protocol.

@@ -67,6 +67,8 @@ TaskPhase = Literal[
 _TERMINAL_STATUSES: frozenset[str] = frozenset({"completed", "failed", "cancelled"})
 _DEFAULT_MAX_TERMINAL_TASKS = 20
 _DEFAULT_MAX_EVENTS = 100
+#: A preview of 50,000 files holds about 300 MB, and only the newest one is asked for.
+_NEWEST_RESULT_ONLY: frozenset[OperationKind] = frozenset({"preview"})
 
 
 class CancellationToken:
@@ -356,10 +358,12 @@ class TaskManager:
 
     def _evict_old_terminal_tasks(self) -> None:
         terminal = [task for task in self._tasks.values() if task.status in _TERMINAL_STATUSES]
-        if len(terminal) <= self._max_terminal_tasks:
-            return
         terminal.sort(key=lambda task: task.finished_at or task.created_at)
-        for task in terminal[: len(terminal) - self._max_terminal_tasks]:
+        superseded = terminal[: max(0, len(terminal) - self._max_terminal_tasks)]
+        for kind in _NEWEST_RESULT_ONLY:
+            done = [t for t in terminal if t.operation_kind == kind and t.result is not None]
+            superseded += [task for task in done[:-1] if task not in superseded]
+        for task in superseded:
             self._tasks.pop(task.id, None)
             self._asyncio_tasks.pop(task.id, None)
             key = (task.operation_kind, task.idempotency_key)

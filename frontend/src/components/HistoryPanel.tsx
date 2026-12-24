@@ -161,7 +161,9 @@ function withQuietPeriods({ unit, points }: HistoryTotals["timeline"]) {
     day >= at(first.start) && all.length < (unit === "month" ? 12 : 31);
   ) {
     const start = day.toISOString().slice(0, unit === "month" ? 7 : 10);
-    all.unshift(known.get(start) ?? { start, sorted: 0, duplicates: 0 });
+    all.unshift(
+      known.get(start) ?? { start, sorted: 0, duplicates: 0, quarantined: 0, attention: 0 },
+    );
     if (unit === "month") day.setUTCMonth(day.getUTCMonth() - 1);
     else day.setUTCDate(day.getUTCDate() - 1);
   }
@@ -209,16 +211,23 @@ function Overview({ totals }: { totals: HistoryTotals }) {
           </h2>
           <ColumnChart
             height={72}
-            bars={periods.map(({ start, sorted, duplicates }) => ({
-              id: start,
-              label: label.format(new Date(unit === "month" ? `${start}-01` : start)),
-              value: sorted + duplicates,
-              text: formatNumber(sorted + duplicates),
-              parts: [
-                { id: "sorted", value: sorted, className: "bg-success" },
-                { id: "duplicates", value: duplicates, className: "bg-info" },
-              ],
-            }))}
+            bars={periods.map(({ start, ...counts }) => {
+              // The same parts and colours as the totals above.
+              const parts = [
+                { id: "sorted", value: counts.sorted, className: "bg-success" },
+                { id: "duplicates", value: counts.duplicates, className: "bg-info" },
+                { id: "quarantined", value: counts.quarantined, className: "bg-warning" },
+                { id: "attention", value: counts.attention, className: "bg-error" },
+              ];
+              const value = parts.reduce((sum, part) => sum + part.value, 0);
+              return {
+                id: start,
+                label: label.format(new Date(unit === "month" ? `${start}-01` : start)),
+                value,
+                text: formatNumber(value),
+                parts,
+              };
+            })}
           />
         </div>
       )}
@@ -360,9 +369,11 @@ export function HistoryPanel() {
     mutationFn: async (operationId: string) => {
       const blob = await api.exportReport(operationId, "csv");
       const filename = `mediasort_${operationId}_${new Date().toISOString().slice(0, 10)}.csv`;
-      await triggerDownload(blob, filename);
+      return triggerDownload(blob, filename);
     },
-    onSuccess: () => toast(t("history.exported"), "success"),
+    onSuccess: (saved) => {
+      if (saved) toast(t("history.exported"), "success");
+    },
     onError: () => toast(t("history.exportFailed"), "error"),
   });
 

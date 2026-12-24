@@ -16,7 +16,7 @@ from typing import Any, Literal
 
 from app.core.action_journal import DurableActionJournal, JournalDurabilityError
 from app.core.events import EventRecorder, structlog_sink
-from app.core.exceptions import MutationPolicyError
+from app.core.exceptions import MutationPolicyError, PlanAuthorizationError
 from app.core.integrity import (
     ActionOutcome,
     IntegrityReport,
@@ -33,9 +33,15 @@ from app.core.integrity import (
 from app.core.integrity_policy import MutationAuthorization
 from app.core.logging_config import get_logger
 from app.core.media_units import CompanionRole
-from app.core.paths import path_identity_key
 from app.core.provenance import OutcomeProvenance
-from app.core.sort_plan import FrozenPlanGuard, FrozenSortAction, FrozenSortPlan
+from app.core.sort_plan import (
+    FrozenPlanGuard,
+    FrozenSortAction,
+    FrozenSortPlan,
+    PlannedNoAction,
+    matches_review,
+    source_fingerprint,
+)
 from app.services.mutation_planner import build_placement_action
 from app.services.verified_transfer import (
     LEFTOVER_STAGE_WARNING,
@@ -72,6 +78,9 @@ class OperationExecution:
     #: Stages of published files that were still held open right after the move.
     leftover_stages: list[tuple[Path, Path]] = field(default_factory=list, repr=False)
     _planned_primaries: dict[str, FrozenSortAction] | None = field(default=None, repr=False)
+    _reviewed: dict[str, FrozenSortAction | PlannedNoAction] | None = field(
+        default=None, repr=False
+    )
 
     @classmethod
     def start(
@@ -207,7 +216,8 @@ class OperationExecution:
             preservation=self.preservation,
             root_id=root_id,
             relative_path=relative_path,
-            known_sha256=known_sha256,
+            # The reviewed content, not the one that lies there now.
+            known_sha256=(planned.content_sha256 if planned is not None else None) or known_sha256,
             sidecar=sidecar,
             rule_version=rule_version,
             unit_id=unit_id,
@@ -221,6 +231,18 @@ class OperationExecution:
             ),
             keeper_path=planned.keeper_path if planned is not None else None,
         )
+        if (
+            planned is not None
+            and planned.content_sha256 is None
+            and not matches_review(planned, source_fingerprint(source))
+        ):
+            # Without a reviewed digest the one just taken counts only while
+            # nothing has touched the file since preview.
+            raise PlanAuthorizationError(
+                "A planned source changed after preview; generate preview again.",
+                reason="source_changed",
+                source_path=str(source),
+            )
         if self.journal is not None:
             self.journal.authorize(action)
         self.emit(
@@ -254,16 +276,29 @@ class OperationExecution:
         return result
 
     def planned_action(self, source: Path) -> FrozenSortAction | None:
-        """The reviewed primary action for *source*, or ``None`` without a plan entry."""
+        """The reviewed primary action for *source*, or ``None`` without a plan entry.
+
+        By the exact name: ``A.jpg`` and ``a.jpg`` can be two files, and so are
+        ``straße.jpg`` and ``strasse.jpg`` everywhere.
+        """
         if self.frozen_plan is None:
             return None
         if self._planned_primaries is None:
             self._planned_primaries = {
-                path_identity_key(action.source_path): action
+                action.source_path: action
                 for action in self.frozen_plan.actions
                 if action.companion_role is None
             }
-        return self._planned_primaries.get(path_identity_key(str(source)))
+        return self._planned_primaries.get(str(source))
+
+    def reviewed_file(self, source: Path) -> FrozenSortAction | PlannedNoAction | None:
+        """What the plan recorded about *source*, also when nothing happens to it."""
+        if self.frozen_plan is None:
+            return None
+        if self._reviewed is None:
+            self._reviewed = {item.source_path: item for item in self.frozen_plan.no_action_files}
+            self._reviewed |= {item.source_path: item for item in self.frozen_plan.actions}
+        return self._reviewed.get(str(source))
 
     def verify_reviewed_destination(
         self,

@@ -134,6 +134,10 @@ FILE_OPERATIONS_INDEX = """
 CREATE INDEX IF NOT EXISTS idx_file_operations_run
 ON file_operations (operation_id, status)
 """
+FILE_ORIGIN_INDEX = """
+CREATE INDEX IF NOT EXISTS idx_file_operations_destination
+ON file_operations (dest_path)
+"""
 
 
 class DatabaseMigrationError(RuntimeError):
@@ -187,6 +191,7 @@ class DatabaseManager:
                     conn.execute(OPERATIONS_TABLE)
                     conn.execute(FILE_OPERATIONS_TABLE)
                     conn.execute(FILE_OPERATIONS_INDEX)
+                    conn.execute(FILE_ORIGIN_INDEX)
                     conn.execute(f"PRAGMA user_version = {CURRENT_DATABASE_SCHEMA}")
                 conn.execute("PRAGMA journal_mode=WAL")
                 return
@@ -197,6 +202,7 @@ class DatabaseManager:
             if baseline == CURRENT_DATABASE_SCHEMA:
                 with conn:
                     conn.execute(FILE_OPERATIONS_INDEX)
+                    conn.execute(FILE_ORIGIN_INDEX)
                 conn.execute("PRAGMA journal_mode=WAL")
                 return
 
@@ -206,6 +212,7 @@ class DatabaseManager:
                     self._apply_migration(conn, target_version)
                 with conn:
                     conn.execute(FILE_OPERATIONS_INDEX)
+                    conn.execute(FILE_ORIGIN_INDEX)
                 self._verify_database(conn)
                 conn.execute("PRAGMA journal_mode=WAL")
             except Exception as exc:
@@ -216,6 +223,19 @@ class DatabaseManager:
                 ) from exc
         finally:
             conn.close()
+
+    def origin_of(self, placement: Path) -> str | None:
+        """The source file the last recorded run put at *placement*, if one did."""
+        try:
+            with self._connect() as conn:
+                row = conn.execute(
+                    "SELECT source_path FROM file_operations "
+                    "WHERE dest_path = ? ORDER BY timestamp DESC, rowid DESC LIMIT 1",
+                    (str(placement),),
+                ).fetchone()
+        except sqlite3.Error:
+            return None
+        return None if row is None else str(row[0])
 
     def _apply_migration(self, conn: sqlite3.Connection, target_version: int) -> None:
         migrations = {

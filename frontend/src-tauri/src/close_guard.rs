@@ -74,9 +74,21 @@ pub(super) enum Question {
 }
 
 impl Question {
-    /// Message, confirming button and declining button.
-    pub(super) fn text(self) -> (&'static str, &'static str, &'static str) {
+    /// Message, confirming button and declining button, in the interface's language.
+    pub(super) fn text(self, german: bool) -> (&'static str, &'static str, &'static str) {
         match self {
+            Question::StopTask if german => (
+                "MediaSorter arbeitet noch.\n\nBeim Beenden stellt es die laufende Datei fertig \
+                 und hält dann an. Alle übrigen Dateien bleiben, wo sie sind.",
+                "Anhalten und beenden",
+                "Weiterarbeiten",
+            ),
+            Question::QuitNow if german => (
+                "MediaSorter stellt noch die laufende Datei fertig.\n\nWenn du jetzt beendest, \
+                 wird diese Datei beim nächsten Start von MediaSorter geprüft.",
+                "Jetzt beenden",
+                "Warten",
+            ),
             Question::StopTask => (
                 "MediaSorter is still working.\n\nIf you quit, it finishes the file in \
                  progress and then stops. Files it has not reached stay where they are.",

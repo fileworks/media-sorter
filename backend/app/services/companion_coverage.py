@@ -8,9 +8,11 @@ and what must be left alone.
 
 from __future__ import annotations
 
+import os
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
@@ -20,8 +22,10 @@ from app.core.destination_paths import (
     copy_destination,
     reservation_key,
 )
+from app.core.paths import path_identity_key, paths_refer_to_same_file
 from app.core.root_guard import is_within
 from app.services.verified_transfer import stream_sha256
+from app.utils.change_time import change_time_ns, is_settled
 
 CoverageState = Literal["covered", "missing", "conflict", "unrelated"]
 
@@ -61,8 +65,20 @@ def companion_coverage(
     would_be: Path | None,
     source_root: Path,
     destination_root: Path,
+    origin_of: Callable[[Path], str | None] = lambda _placement: None,
 ) -> dict[Path, CompanionCoverage]:
-    """Compare ``companions`` with the library copy ``found`` of their primary."""
+    """Compare ``companions`` with the library copy ``found`` of their primary.
+
+    ``origin_of`` names the file a recorded run put at a place in the library. Two
+    folders can hold the same photo under the same name, and the notes of one do not
+    belong to the other. Without a record the name alone decides, and the preview
+    says so before anything is added.
+    """
+
+    def from_elsewhere(placement: Path) -> bool:
+        origin = origin_of(placement)
+        return origin is not None and not _is_same_place(Path(origin), primary)
+
     if would_be is not None and found != would_be and same_content(primary, would_be):
         # Several identical files exist; this unit's own name is the better witness.
         found = would_be
@@ -74,33 +90,118 @@ def companion_coverage(
         found,
         would_be,
     ):
-        return _compare(primary, companions, found, own=True)
+        compared = _compare(primary, companions, found, own=True)
+        if any(item.state == "missing" for item in compared.values()) and from_elsewhere(found):
+            return _compare(primary, companions, found, own=False)
+        return compared
     set_aside = _earlier_copies(primary, found, source_root, destination_root)
     for placement in (found, *set_aside):
         compared = _compare(primary, companions, placement, own=False)
         if all(item.state == "covered" for item in compared.values()):
             return compared
-    if len(set_aside) == 1:
+    if len(set_aside) == 1 and not from_elsewhere(set_aside[0]):
         return _compare(primary, companions, set_aside[0], own=True)
     return _compare(primary, companions, found, own=False)
 
 
-def existing_placement(source: Path, planned: Path) -> Path | None:
+def _is_same_place(recorded: Path, current: Path) -> bool:
+    """Whether a recorded source is this one, however its folder is written.
+
+    The folders are compared on the disk: ``straße`` and ``strasse`` are two, a drive
+    letter and the share behind it are one. Two names for one content are two files.
+    """
+    names = (path_identity_key(path.name, case_sensitive=True) for path in (recorded, current))
+    return len({os.path.normcase(name) for name in names}) == 1 and paths_refer_to_same_file(
+        recorded.parent, current.parent
+    )
+
+
+def existing_placement(
+    source: Path,
+    planned: Path,
+    companions: Sequence[Path] = (),
+    *,
+    same: Callable[[Path, Path], bool] | None = None,
+) -> Path | None:
     """The identical file an earlier run already put at ``planned``, if any.
 
     The review folders are not part of the comparison index, so nothing else
     recognises them; without this every further run added one more suffixed copy.
+    With ``companions``, each of them must lie beside it as well.
     """
-    candidate = planned
-    number = 0
-    while True:
-        if same_content(source, candidate):
-            return candidate
-        # The first suffix is checked even when the plain name is free again.
-        if number and not candidate.exists():
-            return None
-        number += 1
-        candidate = planned.with_name(f"{planned.stem}_{number:03d}{planned.suffix}")
+    same = same or same_content
+
+    def holds(candidate: Path) -> bool:
+        return same(source, candidate) and all(
+            same(companion, companion_destination(candidate, companion, source))
+            for companion in companions
+        )
+
+    if holds(planned):
+        return planned
+    # A deleted file leaves a gap, so the names are listed instead of counted.
+    try:
+        numbered = _numbered_names_of(planned.parent)
+    except OSError:
+        return None
+    names = numbered.get(planned.name.casefold(), ())
+    return next((path for name in names if holds(path := planned.with_name(name))), None)
+
+
+def _numbered_names_of(folder: Path) -> dict[str, list[str]]:
+    """The names like ``photo_002.jpg`` in a folder, by the name without the number.
+
+    A review folder can hold thousands of files, and every one of them asks. The
+    list is kept only while every further change of the folder would show.
+    """
+    changed = change_time_ns(folder)
+    if not is_settled(changed):
+        return _numbered_names.__wrapped__(folder, changed)
+    return _numbered_names(folder, changed)
+
+
+@lru_cache(maxsize=64)
+def _numbered_names(folder: Path, _changed: int) -> dict[str, list[str]]:
+    numbered: dict[str, list[str]] = {}
+    with os.scandir(folder) as entries:
+        for entry in entries:
+            if match := re.fullmatch(r"(.+)_\d{3,}(\.[^.]*)?", entry.name):
+                plain = f"{match[1]}{match[2] or ''}".casefold()
+                numbered.setdefault(plain, []).append(entry.name)
+    for names in numbered.values():
+        names.sort()
+    return numbered
+
+
+def known_placement(source: Path, planned: Path, companions: Sequence[Path] = ()) -> Path | None:
+    """``existing_placement`` for Review, which asks again after every decision.
+
+    A file is read once and again only after it changed. The run itself compares the
+    bytes anew before it relies on the answer.
+    """
+    return existing_placement(source, planned, companions, same=_same_remembered)
+
+
+def _same_remembered(left: Path, right: Path) -> bool:
+    try:
+        if left.stat().st_size != right.stat().st_size:
+            return False
+        return _digest(left) == _digest(right)
+    except (OSError, ValueError):
+        return False
+
+
+def _digest(path: Path) -> str:
+    changed = change_time_ns(path)
+    if not is_settled(changed):
+        return stream_sha256(path)[0]
+    stat = path.stat()
+    return _remembered_digest(path, stat.st_size, stat.st_mtime_ns, changed)
+
+
+@lru_cache(maxsize=20_000)
+def _remembered_digest(path: Path, _size: int, _modified: int, _changed: int) -> str:
+    return stream_sha256(path)[0]
 
 
 def same_content(left: Path, right: Path) -> bool:

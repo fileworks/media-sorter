@@ -8,7 +8,9 @@
 - Media reads require authentication and are restricted to configured library roots and the application's data directory; resolved paths outside those roots return 403.
 
 ## Error Envelope
-Every error goes through the global `MediaSortException` handler:
+Every `MediaSortException` goes through one global handler. A few older routes still raise
+FastAPI's own `HTTPException`, and FastAPI validates request bodies itself; both answer with
+`{"detail": …}`.
 
 ```json
 {
@@ -52,7 +54,8 @@ uniform.
 4. `/sorting/start` refuses with 409 before a task exists for everything it can judge
    without reading media: `plan_required`, `missing_plan`, `stale_preview`, `stale_plan`,
    `stale_catalog`, `destination_evidence_missing`, `stale_destination`,
-   `invalid_reviewed_tags` and `insufficient_space`. `stale_destination` covers entries
+   `expired_plan` (older than 24 hours), `invalid_reviewed_tags`, `cross_volume_move`,
+   `conversion_across_volumes` (macOS and Linux) and `insufficient_space`. `stale_destination` covers entries
    added, removed, renamed or resized since the preview, and a destination that is gone.
    Proving that no file was rewritten needs every byte, so the task does that once, in
    phase `validating`, with byte progress and cancellation, before it opens its journal or
@@ -203,8 +206,8 @@ people (`services/run_log.py`): `run.phase` (`phase`, `total`) and `run.file` (`
 files and therefore go to connected windows only, never into the log file.
 
 ## CORS & WebSocket Origins
-- CORS (bootstrap.py): explicit `localhost`/`127.0.0.1` + the three Tauri origins (`tauri://localhost`, `https://tauri.localhost`, `http://tauri.localhost`) + a regex for any `localhost:<port>` Vite dev server
-- Browsers do **not** apply CORS to WebSocket handshakes → `/api/logs` does its own anchored origin check (`^http://(localhost|127\.0\.0\.1)(:\d+)?$` — a bare `startswith` would accept `localhost.attacker.com`)
+- One exact list of origins (bootstrap.py) for HTTP and WebSocket: the three Tauri origins (`tauri://localhost`, `https://tauri.localhost`, `http://tauri.localhost`) and the Vite server on port 1420 at `localhost` and `127.0.0.1`. `MEDIASORT_DEV_ORIGINS` replaces the last two
+- Browsers do **not** apply CORS to WebSocket handshakes → `/api/logs` checks the origin itself, against the same exact list
 
 ## File Downloads
 Report export returns `StreamingResponse` with `Content-Disposition: attachment` and

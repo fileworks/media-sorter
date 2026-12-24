@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import shutil
+import subprocess
+from collections import Counter
 from datetime import datetime
 from pathlib import Path
 
 import pytest
 
 from app.services.metadata_service import MetadataService
+from app.utils.ffmpeg_utils import stream_inventory
 from tests.capabilities import requires_symlinks
 
 
@@ -212,6 +216,9 @@ def test_write_keywords_video_invokes_ffmpeg(
         return _Result()
 
     monkeypatch.setattr(mod.subprocess, "run", fake_run)  # type: ignore[attr-defined]  # monkeypatching a module attribute the module imported but does not re-export
+    monkeypatch.setattr(mod, "stream_inventory", lambda _path: Counter({("video", "h264"): 1}))
+    tags = {"format": {"tags": {"KEYWORDS": "beach,vacation"}}}
+    monkeypatch.setattr(mod, "run_ffprobe_json", lambda *_args, **_options: tags)
     result = svc.write_keywords(src, ["beach", "vacation"])
     assert result == "embedded"
     assert "-metadata" in captured["cmd"]
@@ -220,7 +227,25 @@ def test_write_keywords_video_invokes_ffmpeg(
     assert src.read_bytes() == b"remuxed-with-tags"  # temp replaced the original
 
 
-def test_write_keywords_video_ffmpeg_failure_returns_empty(
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="needs ffmpeg")
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [("clip.mp4", "embedded"), ("clip.mkv", "embedded"), ("clip.avi", "sidecar")],
+)
+def test_a_video_format_without_keywords_gets_a_sidecar(
+    svc: MetadataService, tmp_path: Path, name: str, expected: str
+) -> None:
+    clip = tmp_path / name
+    source = ["-f", "lavfi", "-i", "testsrc=size=64x64:duration=1:rate=5"]
+    subprocess.run(["ffmpeg", "-v", "error", *source, str(clip)], check=True, timeout=60)
+    before = clip.read_bytes()
+
+    assert svc.write_keywords(clip, ["beach"]) == expected
+    assert (clip.read_bytes() == before) == (expected == "sidecar")
+    assert clip.with_name(f"{name}.xmp").exists() == (expected == "sidecar")
+
+
+def test_a_video_that_cannot_be_rewritten_gets_a_sidecar(
     svc: MetadataService, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from app.services import metadata_service as mod
@@ -232,5 +257,75 @@ def test_write_keywords_video_ffmpeg_failure_returns_empty(
         raise FileNotFoundError("ffmpeg not installed")
 
     monkeypatch.setattr(mod.subprocess, "run", fake_run)  # type: ignore[attr-defined]  # monkeypatching a module attribute the module imported but does not re-export
-    assert svc.write_keywords(src, ["x"]) == ""
+    assert svc.write_keywords(src, ["x"]) == "sidecar"
     assert src.read_bytes() == b"original"  # original untouched on failure
+    assert src.with_name("clip.mkv.xmp").is_file()
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="needs ffmpeg")
+def test_writing_tags_keeps_every_stream_of_a_video(svc: MetadataService, tmp_path: Path) -> None:
+    clip = tmp_path / "clip.mp4"
+    command = ["ffmpeg", "-v", "error"]
+    for colour in ("red", "blue"):
+        command += ["-f", "lavfi", "-i", f"color={colour}:size=32x32:duration=1"]
+    command += ["-f", "lavfi", "-i", "sine=duration=1"]
+    command += ["-map", "0", "-map", "1", "-map", "2", "-c:v", "mpeg4", "-c:a", "aac", str(clip)]
+    subprocess.run(command, check=True)
+    before = stream_inventory(clip)
+    assert before is not None and before.total() == 3
+
+    assert svc.write_keywords(clip, ["beach"]) == "embedded"
+
+    assert stream_inventory(clip) == before
+
+
+def test_write_keywords_video_never_touches_a_neighbour(
+    svc: MetadataService, tmp_path: Path
+) -> None:
+    src = tmp_path / "clip.mp4"
+    src.write_bytes(b"not a video")
+    neighbour = tmp_path / "clip.tagtmp.mp4"
+    neighbour.write_bytes(b"somebody else's video")
+
+    assert svc.write_keywords(src, ["x"]) == "sidecar"
+    assert src.read_bytes() == b"not a video"
+    assert neighbour.read_bytes() == b"somebody else's video"
+    assert sorted(tmp_path.iterdir()) == [src, tmp_path / "clip.mp4.xmp", neighbour]
+
+
+def test_write_keywords_tiff_uses_a_sidecar(svc: MetadataService, tmp_path: Path) -> None:
+    from PIL import Image
+
+    photo = tmp_path / "scan.tif"
+    Image.new("RGB", (8, 8)).save(photo)
+    before = photo.read_bytes()
+
+    assert svc.write_keywords(photo, ["family"]) == "sidecar"
+    assert photo.read_bytes() == before
+    assert "family" in (tmp_path / "scan.tif.xmp").read_text("utf-8")
+
+
+def test_an_interrupted_date_or_tag_write_leaves_the_photo_whole(
+    svc: MetadataService, jpeg_with_exif: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Power loss while writing: after a move this file is the only copy."""
+    from app.services import safe_rewrite
+
+    before = jpeg_with_exif.read_bytes()
+
+    def stop(_rewrite: object) -> None:
+        raise OSError("the computer stopped")
+
+    monkeypatch.setattr(safe_rewrite.Rewrite, "publish", stop)
+    assert svc.set_creation_date(jpeg_with_exif, datetime(2020, 1, 2)) is False
+    assert svc.write_keywords(jpeg_with_exif, ["dog"]) == ""
+    assert jpeg_with_exif.read_bytes() == before
+    assert list(jpeg_with_exif.parent.glob(".mediasort-*")) == []
+
+
+def test_writing_tags_keeps_the_file_date(svc: MetadataService, jpeg_with_exif: Path) -> None:
+    import os
+
+    os.utime(jpeg_with_exif, (1_000_000_000, 1_000_000_000))
+    assert svc.write_keywords(jpeg_with_exif, ["dog"]) == "embedded"
+    assert int(jpeg_with_exif.stat().st_mtime) == 1_000_000_000

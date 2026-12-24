@@ -200,6 +200,48 @@ def test_env_override(tmp_config_loader: ConfigLoader, monkeypatch: pytest.Monke
     assert cfg.library_profile.transfer_mode == "copy"
 
 
+@pytest.mark.parametrize(
+    ("value", "copies"),
+    [("true ", True), ("no", False), ("", True), ("ture", True), ("copy", True)],
+)
+def test_a_mistyped_copy_setting_never_moves_the_originals(
+    tmp_config_loader: ConfigLoader, monkeypatch: pytest.MonkeyPatch, value: str, copies: bool
+) -> None:
+    tmp_config_loader.save(Config(copy_instead_of_move=False))
+    monkeypatch.setenv("MEDIASORT_COPY_INSTEAD_OF_MOVE", value)
+    cfg = tmp_config_loader.load()
+    assert cfg.copy_instead_of_move is copies
+    assert cfg.library_profile is not None
+    assert cfg.library_profile.transfer_mode == ("copy" if copies else "move")
+
+
+def test_a_config_file_that_asks_for_copy_once_copies(tmp_config_loader: ConfigLoader) -> None:
+    tmp_config_loader.save(Config(source_directory="/a", copy_instead_of_move=False))
+    document = json.loads(tmp_config_loader.config_file.read_text("utf-8"))
+    document["copy_instead_of_move"] = True
+    tmp_config_loader.config_file.write_text(json.dumps(document), "utf-8")
+    cfg = tmp_config_loader.load()
+    assert cfg.copy_instead_of_move is True
+    assert cfg.library_profile is not None
+    assert cfg.library_profile.transfer_mode == "copy"
+    assert cfg.migration_warnings
+
+
+def test_a_short_config_file_written_by_hand_copies(tmp_config_loader: ConfigLoader) -> None:
+    tmp_config_loader.config_file.write_text(
+        json.dumps({"source_directory": "/a", "target_directory": "/b"}), "utf-8"
+    )
+    assert tmp_config_loader.load().copy_instead_of_move is True
+
+
+@pytest.mark.parametrize("name", ["PRESERVATION_PROFILE", "LIBRARY_PROFILE", "LANGUAGE"])
+def test_an_override_that_does_not_fit_its_setting_is_ignored(
+    tmp_config_loader: ConfigLoader, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    monkeypatch.setenv(f"MEDIASORT_{name}", "{}")
+    assert tmp_config_loader.load() == Config.defaults()
+
+
 def test_env_override_optional_int_coerced(
     tmp_config_loader: ConfigLoader, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -343,6 +385,7 @@ def test_categorize_env_override(
     cfg = tmp_config_loader.load()
     assert cfg.categorize_enabled is True
     assert cfg.categorize_categories == ["food", "nature", "pets"]
+    assert cfg.resolved_categories() == ["food", "nature", "pets"]
     assert cfg.categorize_confidence_threshold == 0.7
 
 

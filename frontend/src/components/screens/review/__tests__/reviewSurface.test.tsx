@@ -166,6 +166,7 @@ function renderReview(
     strict?: boolean;
     carry?: ReviewCarry;
     onRecalculate?: (reset: boolean) => void;
+    onReviewSaved?: (state: PlanReviewState, error: string | null) => void;
   } = {},
 ) {
   decisions = {
@@ -198,6 +199,7 @@ function renderReview(
           onRerunPreview={callbacks.onRerunPreview ?? (() => {})}
           carry={callbacks.carry}
           onRecalculate={callbacks.onRecalculate}
+          onReviewSaved={callbacks.onReviewSaved}
           onDecisionsChange={(next) => {
             decisions = next;
           }}
@@ -755,6 +757,29 @@ describe("resolve", () => {
     const final = save.mock.calls[save.mock.calls.length - 1]?.[1];
     expect(final?.decisions).toHaveLength(2);
     expect(final?.search).toBe("b.jpg");
+  });
+
+  it("reports a save that ends after the screen was left, because Execute waits for it", async () => {
+    const onReviewSaved = vi.fn();
+    const save = deferred<PlanReviewState>();
+    vi.mocked(api.savePlanReviewState).mockImplementation(() => save.promise);
+    const { unmount } = renderReview(result, undefined, {
+      recoveredState: durableReviewState({ mode: "resolve", keep_policy: "manual" }),
+      onReviewSaved,
+    });
+    await waitForReview();
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: (label) =>
+          label.includes(en("review.resolve.keepThis", { name: "b.jpg", number: 2 })),
+      }),
+    );
+    const left = decisions.reviewState;
+    unmount();
+    expect(decisions.persistenceState).toBe("saving");
+    expect(onReviewSaved).not.toHaveBeenCalled();
+    await act(async () => save.resolve(left!));
+    await waitFor(() => expect(onReviewSaved).toHaveBeenCalledWith(left, null));
   });
 
   it("stays put when the set just decided was the last one open", async () => {
@@ -1376,6 +1401,27 @@ describe("browsing alone is enough to finish a run", () => {
     ]);
   });
 
+  it("does not act on a selection its filters hide", async () => {
+    renderReview(result, { ...TEST_CONFIG, duplicate_keeper_policy: "manual" });
+    await waitForReview();
+    const search = screen.getByRole("searchbox");
+    const decide = () => screen.queryByRole("button", { name: en("review.bulk.open") });
+
+    fireEvent.click(rowCheckbox(en("review.setSelection.toggle", { name: "a.jpg" })));
+    expect(decide()).not.toBeNull();
+    fireEvent.change(search, { target: { value: "c.jpg" } });
+    expect(decide()).toBeNull();
+    fireEvent.change(search, { target: { value: "" } });
+    expect(decide()).not.toBeNull();
+  });
+
+  it("asks no questions about duplicates when none are looked for", async () => {
+    renderReview(result, { ...TEST_CONFIG, remove_duplicates: false });
+    await waitForReview();
+    expect(decisions.outstandingSets).toBe(0);
+    expect(screen.queryByText(en("review.browse.openSets", { count: 2 }))).toBeNull();
+  });
+
   it("narrows a not-duplicates set back to one keeper without a reset first", async () => {
     renderReview(result, { ...TEST_CONFIG, duplicate_keeper_policy: "manual" });
     await waitForReview();
@@ -1425,6 +1471,59 @@ describe("browsing alone is enough to finish a run", () => {
       "/in/a.jpg",
       "/in/c.jpg",
     ]);
+  });
+});
+
+describe("a file in an exact and a similar set", () => {
+  it("answers the set its details were opened from", async () => {
+    vi.spyOn(api, "listReviewGroups").mockImplementation(async (kind) => ({
+      groups:
+        kind === "exact"
+          ? [group("exact", [{ path: "/in/a.jpg" }, { path: "/in/b.jpg" }])]
+          : kind === "similar"
+            ? [group("similar", [{ path: "/in/a.jpg" }, { path: "/in/c.jpg" }], "similar")]
+            : [],
+      next_cursor: null,
+      truncated: false,
+      partial_index: false,
+      kind: kind ?? "exact",
+    }));
+    renderReview(
+      previewResult(
+        item({ source: "/in/a.jpg", destination: "/out/2025/07/a.jpg" }),
+        item({ source: "/in/b.jpg", destination: "/out/_copies/b.jpg" }),
+        item({ source: "/in/c.jpg", destination: "/out/2025/07/c.jpg" }),
+      ),
+      { ...TEST_CONFIG, duplicate_keeper_policy: "largest" },
+      {
+        recoveredState: durableReviewState({
+          mode: "resolve",
+          queue_set_id: "similar",
+          keep_policy: "largest",
+        }),
+      },
+    );
+    await waitForReview();
+    expect(shownCopy("c.jpg")).toBeTruthy();
+
+    // The bulk action says that one of the open sets only holds look-alikes.
+    fireEvent.click(
+      screen.getByRole("button", { name: en("review.keepRule.applyToOpen", { count: 2 }) }),
+    );
+    expect(screen.getByText(en("review.bulk.lookAlikes.one"))).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: en("common.cancel") }));
+
+    fireEvent.click(
+      within(shownCopy("a.jpg") as HTMLElement).getByRole("button", {
+        name: en("review.resolve.detailsOf", { name: "a.jpg" }),
+      }),
+    );
+    fireEvent.click(
+      within(screen.getByRole("dialog", { name: "a.jpg" })).getByRole("button", {
+        name: en("review.detail.makeKeeper"),
+      }),
+    );
+    expect(decisions.reviewedSets).toEqual([{ keep: "/in/a.jpg", demote: ["/in/c.jpg"] }]);
   });
 });
 

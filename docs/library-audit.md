@@ -7,9 +7,11 @@ validation tab with the single item surface, so the audit is reached through the
 the `/api/audit` routes, which are unchanged:
 
 ```console
-mediasort audit /path/to/organized-library
-mediasort audit /path/to/organized-library --subtree 2024/05 --sample 0.25
+backend/.venv/bin/python -m cli.main audit /path/to/organized-library
+backend/.venv/bin/python -m cli.main audit /path/to/organized-library --subtree 2024/05 --sample 0.25
 ```
+
+The path is the one the backend sees; inside Docker that is `/media/dest`.
 
 The audit never repairs, renames, relocates, or rewrites content in the library. It
 reads file structures and hashes; its SQLite baselines and reports live in MediaSorter’s

@@ -38,7 +38,9 @@ instead.
 
 | Policy | Decides by | Tie-breakers, in order |
 |---|---|---|
-| `best_quality` *(default)* | pixel count | byte size, newest modification time, then stable identity |
+| `smart` *(default)*, identical copies | fewest copy marks in the name | shallowest folder, oldest modification time, larger file, then stable identity |
+| `smart` *(default)*, similar or burst sets | as `best_quality` | as `best_quality` |
+| `best_quality` | pixel count | byte size, newest modification time, then stable identity |
 | `largest` / `smallest` | byte size | newest modification time, then stable identity |
 | `newest` / `oldest` | modification time | larger file, then stable identity |
 | `highest_resolution` | pixel count | larger file, then stable identity |
@@ -46,6 +48,10 @@ instead.
 | `preferred_root` | configured root order | larger file, then stable identity |
 | `protected_reference` | a reference in the group | first by stable identity |
 | `manual` | nothing — always sends the group to review | — |
+
+`smart` reads names and folders because identical copies differ in nothing else. Similar
+files differ in content, so there it ranks by quality; a small messenger copy in a simple
+folder is never suggested over the full photo.
 
 Two refusals matter more than the choices. `highest_resolution` refuses a group whose
 dimensions could not all be read, rather than treating an unknown as the smallest and
@@ -147,11 +153,12 @@ example “4× the pixels”; equal facts are folded below them.
 Every decision covering more than one set states its impact before it acts, in one dialog
 rather than as counts crammed onto a toolbar button. The dialog names the scope, then gives
 each action its own sentence, its own operand, and — on its button, not on hover — the
-number of sets it would decide.
+number of sets it would decide. When some of the sets hold similar pictures or bursts instead
+of identical files, it says how many.
 
 It also states what the decision does to the *files*, which is the part being agreed to: a
 count of sets is a count of decisions, not of consequences. Each action says how many copies
-are set aside and how much that frees, and refuses to state a total where one copy has no
+are set aside and how large they are, and refuses to state a total where one copy has no
 measured size — a figure that silently treats an unmeasured file as zero has the same shape
 as a true one. Every count is read from live props, so changing the folder, or a selection
 changing underneath, restates the impact instead of leaving the last one's figures beside a
@@ -171,12 +178,13 @@ sets leave the "stays where it is" branch for the folders their keepers land in.
 
 The selection-scoped “not duplicates” action is the bounded path through any catalog,
 including hundreds of burst or plan-found sets no rule can rank. No Review action excludes
-individual files; run scope remains directory-only on Sources.
+individual files; run scope remains directory-only on Folders.
 
-Two kinds of set a rule cannot decide are counted and explained rather than represented by
-a disabled command on every set:
+Two kinds of set need a closer look than an identical copy:
 
 - **Similar and burst sets.** A visual match is not proof that two files are the same file.
+  Review suggests the best quality and nothing happens until the suggestion is accepted.
+  `POST /api/review/policy/apply` still answers identical sets only.
 - **Sets the dry run found for itself.** The rules rank copies by measured facts — pixels,
   bytes, modification time — and those live on the catalog's member records. A set that
   exists only because `PreviewService` matched it against the run registry has none, so
@@ -215,7 +223,8 @@ a set without its own keeper.
 
 One file can be in an exact and a similar set. `ReviewRow.memberships` holds both;
 `ReviewRow.stack` is only the one Browse lists the file under. The queue shows each set
-complete, and Execute waits for both.
+complete, and Execute waits for both. Details and full screen keep the set they were opened
+from, so “Keep this one” answers that set.
 
 - Answers that agree are folded together before they are sent, so each file is named once:
   "A over B" and "C over A" becomes keep C, set A and B aside.
@@ -223,11 +232,16 @@ complete, and Execute waits for both.
   individual choice stands and the other set reopens. A bulk rule never reopens an answer;
   the set it would contradict stays open.
 - "Not duplicates" reopens an answer that sets one of its members aside for another. An
-  answer given afterwards for a narrower set stands beside it.
+  answer given afterwards for a narrower set stands beside it. In bulk it reopens nothing:
+  a set another answer contradicts keeps its state, and the dialog says how many do.
 - A stored decision whose keeper is no longer in the set, or that is part of a contradiction,
   reads as undecided. It is never replaced by a guess.
 
 ## Sets with nothing to do
+
+Review asks only about what the settings look for. With duplicate detection off, no set
+from the catalog becomes a question; with “Exact copies only”, look-alikes do not; and no
+look-alike differs by more than the configured similarity allows.
 
 A set is only a question when at least one member has a planned action. After a second run
 over an organized library most sets have none; they are neither listed nor sent, and do not
@@ -240,8 +254,9 @@ would be moved is still asked about, and the untouched copy can be named as the 
 One mechanism, end to end:
 
 1. The choice is held on the Review screen and persisted as **plan review state**.
-   It authorizes no file transfer until the run starts. Folder scope is decided earlier on Sources and is
-   sent independently to scan, analysis, preview, catalog queries and execution.
+   It authorizes no file transfer until the run starts. Folder scope is decided earlier on Folders and is
+   sent independently to scan, analysis, preview and execution. The catalog is asked for whole sets, so
+   Review can say that a copy lies outside this run; only files of the plan can be decided.
 2. `POST /api/sorting/start` receives it as `reviewed_sets: [{ keep, demote[] }]`. Both
    halves are needed: promoting a copy also demotes whichever copy the plan was going to
    place, so a decision is two changed actions, not one.
@@ -263,7 +278,7 @@ One promotion is refused rather than approximated, because a half-unit would be 
   JPEG would leave the sidecar bound to a different primary.
 
 The conflict names both files and keeps the reviewed plan unchanged. To omit one side, go
-back to Sources, skip its configured folder, and rebuild the whole plan; Review never drops
+back to Folders, skip its configured folder, and rebuild the whole plan; Review never drops
 individual files. Different source folders are safe because preview records every member's
 own complete destination before Review.
 

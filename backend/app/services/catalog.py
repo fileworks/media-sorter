@@ -43,6 +43,7 @@ from app.core.catalog_schema import (
 )
 from app.core.duplicate_plans import AiProvenance
 from app.core.logging_config import get_logger
+from app.utils.change_time import change_time_ns
 
 logger = get_logger(__name__)
 
@@ -103,13 +104,14 @@ class ObservedFile:
     @classmethod
     def from_path(cls, path: Path, root: Path) -> ObservedFile:
         observed = path.stat()
+        changed, sample = change_evidence(path)
         return cls(
             relative_path=str(path.relative_to(root)),
             size_bytes=observed.st_size,
             mtime_ns=observed.st_mtime_ns,
-            ctime_ns=getattr(observed, "st_ctime_ns", None),
+            ctime_ns=changed,
             file_identity=str(observed.st_ino) if observed.st_ino else None,
-            sample_sha256=bounded_sample_sha256(path) if os.name == "nt" else None,
+            sample_sha256=sample,
         )
 
 
@@ -424,6 +426,20 @@ def _enable_wal(connection: sqlite3.Connection, busy_timeout_ms: int) -> None:
         time.sleep(min(0.02, remaining))
 
 
+def _is_backup(path: Path, version: int) -> bool:
+    """Whether *path* is a readable catalog of this version, not just a file."""
+    if not path.is_file():
+        return False
+    try:
+        with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)) as backup:
+            return (
+                backup.execute("PRAGMA quick_check").fetchone()[0] == "ok"
+                and int(backup.execute("PRAGMA user_version").fetchone()[0]) == version
+            )
+    except sqlite3.Error:
+        return False
+
+
 class MediaCatalog:
     """The catalog's only writer and reader.
 
@@ -468,7 +484,7 @@ class MediaCatalog:
         current_version = int(self._connection.execute("PRAGMA user_version").fetchone()[0])
         if 0 < current_version < CATALOG_SCHEMA_VERSION:
             backup = self.path.with_name(f"{self.path.name}.v{current_version}.backup")
-            if not backup.exists():
+            if not _is_backup(backup, current_version):
                 self._back_up(backup, current_version)
         return apply_schema(self._connection)
 
@@ -481,7 +497,7 @@ class MediaCatalog:
                 copied = int(destination.execute("PRAGMA user_version").fetchone()[0])
             # Another process may have migrated the catalog in the meantime. It
             # took its own backup first, and this copy is not the old version.
-            if copied == version and not backup.exists():
+            if copied == version and not _is_backup(backup, version):
                 os.replace(partial, backup)
 
     def close(self) -> None:
@@ -752,6 +768,11 @@ class MediaCatalog:
                 """,
                 (record.file_id, sha256, record.fingerprint, HASH_EXTRACTOR_VERSION, _now()),
             )
+
+    def forget_hash(self, record: FileRecord) -> None:
+        """Drop a stored digest that could not be confirmed."""
+        with self.transaction() as connection:
+            connection.execute("DELETE FROM file_hashes WHERE file_id = ?", (record.file_id,))
 
     def hash_for(self, record: FileRecord) -> str | None:
         """Return a stored hash only if it is still provably about this content."""
@@ -1192,6 +1213,12 @@ def _to_record(row: sqlite3.Row) -> FileRecord:
             None if row["primary_relative_path"] is None else str(row["primary_relative_path"])
         ),
     )
+
+
+def change_evidence(path: Path) -> tuple[int | None, str | None]:
+    """The change time of a file, or a sample of its bytes where none is known."""
+    changed = change_time_ns(path)
+    return (changed, None) if changed else (None, bounded_sample_sha256(path))
 
 
 def bounded_sample_sha256(path: Path, *, sample_bytes: int = 4096) -> str:

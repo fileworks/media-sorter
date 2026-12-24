@@ -78,6 +78,8 @@ _RECORD_COUNTS = ", ".join(
     "SUM(status IN ({})) AS {}".format(", ".join(f"'{s}'" for s in statuses), group)
     for group, statuses in RECORD_STATUS_GROUPS.items()
 )
+#: What the timeline counts: everything a run dealt with, as in the totals beside it.
+_TIMELINE_PARTS = ("sorted", "duplicates", "quarantined", "attention")
 #: SQLite takes a limited number of parameters per statement.
 _IDS_PER_QUERY = 500
 
@@ -105,9 +107,9 @@ def _timeline(runs: list[dict[str, Any]]) -> dict[str, Any]:
         points: dict[str, dict[str, Any]] = {}
         for run in runs:
             start = _local_time(run["execution_date"])[:length]
-            point = points.setdefault(start, {"start": start, "sorted": 0, "duplicates": 0})
-            point["sorted"] += run["sorted"]
-            point["duplicates"] += run["duplicates"]
+            point = points.setdefault(start, {"start": start, **dict.fromkeys(_TIMELINE_PARTS, 0)})
+            for part in _TIMELINE_PARTS:
+                point[part] += run[part]
         return [points[start] for start in sorted(points)[-limit:]]
 
     months = periods(7, 12)

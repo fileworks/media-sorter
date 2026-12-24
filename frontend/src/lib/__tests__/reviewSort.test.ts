@@ -8,7 +8,7 @@
  * bug this guards is a set and a file being ranked on different fields.
  */
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import type { BrowseEntry, SetEntry } from "@/lib/reviewBrowse";
 import type { ReviewRow } from "@/lib/reviewRows";
@@ -150,5 +150,24 @@ describe("review sort", () => {
       expect(compareBySort(first, second, sort, "en")).toBeLessThan(0);
       expect(compareBySort(second, first, sort, "en")).toBeGreaterThan(0);
     }
+  });
+
+  it("does not build a comparison per pair, which took seconds for a large library", () => {
+    const perPair = vi.spyOn(String.prototype, "localeCompare");
+    let read = 0;
+    const rows = Array.from({ length: 2_000 }, (_, index) => {
+      const base = row("", index % 7, null);
+      return Object.defineProperty({ ...base }, "name", {
+        get: () => {
+          read += 1;
+          return `IMG_${(index * 7919) % 2_000}.jpg`;
+        },
+      });
+    });
+    sortRows(rows, "name", "de");
+    const calls = perPair.mock.calls.length;
+    perPair.mockRestore();
+    expect(calls).toBe(0);
+    expect(read).toBe(rows.length);
   });
 });

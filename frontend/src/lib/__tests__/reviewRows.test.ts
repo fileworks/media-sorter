@@ -2,6 +2,7 @@ import { plannedStatusLabel } from "@/lib/evidenceLabels";
 import { describe, expect, it } from "vitest";
 
 import {
+  planDuplicateSets,
   catalogGroupsForRun,
   comparePair,
   reviewedSetsFrom,
@@ -303,13 +304,36 @@ describe("toReviewRows", () => {
     const rows = toReviewRows(
       result(
         item({ source: "/in/a.jpg", destination: "/out/2025/x.jpg" }),
-        item({ source: "/in/b.jpg", destination: "/out/2025/x.jpg" }),
+        item({
+          source: "/in/b.jpg",
+          destination: "/out/2025/x_001.jpg",
+          provenance: {
+            date: { resolved_date: null, winning_source: null, candidates: [] },
+            path: [{ segment: "x_001.jpg", decision: "collision", detail: "" }],
+          } as unknown as PreviewItem["provenance"],
+        }),
       ),
     );
 
-    // A caveat on a file that is otherwise fine — the sort auto-suffixes it.
-    expect(rows[0].flags).toContain("name_clash");
-    expect(rows[0].status).toBe("organize");
+    // A caveat on a file that is otherwise fine: the planned name already has its suffix.
+    expect(rows.map((row) => row.flags.includes("name_clash"))).toEqual([false, true]);
+    expect(rows[1].status).toBe("organize");
+  });
+
+  it("leaves a kept file where it is once the server has placed the rest", () => {
+    const items = result(
+      item({ source: "/in/a.jpg", status: "keep_in_place" as never, destination: null }),
+      item({ source: "/in/b.jpg", status: "duplicate", duplicate_of: "/in/a.jpg" }),
+    );
+    const [set] = planDuplicateSets(items.items);
+    const kept = new Map([[set.id, { kind: "keep_all" as const }]]);
+    const copy = (placements?: []) => toReviewRows(items, [], kept, undefined, placements)[1];
+    expect(copy()).toMatchObject({ destinationPending: true });
+    expect(copy([])).toMatchObject({
+      destinationPending: false,
+      destination: null,
+      status: "keep_in_place",
+    });
   });
 
   it("flags a pending duplicate check as informational, not as a duplicate", () => {

@@ -5,7 +5,7 @@
   Follow [development setup](development.md#setup) for full/native prerequisites.
 - Ruff is the single linter + formatter; Mypy `--strict`; gate: `make ci` (lint + typecheck + tests ≥80% cov)
 - Layout: `backend/app/{main.py, api/{deps.py, schemas.py, routes/}, core/, services/, background_tasks/, utils/}`
-- Optional extras: `[local-ai]` (onnxruntime/tokenizers); location tags use the bundled GeoNames data in `app/resources/geo` — absent in CI; all AI imports are lazy so tests never need it
+- Optional extras: `[local-ai]` (onnxruntime/tokenizers); location tags use the bundled GeoNames data in `app/resources/geo` — absent in the main CI test job; all AI imports are lazy so tests never need it
 
 ## FastAPI — Core Patterns
 - **App factory**: `AppFactory.create()` in `core/bootstrap.py`; lifespan via `_make_lifespan` (captures the loop for thread-safe logging, tears down the TaskManager)
@@ -40,7 +40,7 @@ There is **no ORM**. `core/database.py` owns SQLite:
 ## Config
 - `Config` is a **stdlib dataclass** (deliberate — not BaseSettings): `core/config.py`, persisted atomically as a versioned `config.json`; `core/paths.py` owns config/data/database/log roots and their four `MEDIASORT_*` path overrides
 - `core/state_migration.py` runs before config, SQLite, or file logging; it retains legacy sources, snapshots WAL databases, preserves conflicts, and journals outcomes in an atomic manifest
-- `MEDIASORT_<FIELD>` env vars override any field; `_coerce_env_value` resolves the declared field type (unwraps both `typing.Union` and PEP 604 `types.UnionType` — see P2-1 in `REFACTOR_PROGRESS.md`)
+- `MEDIASORT_<FIELD>` env vars override scalar and word-list fields; `_coerce_env_value` validates against the declared field type and refuses the rest
 - Never add cloud media providers or credential fields; AI tagging and categorization are
   local-only and model downloads are explicit, checksum-verified operations.
 

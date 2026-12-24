@@ -13,6 +13,7 @@ from typing import Any, cast
 
 import piexif
 import pillow_heif
+import pytest
 from PIL import Image
 
 from app.background_tasks.task_manager import Task
@@ -117,9 +118,14 @@ class TestHeic:
 class TestRawDegradedPath:
     """A RAW file rawpy can't decode must still flow through — never vanish."""
 
-    def test_signature_failure_returns_none_and_logs(self, tmp_path: Path) -> None:
+    def test_signature_failure_returns_none_and_logs(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import structlog
         from structlog.testing import capture_logs
 
+        # A test that ran the application earlier leaves a logger that is already bound.
+        monkeypatch.setattr("app.services.duplicate_service.logger", structlog.get_logger())
         dng = _fake_dng(tmp_path / "IMG_5555.dng")
         svc = DuplicateService()
         assert svc.image_signature(dng) is None  # rawpy can't decode the fake

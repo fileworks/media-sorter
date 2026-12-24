@@ -53,7 +53,7 @@ destinations or sources.
 
 ## Configuration and database recovery
 
-`config.json` carries the current `mediasort-config-v1` schema marker. Saves use a
+`config.json` carries the current `mediasort-config-v3` schema marker. Saves use a
 same-directory temporary file, flush and `fsync`, then atomic replacement. The previous
 valid primary is kept as `config.json.bak`.
 
@@ -144,6 +144,21 @@ app closes and asked again afterwards. Decisions that an older
 version already closed without storing them are not reopened: files may have been moved
 deliberately since. The endpoints are in the
 [API contract](kb-api-contract.md#interrupted-runs).
+
+### Interrupted rewrites
+
+Writing a date or keywords into a file, and repairing it, happens in a hidden folder
+`.mediasort-rewrite-…` beside the file. The finished version takes its place by two renames.
+After a power loss exactly between them the folder holds both versions: `previous.<ext>` is
+the file as it was and the other one is the finished version. Move either back by hand and
+delete the folder. Without a crash the folder disappears by itself.
+
+## Saved plans
+
+Every finished preview is saved as `plans/<plan-id>.plan.json` in the data directory, and
+the answers given in Review beside it as `<plan-id>.review.json`. That is how Review
+survives a restart. A plan can be run for 24 hours. Each new preview removes plans that
+expired more than seven days ago and all but the ten newest.
 
 ## Overrides
 

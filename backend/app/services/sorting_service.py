@@ -50,7 +50,6 @@ from app.services.conversion_service import (
 from app.services.dedup_index import (
     DedupIndex,
     comparison_registry,
-    is_covered_by,
     remember_derived_result,
     resolve_index_path,
 )
@@ -82,15 +81,23 @@ from app.services.quarantine import store_for_state_root
 from app.services.repair_service import RepairService
 from app.services.rule_engine_service import RuleEngineService
 from app.services.run_log import publish_file_lines
+from app.services.safe_rewrite import detach
 from app.services.sorting_support import (
+    NOT_CONVERTED,
+    NOT_REPAIRED,
     SortingSupportMixin,
     as_reviewed,
+    count_outcome,
+    keeper_unavailable,
     merge_tags,
     operation_outcome,
     path_digest,
     planned_category,
     require_destination_not_vanished,
+    require_keeper,
+    require_reviewed_content,
     require_reviewed_destination,
+    require_settled_copy,
     result_sha256,
     reviewed_ai_tags,
     root_identifier,
@@ -315,7 +322,7 @@ class SortingService(SortingSupportMixin):
             "not_processed": 0,
             "incomplete_units": 0,
             "uncovered_companions": 0,
-            "uncorrected_dates": 0,
+            "sorted_with_note": 0,
             "operation_id": None,
             "review_only": len(units) if not config.sort else 0,
             # Mode-appropriate names: in deduplicate_only the interface must not
@@ -476,13 +483,13 @@ class SortingService(SortingSupportMixin):
             if frozen_plan is not None
             else {}
         )
+        # Copies that an earlier run already set aside for the same decision.
+        settled_copies: dict[str, Path] = (
+            frozen_plan.settled_copies() if frozen_plan is not None else {}
+        )
         # Files the preview could not resolve as duplicate or not stay in place:
         # the plan holds no reviewed destination for them (MS-01).
-        unresolved_sources: set[str] = (
-            {path_identity_key(source) for source in frozen_plan.unresolved_sources}
-            if frozen_plan is not None
-            else set()
-        )
+        unresolved_sources = set(frozen_plan.unresolved_sources if frozen_plan is not None else ())
         bytes_done = 0
         # Snapshot locale-sensitive dependencies. A config update can replace
         # the container's live services while this coroutine is running; these
@@ -508,6 +515,10 @@ class SortingService(SortingSupportMixin):
         if execution is not None:
             execution.emit("operation.phase_changed", phase="sorting", total=len(units))
 
+        # A file is set aside only behind a copy that is really there, so every kept
+        # file is placed before the ones that follow it.
+        order.sort(key=lambda idx: planned_keepers.get(str(primary_files[idx])) is not None)
+        outcomes: dict[str, str] = {}
         for rank, idx in enumerate(order):
             if cancel_signal.is_set():
                 logger.info("Sort cancelled by user", processed=rank, total=len(units))
@@ -536,6 +547,8 @@ class SortingService(SortingSupportMixin):
                 reserved_destinations=reserved_destinations,
                 planned_destinations=planned_destinations,
                 planned_keepers=planned_keepers,
+                settled_copies=settled_copies,
+                outcomes=outcomes,
                 operation_rules=operation_rules,
                 operation_ai=operation_ai,
                 operation_classifier=operation_classifier,
@@ -543,7 +556,7 @@ class SortingService(SortingSupportMixin):
                 cancel_signal=cancel_signal,
                 execution=execution,
                 force_distinct=str(units[idx].primary) in distinct_sources,
-                left_unresolved=path_identity_key(str(units[idx].primary)) in unresolved_sources,
+                left_unresolved=str(units[idx].primary) in unresolved_sources,
             )
             record = unit_records[0]
             if record["status"] == "cancelled":
@@ -551,34 +564,8 @@ class SortingService(SortingSupportMixin):
             records[idx] = unit_records
 
             status = record["status"]
-            if status == "success":
-                stats["sorted"] += 1
-                stats["uncorrected_dates"] += record["error_message"] is not None
-            elif status == "kept_in_place":
-                stats["kept_in_place"] += 1
-            elif status == "duplicate":
-                stats["duplicates"] += 1
-            elif status == "future_date":
-                stats["future_dates"] += 1
-            elif status == "unknown_date":
-                stats["unknown_dates"] += 1
-            elif status == "corrupted":
-                stats["corrupted"] += 1
-            elif status == "junk":
-                stats["junk"] += 1
-            elif status == "already_in_destination":
-                stats["already_in_destination"] += 1
-                stats["already_in_reference"] += int(
-                    is_covered_by(str(record["duplicate_of"]), references)
-                )
-            else:
-                stats["failed"] += 1
-            if status == "already_in_destination":
-                stats["uncovered_companions"] += sum(
-                    item["status"] == "companion_left_in_place" for item in unit_records
-                )
-            if any(item["status"] == "incomplete_unit" for item in unit_records):
-                stats["incomplete_units"] += 1
+            outcomes[str(units[idx].primary)] = status
+            count_outcome(stats, unit_records, references)
 
             if execution is not None:
                 publish_file_lines(unit_records, rich_task)
@@ -720,6 +707,8 @@ class SortingService(SortingSupportMixin):
         force_distinct: bool = False,
         left_unresolved: bool = False,
         planned_keepers: Mapping[str, str | None] | None = None,
+        settled_copies: Mapping[str, Path] | None = None,
+        outcomes: Mapping[str, str] | None = None,
     ) -> list[dict[str, Any]]:
         """Process a primary first, then place its companions beside the result."""
         if left_unresolved:
@@ -741,6 +730,8 @@ class SortingService(SortingSupportMixin):
             reserved_destinations=reserved_destinations,
             planned_destinations=planned_destinations,
             planned_keepers=planned_keepers,
+            settled_copies=settled_copies,
+            outcomes=outcomes,
             operation_rules=operation_rules,
             operation_ai=operation_ai,
             operation_classifier=operation_classifier,
@@ -806,6 +797,8 @@ class SortingService(SortingSupportMixin):
         force_distinct: bool = False,
         preserve_tag_sidecar: bool = False,
         planned_keepers: Mapping[str, str | None] | None = None,
+        settled_copies: Mapping[str, Path] | None = None,
+        outcomes: Mapping[str, str] | None = None,
         companions: Sequence[Path] = (),
     ) -> dict[str, Any]:
         """Process a single file through the full sort pipeline.
@@ -855,7 +848,7 @@ class SortingService(SortingSupportMixin):
             ai = operation_ai if use_operation_services else self._ai
             classifier = operation_classifier if use_operation_services else self._classifier
             rule_tags: list[str] = []
-            date_note: str | None = None
+            note: str | None = None
             route_suffix: str | None = None
             evaluation: Any | None = None
             if rules is not None:
@@ -950,6 +943,7 @@ class SortingService(SortingSupportMixin):
                 # Reuse the hash the duplicate check already paid for, so
                 # authorizing the placement costs no second full read.
                 record["content_sha256"] = match.content_sha256
+            require_reviewed_content(execution, file_path, match.content_sha256, companions)
 
             if match.is_duplicate:
                 # Evidence is recorded either way — the relationship is real and
@@ -982,6 +976,16 @@ class SortingService(SortingSupportMixin):
                     unknown_reason=match.unknown_reason,
                     content_sha256=match.content_sha256,
                 )
+
+            settled = (settled_copies or {}).get(str(file_path))
+            if settled is not None and match.scope != "destination":
+                require_settled_copy(file_path, settled)
+                record.update(
+                    status="already_in_destination",
+                    duplicate_of=str(settled),
+                    would_be_destination=str(settled),
+                )
+                return record
 
             if planned_keepers and str(file_path) in planned_keepers:
                 match = as_reviewed(match, planned_keepers[str(file_path)])
@@ -1079,24 +1083,19 @@ class SortingService(SortingSupportMixin):
                         )
                         return record
 
-                    logger.warning(
-                        "Destination keeper no longer verifiable; sorting the file normally",
-                        path=str(file_path),
-                        keeper=str(keeper_path),
-                    )
-                    record["duplicate_evaluation"] = "unknown"
-                    record["duplicate_unknown_reason"] = "destination_keeper_unverified"
-                    match = DuplicateMatch(
-                        False,
-                        match_type=match.match_type,
-                        similarity=match.similarity,
-                        original_path=match.original_path,
-                        evaluation="unknown",
-                        unknown_reason="destination_keeper_unverified",
-                        content_sha256=match.content_sha256,
-                    )
+                    # Nothing proves the content is in the library, and no reviewed
+                    # place exists for this file.
+                    raise keeper_unavailable(file_path, keeper_path)
 
                 keeper = Path(str(match.original_path))
+                if not dry_run and outcomes is not None:
+                    require_keeper(
+                        file_path,
+                        keeper,
+                        outcomes.get(str(keeper)),
+                        exact=match.match_type == "exact",
+                        execution=execution,
+                    )
                 reviewed_copy = (
                     planned_destinations.get(str(file_path))
                     if planned_destinations is not None
@@ -1417,6 +1416,8 @@ class SortingService(SortingSupportMixin):
                         expected_suffix=predicted_image_suffix(dest.suffix, config.image_format),
                     )
                     record_conversion(record, publication)
+                    if publication.kept_original_because is not None:
+                        note = NOT_CONVERTED
 
                 # Apply video conversion if configured
                 if config.convert_videos and is_video(dest):
@@ -1436,6 +1437,8 @@ class SortingService(SortingSupportMixin):
                         expected_suffix=predicted_video_suffix(dest.suffix, config.video_format),
                     )
                     record_conversion(record, publication)
+                    if publication.kept_original_because is not None:
+                        note = NOT_CONVERTED
 
                 # Conversion/rename planning chooses the final name before any
                 # mutation. When conversion already published onto the planned
@@ -1451,7 +1454,7 @@ class SortingService(SortingSupportMixin):
 
                 if config.override_metadata and record["suspicious"]:
                     authorization.require("embedded_metadata")
-                    date_note = self._correct_date(dest, extracted_date, meta_source)
+                    note = self._correct_date(dest, extracted_date, meta_source) or note
 
                 # AI tagging (best-effort) on the final placed file: analyse the
                 # content, merge the tags into the record, and optionally embed
@@ -1491,6 +1494,7 @@ class SortingService(SortingSupportMixin):
                             extracted_date.month,
                             extracted_date.day,
                         ).timestamp()
+                        detach(dest)
                         os.utime(dest, (extracted_ts, extracted_ts))
                         record["derived_date_applied"] = True
                     except Exception as exc:
@@ -1502,17 +1506,11 @@ class SortingService(SortingSupportMixin):
                 if config.repair_enabled:
                     authorization.require("repair")
                     is_valid, err = self._repair.validate_file(dest)
-                    if not is_valid:
-                        repaired = self._repair.repair_file(dest)
-                        if not repaired:
-                            dest = self._quarantine(
-                                dest, "corrupted", dest_root, False, source_root, execution
-                            )
-                            record.update(
-                                status="corrupted", dest_path=str(dest), error_message=err
-                            )
-                            return record
-                        logger.info("Repaired file after validation failure", path=str(dest))
+                    # The reviewed plan put the file here, so here it stays when it
+                    # cannot be repaired: a second move would be one nobody has seen.
+                    if not is_valid and not self._repair.repair_file(dest):
+                        logger.warning("Damaged file kept as it is", path=str(dest), error=err)
+                        note = NOT_REPAIRED
             else:
                 dest = planned_final
 
@@ -1520,7 +1518,7 @@ class SortingService(SortingSupportMixin):
             # set error_message above — clear it so success records never carry
             # failure evidence (the `suspicious` fields keep the reason). Only a
             # requested date correction that was not possible is still said.
-            record.update(status="success", dest_path=str(dest), error_message=date_note)
+            record.update(status="success", dest_path=str(dest), error_message=note)
             if authorization.requested and config.remove_duplicates and not dry_run:
                 remember_derived_result(config, original_sha256, dest)
 

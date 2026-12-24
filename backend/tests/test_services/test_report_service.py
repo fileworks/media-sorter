@@ -469,7 +469,13 @@ async def test_history_counts_a_run_exactly_as_its_records_do(test_db: DatabaseM
     assert found["operations"][0]["counts"] == expected
     assert expected.items() <= found["totals"].items()
     assert found["totals"]["timeline"]["points"] == [
-        {"start": "2026-01-05", "sorted": 2, "duplicates": 1}
+        {
+            "start": "2026-01-05",
+            "sorted": 2,
+            "duplicates": 1,
+            "quarantined": 0,
+            "attention": 1,
+        }
     ]
 
 

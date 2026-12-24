@@ -17,7 +17,7 @@ import sqlite3
 from typing import Final
 
 CATALOG_SCHEMA_VERSION: Final = 4
-FINGERPRINT_VERSION: Final = 2
+FINGERPRINT_VERSION: Final = 3
 FINGERPRINT_ROLE: Final = "cache_hint"
 
 #: Bump the matching extractor version whenever a producer's output could
@@ -255,9 +255,8 @@ def fingerprint(
     """The cheap identity a derived fact is valid for.
 
     This is explicitly a cache hint, never destructive proof. Change time catches
-    in-place rewrites on POSIX filesystems; platforms whose change time is a
-    creation time add a bounded byte sample. Destructive actions independently
-    rehash the complete current bytes.
+    a rewrite that put the old date back; file systems without one add a bounded
+    byte sample. Destructive actions independently rehash the complete current bytes.
     """
     return (
         f"v{FINGERPRINT_VERSION}:{FINGERPRINT_ROLE}:{size_bytes}:{mtime_ns}:"

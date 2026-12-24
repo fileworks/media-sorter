@@ -77,6 +77,8 @@ import {
   memberLetter,
   type ComparableFile,
   type DuplicateGroup,
+  type GroupKind,
+  type GroupMember,
 } from "@/lib/reviewWorkbench";
 import type { PlanPersistenceState } from "@/hooks/usePreview";
 import type { PlanReviewState, ReviewedTags } from "@/services/api";
@@ -98,6 +100,10 @@ interface ReviewScreenProps {
   planPersistenceState?: PlanPersistenceState;
   planPersistenceError?: string | null;
   onRetryPlanPersistence?: () => void;
+  /** What the run would do with the decisions so far; the plan's own until it is known. */
+  impact?: PreviewResult["impact"];
+  /** How the last save ended when this screen was left before it did. */
+  onReviewSaved?: (state: PlanReviewState, error: string | null) => void;
   /** Run-scoped decisions, lifted so Execute can send them with the run. */
   onDecisionsChange?: (decisions: {
     reviewedSets: { keep: string; demote: string[]; keep_all?: boolean }[];
@@ -134,6 +140,8 @@ export function ReviewScreen({
   planPersistenceState = "saved",
   planPersistenceError = null,
   onRetryPlanPersistence,
+  impact,
+  onReviewSaved,
   onDecisionsChange,
 }: ReviewScreenProps) {
   const { t, tCount, locale } = useI18n();
@@ -147,8 +155,21 @@ export function ReviewScreen({
   // Plan-derived sets remain available while catalog rows load.
   const planSets = useMemo(() => planDuplicateSets(result.items), [result.items]);
   const [decidedSetIds, setDecidedSetIds] = useState<ReadonlySet<string>>(new Set());
+  const kinds = useMemo(() => {
+    const wanted: GroupKind[] = [];
+    if (config.remove_duplicates && config.duplicate_exact_enabled) wanted.push("exact");
+    if (config.remove_duplicates && config.duplicate_perceptual_enabled) wanted.push("similar");
+    if (config.burst_detection_enabled) wanted.push("burst");
+    return wanted;
+  }, [
+    config.burst_detection_enabled,
+    config.duplicate_exact_enabled,
+    config.duplicate_perceptual_enabled,
+    config.remove_duplicates,
+  ]);
   const groups = useReviewGroups(inScope, decidedSetIds, {
-    bursts: config.burst_detection_enabled,
+    kinds,
+    planId: result.plan_id,
     planSets,
   });
   // Actionable groups contain at least two members from this run.
@@ -164,6 +185,7 @@ export function ReviewScreen({
     recoveredState,
     recoveredStateSaved,
     carry,
+    onReviewSaved,
   );
   const [media, setMedia] = useState<MediaFilter>("all");
   const [show, setShow] = useState<ShowFilter>("all");
@@ -193,17 +215,28 @@ export function ReviewScreen({
 
   /** What this plan does, in one line, instead of a separate summary screen. */
   const issueCount = Math.max(result.issues?.length ?? 0, result.stats.issue_count ?? 0);
+  // The last known figures stay while a new decision is being worked out.
+  const impactRef = useRef(result.impact);
+  if (impact !== undefined) impactRef.current = impact;
+  const {
+    copy_count: copies,
+    move_count: moves,
+    quarantine_count: setAside,
+    quarantine_bytes: setAsideBytes,
+    required_bytes: requiredBytes,
+  } = impactRef.current;
   const summary = [
-    result.impact.copy_count > 0
-      ? tCount("review.summary.copy", result.impact.copy_count, {
-          count: result.impact.copy_count.toLocaleString(locale),
-          size: formatBytes(result.impact.required_bytes, { locale }),
+    copies > 0
+      ? tCount("review.summary.copy", copies, {
+          count: copies.toLocaleString(locale),
+          size: formatBytes(requiredBytes - setAsideBytes, { locale }),
         })
       : null,
-    result.impact.move_count > 0
-      ? tCount("review.summary.move", result.impact.move_count, {
-          count: result.impact.move_count.toLocaleString(locale),
-        })
+    moves > 0
+      ? tCount("review.summary.move", moves, { count: moves.toLocaleString(locale) })
+      : null,
+    setAside > 0
+      ? tCount("review.summary.setAside", setAside, { count: setAside.toLocaleString(locale) })
       : null,
     issueCount > 0 ? tCount("review.summary.issues", issueCount) : null,
     t("review.subtitle"),
@@ -390,11 +423,28 @@ export function ReviewScreen({
     [memberIdBySetSource, surface],
   );
 
-  const groupFor = useCallback(
-    (setId: string): DuplicateGroup | undefined =>
-      scopedGroups.find((candidate) => candidate.group_id === setId),
+  const groupsById = useMemo(
+    () => new Map(scopedGroups.map((group) => [group.group_id, group])),
     [scopedGroups],
   );
+  const groupFor = useCallback(
+    (setId: string): DuplicateGroup | undefined => groupsById.get(setId),
+    [groupsById],
+  );
+  // Indexed once per set: a set can hold hundreds of copies, each looked up by path.
+  const memberFor = useMemo(() => {
+    const indexed = new Map<string, Map<string, GroupMember>>();
+    return (setId: string, source: string): GroupMember | undefined => {
+      let members = indexed.get(setId);
+      if (members === undefined) {
+        members = new Map(
+          groupsById.get(setId)?.members.map((member) => [member.observed_path, member]),
+        );
+        indexed.set(setId, members);
+      }
+      return members.get(source);
+    };
+  }, [groupsById]);
 
   /** Apply bulk rules only to sets with measured catalog facts. */
   const keepSourceByRule = useCallback(
@@ -410,17 +460,39 @@ export function ReviewScreen({
   /** The sets still waiting on somebody, shared by both surfaces. */
   const openSets = useMemo(() => allSets.filter(isOpenSet), [allSets]);
 
-  /** The set selection, resolved to entries — one derivation for both surfaces. */
+  /**
+   * What Browse's filters leave, in every folder: a file they hide is not acted
+   * on, while a file in another folder may still be compared with this one.
+   */
+  const unfiltered = useMemo(
+    () =>
+      new Set(
+        filterEntries(entries, { search: surface.search, media, show }).flatMap((entry) =>
+          (entry.kind === "file" ? [entry.row] : entry.rows).map((row) => row.source),
+        ),
+      ),
+    [entries, media, show, surface.search],
+  );
   const selectedSets = useMemo(
-    () => allSets.filter((entry) => surface.selectedSetIds.has(entry.id) && !entry.hasBaseline),
-    [allSets, surface.selectedSetIds],
+    () =>
+      allSets.filter(
+        (entry) =>
+          surface.selectedSetIds.has(entry.id) &&
+          !entry.hasBaseline &&
+          entry.rows.some((row) => unfiltered.has(row.source)),
+      ),
+    [allSets, surface.selectedSetIds, unfiltered],
+  );
+  const selectedRows = useMemo(
+    () => surface.selectedRows.filter((row) => unfiltered.has(row.source)),
+    [surface.selectedRows, unfiltered],
   );
 
   /** Sets the rule cannot decide, split by the reason it cannot. */
   const individualOnly = useMemo(() => {
     const rest = queue.filter((entry) => isUndecidedState(entry.decisionState));
     return {
-      perceptual: rest.filter((entry) => entry.origin === "catalog").length,
+      unrankable: rest.filter((entry) => entry.origin === "catalog").length,
       unmeasured: rest.filter((entry) => entry.origin === "plan").length,
     };
   }, [queue]);
@@ -435,8 +507,7 @@ export function ReviewScreen({
 
   const comparableFor = useCallback(
     (row: ReviewRow): ComparableFile => {
-      const group = row.stack ? groupFor(row.stack.id) : undefined;
-      const member = group?.members.find((candidate) => candidate.observed_path === row.source);
+      const member = row.stack ? memberFor(row.stack.id, row.source) : undefined;
       return member
         ? {
             ...comparableFromMember(member, row.dateSource),
@@ -453,8 +524,10 @@ export function ReviewScreen({
           }
         : { ...comparableFromRow(row), cannotKeep: row.stack?.cannotKeep };
     },
-    [groupFor],
+    [memberFor],
   );
+
+  const sizeOf = useCallback((row: ReviewRow) => dimensions(comparableFor(row)), [comparableFor]);
 
   /**
    * Two copies stand side by side; three or more meet the best one in turn.
@@ -604,18 +677,41 @@ export function ReviewScreen({
     [queue, resetSetFilters, surface],
   );
 
+  const [openedSetId, setOpenedSetId] = useState<string | null>(null);
+  const { setDetailPath, setViewerPath } = surface;
   const detailRow = useMemo(
     () => surface.rows.find((row) => row.source === surface.detailPath) ?? null,
     [surface.detailPath, surface.rows],
   );
-  const detailSet = useMemo(
-    () =>
-      detailRow?.stack
-        ? ((entries.find((entry) => entry.kind === "set" && entry.id === detailRow.stack?.id) as
-            SetEntry | undefined) ?? null)
-        : null,
-    [detailRow, entries],
+  /**
+   * The set an open file belongs to. A file can be in an exact and a similar set;
+   * the one it was opened from wins, so "Keep this one" answers the set on screen.
+   */
+  const setOf = useCallback(
+    (row: ReviewRow | null): SetEntry | null => {
+      if (row === null) return null;
+      const holds = (id: string | null) =>
+        allSets.find((entry) => entry.id === id && entry.rows.some((r) => r.source === row.source));
+      const listed = row.stack?.decisionKind === "keep_all" ? null : (row.stack?.id ?? null);
+      return holds(openedSetId) ?? holds(listed) ?? null;
+    },
+    [allSets, openedSetId],
   );
+  const openDetail = useCallback(
+    (source: string, setId: string | null = null) => {
+      setOpenedSetId(setId);
+      setDetailPath(source);
+    },
+    [setDetailPath],
+  );
+  const openViewer = useCallback(
+    (source: string, setId: string | null = null) => {
+      setOpenedSetId(setId);
+      setViewerPath(source);
+    },
+    [setViewerPath],
+  );
+  const detailSet = useMemo(() => setOf(detailRow), [detailRow, setOf]);
   /**
    * Navigate within the duplicate set, or within the visible folder otherwise.
    *
@@ -642,20 +738,16 @@ export function ReviewScreen({
   );
   const viewerScope = useMemo(() => {
     if (viewerRow === null) return [];
-    const set = viewerRow.stack
-      ? entries.find(
-          (entry): entry is SetEntry => entry.kind === "set" && entry.id === viewerRow.stack?.id,
-        )
-      : undefined;
-    return set ? set.rows.map((row) => row.source) : paneOrder;
-  }, [entries, paneOrder, viewerRow]);
+    const set = setOf(viewerRow);
+    return set ? sortRows(set.rows, surface.sort, locale).map((row) => row.source) : paneOrder;
+  }, [locale, paneOrder, setOf, surface.sort, viewerRow]);
   const viewerIndex = viewerRow === null ? -1 : viewerScope.indexOf(viewerRow.source);
   const goToViewer = useCallback(
     (index: number) => surface.setViewerPath(viewerScope[index] ?? null),
     [surface, viewerScope],
   );
 
-  const actions = selectionActions(surface.selectedRows);
+  const actions = selectionActions(selectedRows);
 
   /** A folder as a person would say it, including the synthetic branches. */
   const folderNameFor = useCallback(
@@ -969,7 +1061,7 @@ export function ReviewScreen({
             />
           ) : surface.mode === "resolve" ? (
             <ResolveQueue
-              sizeOf={(row) => dimensions(comparableFor(row))}
+              sizeOf={sizeOf}
               queue={queue}
               allSets={allSets}
               current={currentSet}
@@ -987,8 +1079,8 @@ export function ReviewScreen({
                 )
               }
               onComparePair={(a, b) => openCompare([a, b])}
-              onOpenDetail={surface.setDetailPath}
-              onEnlarge={surface.setViewerPath}
+              onOpenDetail={(source) => openDetail(source, currentSet?.id)}
+              onEnlarge={(source) => openViewer(source, currentSet?.id)}
               onBackToBrowse={() => surface.setMode("browse")}
               rule={surface.keepPolicy}
               onRule={surface.setKeepPolicy}
@@ -1098,7 +1190,7 @@ export function ReviewScreen({
                     sort={surface.sort}
                     onSort={surface.setSort}
                     scopeLabel={scopeLabel}
-                    selectedCount={surface.selectedRows.length}
+                    selectedCount={selectedRows.length}
                     onClearSelection={surface.clearSelection}
                     selectionActions={[
                       {
@@ -1108,7 +1200,7 @@ export function ReviewScreen({
                           ? t(`review.selection.reason.${actions.reasons.keepOnlyThis}`)
                           : undefined,
                         onClick: () => {
-                          const row = surface.selectedRows[0];
+                          const row = selectedRows[0];
                           if (row?.stack) chooseKeeperBySource(row.stack.id, row.source);
                         },
                       },
@@ -1118,7 +1210,7 @@ export function ReviewScreen({
                         reason: actions.reasons.compare
                           ? t(`review.selection.reason.${actions.reasons.compare}`)
                           : undefined,
-                        onClick: () => openCompare(comparePair(surface.selectedRows)),
+                        onClick: () => openCompare(comparePair(selectedRows)),
                       },
                     ]}
                   />
@@ -1142,7 +1234,7 @@ export function ReviewScreen({
                     onKeepAllMany={(ids) => {
                       surface.markManyNotDuplicates(ids);
                     }}
-                    onReviewSelected={() => openResolveAt([...surface.selectedSetIds][0] ?? null)}
+                    onReviewSelected={() => openResolveAt(selectedSets[0]?.id ?? null)}
                     onReviewSets={() => openResolveAt(null)}
                     onClearSelection={surface.clearSetSelection}
                     onClearDecisions={surface.clearDecisions}
@@ -1183,8 +1275,8 @@ export function ReviewScreen({
                       onToggleSetSelection={surface.toggleSetSelection}
                       onToggle={(source, shiftKey) => surface.toggle(source, shiftKey, paneOrder)}
                       sort={surface.sort}
-                      onOpenDetail={surface.setDetailPath}
-                      onEnlarge={surface.setViewerPath}
+                      onOpenDetail={openDetail}
+                      onEnlarge={openViewer}
                       onResolveSet={openResolveAt}
                       onKeep={chooseKeeperBySource}
                       onKeepAll={keepAll}
@@ -1222,7 +1314,6 @@ export function ReviewScreen({
           onKeepThis={
             detailSet !== null &&
             !detailSet.hasBaseline &&
-            detailRow.stack !== null &&
             detailSet.rows.find((row) => row.source === detailRow.source)?.stack?.cannotKeep !==
               true &&
             detailRow.status !== "baseline"
@@ -1268,9 +1359,9 @@ export function ReviewScreen({
           }}
           onOpenDetail={(path) => {
             setComparing(null);
-            surface.setDetailPath(path);
+            openDetail(path, comparing.setId);
           }}
-          onEnlarge={surface.setViewerPath}
+          onEnlarge={(path) => openViewer(path, comparing.setId)}
           onPreviousSet={
             comparisonNavigation.previous ? () => compareSet(comparisonNavigation.previous!) : null
           }

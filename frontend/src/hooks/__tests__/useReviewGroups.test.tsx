@@ -6,7 +6,6 @@ import { renderHook, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { useReviewGroups } from "@/hooks/useReviewGroups";
-import { CATALOG_BURST_GROUPS_AVAILABLE } from "@/lib/reviewWorkbench";
 import { api, type ReviewGroup } from "@/services/api";
 
 const crossScopeGroup = {
@@ -14,6 +13,8 @@ const crossScopeGroup = {
   kind: "exact",
   members: [{ observed_path: "/phone/only.jpg" }, { observed_path: "/camera/reference.jpg" }],
 } as unknown as ReviewGroup;
+
+const ASKED = { kinds: ["exact", "similar"], planId: "plan-1" } as const;
 
 describe("useReviewGroups", () => {
   afterEach(() => vi.restoreAllMocks());
@@ -31,27 +32,25 @@ describe("useReviewGroups", () => {
       <QueryClientProvider client={client}>{children}</QueryClientProvider>
     );
 
-    const { result } = renderHook(() => useReviewGroups(new Set(["/phone/only.jpg"]), new Set()), {
-      wrapper,
-    });
+    const { result } = renderHook(
+      () => useReviewGroups(new Set(["/phone/only.jpg"]), new Set(), ASKED),
+      {
+        wrapper,
+      },
+    );
 
     await waitFor(() => expect(result.current.isLoading).toBe(false));
     expect(result.current.tally?.outOfScope).toBe(1);
-    expect(list).toHaveBeenCalledWith("exact", { limit: 200, cursor: null });
+    expect(list).toHaveBeenCalledWith("exact", { limit: 500, cursor: null });
     expect(list).not.toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({ excludedRoots: expect.anything() }),
     );
   });
 
-  /**
-   * The opposite of what this asserted under `W0-UI-001`, exactly as that test
-   * said it would: catalog indexing writes the producer facts, so the catalog can answer
-   * for burst stacks and the user's setting alone decides again.
-   */
-  it("requests burst stacks now that the catalog can produce them", async () => {
+  it("asks only for the kinds the settings look for, and again for another plan", async () => {
     const list = vi.spyOn(api, "listReviewGroups").mockImplementation(async (kind) => ({
-      groups: [],
+      groups: kind === "burst" ? [crossScopeGroup] : [],
       next_cursor: null,
       truncated: false,
       partial_index: false,
@@ -61,15 +60,33 @@ describe("useReviewGroups", () => {
     const wrapper = ({ children }: { children: ReactNode }) => (
       <QueryClientProvider client={client}>{children}</QueryClientProvider>
     );
+    const { result, rerender } = renderHook(
+      ({ planId }) => useReviewGroups(new Set(), new Set(), { kinds: ["burst"], planId }),
+      { wrapper, initialProps: { planId: "plan-1" } },
+    );
+    await waitFor(() => expect(result.current.groups).toHaveLength(1));
+    expect(list.mock.calls.map(([kind]) => kind)).toEqual(["burst"]);
 
-    const { result } = renderHook(() => useReviewGroups(new Set(), new Set(), { bursts: true }), {
-      wrapper,
-    });
-
+    // Sets of the plan before must not stand in while the new ones load.
+    rerender({ planId: "plan-2" });
+    expect(result.current.isLoading).toBe(true);
+    expect(result.current.groups).toEqual([]);
     await waitFor(() => expect(result.current.isLoading).toBe(false));
+  });
 
-    expect(CATALOG_BURST_GROUPS_AVAILABLE).toBe(true);
-    expect(list.mock.calls.map(([kind]) => kind)).toEqual(["exact", "similar", "burst"]);
+  it("asks for nothing when no duplicates are looked for", () => {
+    const list = vi.spyOn(api, "listReviewGroups");
+    const client = new QueryClient();
+    const { result } = renderHook(
+      () => useReviewGroups(new Set(), new Set(), { kinds: [], planId: "plan-1" }),
+      {
+        wrapper: ({ children }: { children: ReactNode }) => (
+          <QueryClientProvider client={client}>{children}</QueryClientProvider>
+        ),
+      },
+    );
+    expect(list).not.toHaveBeenCalled();
+    expect(result.current.isLoading).toBe(false);
   });
 
   /**
@@ -112,7 +129,9 @@ describe("useReviewGroups", () => {
         return page;
       });
 
-      const { result } = renderHook(() => useReviewGroups(), { wrapper: wrapper() });
+      const { result } = renderHook(() => useReviewGroups(new Set(), new Set(), ASKED), {
+        wrapper: wrapper(),
+      });
 
       await waitFor(() => expect(result.current.isLoading).toBe(false));
       expect(result.current.groups.map((group) => group.group_id)).toEqual(["a", "b", "c"]);
@@ -127,10 +146,12 @@ describe("useReviewGroups", () => {
           : pageOf(["b"], null);
       });
 
-      const { result } = renderHook(() => useReviewGroups(), { wrapper: wrapper() });
+      const { result } = renderHook(() => useReviewGroups(new Set(), new Set(), ASKED), {
+        wrapper: wrapper(),
+      });
 
       await waitFor(() => expect(result.current.isLoading).toBe(false));
-      expect(list).toHaveBeenCalledWith("exact", { limit: 200, cursor: "cursor-1" });
+      expect(list).toHaveBeenCalledWith("exact", { limit: 500, cursor: "cursor-1" });
     });
 
     it("stops at the page bound and says the list is not the whole library", async () => {
@@ -138,7 +159,9 @@ describe("useReviewGroups", () => {
         kind === "exact" ? pageOf(["endless"], "always-more") : pageOf([], null),
       );
 
-      const { result } = renderHook(() => useReviewGroups(), { wrapper: wrapper() });
+      const { result } = renderHook(() => useReviewGroups(new Set(), new Set(), ASKED), {
+        wrapper: wrapper(),
+      });
 
       await waitFor(() => expect(result.current.isLoading).toBe(false));
       expect(result.current.truncated).toBe(true);
@@ -159,7 +182,9 @@ describe("useReviewGroups", () => {
         [...first, ...second].flatMap((id) => [`/in/${id}-a.jpg`, `/in/${id}-b.jpg`]),
       );
 
-      const { result } = renderHook(() => useReviewGroups(inScope), { wrapper: wrapper() });
+      const { result } = renderHook(() => useReviewGroups(inScope, new Set(), ASKED), {
+        wrapper: wrapper(),
+      });
 
       await waitFor(() => expect(result.current.isLoading).toBe(false));
       expect(result.current.groups).toHaveLength(260);

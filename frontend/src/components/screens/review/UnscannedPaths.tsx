@@ -9,14 +9,26 @@ const SKIPPED_REASON_KEYS = {
   configured_folder: "plan.unscanned.configuredFolder",
 } as const;
 
+/** Windows hides folders behind a path of about 260 characters: they are listed, then "not found". */
+function tooLongForWindows(issue: Record<string, unknown>, path: string) {
+  return (
+    issue.error_class === "FileNotFoundError" && path.length > 247 && /^[A-Z]:\\|^\\\\/i.test(path)
+  );
+}
+
 /** Every place whose files are missing from the plan, and why. */
 export function UnscannedPaths({ result }: { result: PreviewResult }) {
   const { t, tCount } = useI18n();
   const rows = [
-    ...result.issues.map((issue) => ({
-      path: String(issue.path ?? ""),
-      reason: t("plan.unscanned.unreadable"),
-    })),
+    ...result.issues.map((issue) => {
+      const path = String(issue.path ?? "");
+      return {
+        path,
+        reason: t(
+          tooLongForWindows(issue, path) ? "plan.unscanned.tooLong" : "plan.unscanned.unreadable",
+        ),
+      };
+    }),
     ...(result.skipped_directories ?? []).map((folder) => ({
       path: folder.path,
       reason: t(SKIPPED_REASON_KEYS[folder.reason]),

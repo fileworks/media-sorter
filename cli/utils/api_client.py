@@ -57,6 +57,9 @@ class APIClient:
             base_url=self.base_url,
             timeout=timeout,
             headers=headers,
+            # A transport of its own, because the default one follows a proxy from
+            # the environment. That would see the capability and every path.
+            transport=httpx.HTTPTransport(),
         )
 
     def _request(
@@ -282,15 +285,6 @@ class APIClient:
         if plan_id is not None:
             extra["plan_id"] = plan_id
         return self._start("sort", idempotency_key=idempotency_key, extra=extra)
-
-    def reviewed_plan_id(self, task_id: str) -> str | None:
-        """The plan id a completed preview froze, if it published one."""
-        progress = self.get_preview_progress(task_id)
-        result = progress.get("result")
-        if not isinstance(result, dict):
-            return None
-        plan_id = result.get("plan_id")
-        return plan_id if isinstance(plan_id, str) and plan_id else None
 
     def get_sorting_progress(
         self, task_id: str, *, after_sequence: int = 0

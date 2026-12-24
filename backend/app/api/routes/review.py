@@ -10,18 +10,23 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Mapping
-from itertools import chain
+from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
 from typing import Annotated, Any
 
 from fastapi import APIRouter, HTTPException, Query
-from pydantic import AfterValidator, BaseModel, Field
+from pydantic import AfterValidator, BaseModel, Field, field_validator
 
 from app.api.deps import MEDIA_CHANGE_GUARD, ConfigDep, ContainerDep
 from app.core.config import Config
 from app.core.config_fingerprint import config_fingerprint
-from app.core.duplicate_plans import BulkImpact, BulkScopeId, DecisionAction, DuplicateGroup
+from app.core.duplicate_plans import (
+    BulkImpact,
+    BulkScopeId,
+    Decision,
+    DecisionAction,
+    DuplicateGroup,
+)
 from app.core.exceptions import ConflictError
 from app.core.library_profiles import LibraryProfile
 from app.core.logging_config import get_logger
@@ -48,6 +53,7 @@ from app.services.catalog_views import (
 )
 from app.services.dedup_index import is_covered_by
 from app.services.duplicate_grouping import burst_groups, exact_groups, similar_groups
+from app.services.duplicate_service import VIDEO_SAMPLE_COUNT, DuplicateService
 from app.services.keeper_policies import (
     HighConfidenceRule,
     PolicySettings,
@@ -77,7 +83,8 @@ router = APIRouter()
 PlanId = Annotated[str, AfterValidator(validate_plan_id)]
 logger = get_logger(__name__)
 
-#: The perceptual distance the listing endpoint defaults to. The plan registers
+#: The perceptual distance the listing endpoint defaults to, unless the setting for
+#: look-alikes is stricter. The plan registers
 #: similar groups at the same distance, so a stack a user can see is a stack the
 #: plan has heard of.
 DEFAULT_SIMILAR_DISTANCE = 2
@@ -193,7 +200,7 @@ async def list_groups(
     config: ConfigDep,
     kind: str = Query(default="exact", pattern="^(exact|similar|burst)$"),
     limit: int = Query(default=50, ge=1, le=500),
-    max_distance: int = Query(default=DEFAULT_SIMILAR_DISTANCE, ge=0, le=16),
+    max_distance: int | None = Query(default=None, ge=0, le=16),
     excluded_roots: Annotated[list[str] | None, Query()] = None,
     cursor: str | None = Query(default=None),
 ) -> GroupPage:
@@ -224,17 +231,32 @@ def _list_groups(
     config: Any,
     kind: str,
     limit: int,
-    max_distance: int,
+    max_distance: int | None,
     excluded_roots: list[str],
     cursor: str | None = None,
 ) -> GroupPage:
+    image_distance, video_distance = _similar_distances(config)
+    if max_distance is None:
+        max_distance = image_distance
     active_roots = _active_roots(apply_run_scope(config, excluded_roots).config)
-    identity = _group_query_identity(kind, max_distance, active_roots)
+    # Everything that decides which groups exist, so also what the kind itself uses.
+    rules: list[Any] = [max_distance]
+    if kind == "similar":
+        rules.append(video_distance)
+    elif kind == "burst":
+        rules += [
+            config.burst_time_window_seconds,
+            config.burst_perceptual_distance,
+            config.burst_require_camera_identity,
+        ]
+    identity = _group_query_identity(kind, rules, active_roots)
     with _catalog(container) as catalog:
         index = CatalogDuplicateIndex(catalog)
         generation = catalog.current_generation()
+        after = _resume_after(cursor, identity=identity, generation=generation)
+        skip = _skip_through(after) if after is not None else None
         if kind == "exact":
-            produced = exact_groups(catalog, index, generation=generation)
+            produced = exact_groups(catalog, index, generation=generation, skip=skip)
         elif kind == "burst":
             produced = burst_groups(
                 catalog,
@@ -243,30 +265,18 @@ def _list_groups(
                 max_perceptual_distance=config.burst_perceptual_distance,
                 require_camera_identity=config.burst_require_camera_identity,
                 generation=generation,
+                skip=skip,
             )
         else:
-            # Images and videos are two passes, not one. Their signatures have
-            # different widths and need different thresholds, so a single query
-            # would either miss every video re-encode or loosen image matching
-            # to a threshold no photograph should be judged at.
-            produced = chain(
-                similar_groups(
-                    catalog,
-                    index,
-                    max_distance=max_distance,
-                    kind=IMAGE_SIGNATURE_KIND,
-                    generation=generation,
-                ),
-                similar_groups(
-                    catalog,
-                    index,
-                    max_distance=VIDEO_MAX_DISTANCE,
-                    kind=VIDEO_SIGNATURE_KIND,
-                    generation=generation,
-                ),
+            produced = _similar_media(
+                catalog,
+                index,
+                image_distance=max_distance,
+                video_distance=video_distance,
+                generation=generation,
+                skip=skip,
             )
-        after = _resume_after(cursor, identity=identity, generation=generation)
-        scoped_groups, truncated = _take_scoped_groups(produced, active_roots, limit, after=after)
+        scoped_groups, truncated = _take_scoped_groups(produced, active_roots, limit)
         partial_index = catalog.has_partial_generation()
     if kind == "burst" and getattr(config, "burst_detection_enabled", False):
         for group in scoped_groups:
@@ -304,16 +314,16 @@ def _active_roots(config: Config) -> dict[str, Path]:
     return {root.root_id: canonicalize_target(root.path) for root in profile.roots}
 
 
-def _group_query_identity(kind: str, max_distance: int, active_roots: Mapping[str, Path]) -> str:
+def _group_query_identity(kind: str, rules: list[Any], active_roots: Mapping[str, Path]) -> str:
     """Two group queries with the same identity may share a cursor; others may not.
 
-    `max_distance` is part of it for every kind, not only `similar`: a cursor
-    that survived a threshold change would resume a list that no longer exists.
+    A cursor that survived a changed setting would resume a list that no longer
+    exists, and the groups in between would be left out without a word.
     """
     return json.dumps(
         {
             "kind": kind,
-            "max_distance": max_distance,
+            "rules": rules,
             "roots": sorted((root_id, str(path)) for root_id, path in active_roots.items()),
         },
         sort_keys=True,
@@ -336,12 +346,62 @@ def _resume_after(cursor: str | None, *, identity: str, generation: int) -> str 
     return str(resume) if resume else None
 
 
+def _skip_through(after: str) -> Callable[[str], bool]:
+    """Skip groups up to and including *after*, across every producer of one list.
+
+    The producers are deterministic over an unchanged catalog, so the continuation
+    is exact: no group appears twice and none is left out. Finding the place again
+    is the price of not holding per-reader state between pages.
+    """
+    found = False
+
+    def skip(group_id: str) -> bool:
+        nonlocal found
+        if found:
+            return False
+        found = group_id == after
+        return True
+
+    return skip
+
+
+def _similar_distances(config: Config) -> tuple[int, int]:
+    """How far apart look-alike images and videos may be: never more than the run allows."""
+    radius = DuplicateService.threshold_radius(config.duplicate_perceptual_threshold)
+    return (
+        min(DEFAULT_SIMILAR_DISTANCE, radius),
+        min(VIDEO_MAX_DISTANCE, radius * VIDEO_SAMPLE_COUNT),
+    )
+
+
+def _similar_media(
+    catalog: MediaCatalog,
+    index: CatalogDuplicateIndex,
+    *,
+    image_distance: int,
+    video_distance: int,
+    generation: int,
+    skip: Callable[[str], bool] | None = None,
+) -> Iterator[DuplicateGroup]:
+    """Similar images, then similar videos.
+
+    Two passes, not one. Their signatures have different widths and need different
+    thresholds, so a single query would either miss every video re-encode or loosen
+    image matching to a threshold no photograph should be judged at.
+    """
+    for kind, distance in (
+        (IMAGE_SIGNATURE_KIND, image_distance),
+        (VIDEO_SIGNATURE_KIND, video_distance),
+    ):
+        yield from similar_groups(
+            catalog, index, max_distance=distance, kind=kind, generation=generation, skip=skip
+        )
+
+
 def _take_scoped_groups(
     groups: Any,
     active_roots: Mapping[str, Path],
     limit: int,
-    *,
-    after: str | None = None,
 ) -> tuple[list[DuplicateGroup], bool]:
     """Keep only members of the active folders, before they influence a decision.
 
@@ -352,21 +412,10 @@ def _take_scoped_groups(
     Returns the page and whether more groups follow it. Truncation is detected
     by taking one group past the limit and dropping it, so "the page is full"
     and "the library ended" stop looking identical.
-
-    Resumption re-runs the producer and skips to *after*. The producers are
-    deterministic over an unchanged catalog, so the continuation is exact — no
-    group appears twice and none is skipped. It costs a re-scan of the pages
-    already read, which is the price of not holding per-reader state on a
-    surface that a person pages through a few times.
     """
     selected: list[DuplicateGroup] = []
     truncated = False
-    resuming = after is not None
     for group in groups:
-        if resuming:
-            if group.group_id == after:
-                resuming = False
-            continue
         members = tuple(
             member
             for member in group.members
@@ -471,6 +520,46 @@ class PolicyRequest(BaseModel):
     scope: BulkScopeId = "selected_groups"
     filter_key: str = ""
 
+    @field_validator("group_ids")
+    @classmethod
+    def _each_once(cls, value: list[str]) -> list[str]:
+        return list(dict.fromkeys(value))
+
+
+def _policy_request_key(body: PolicyRequest, settings: PolicySettings, transfer_mode: str) -> str:
+    """What exactly was asked for, so that only the same request can be applied."""
+    return json.dumps(
+        [
+            body.plan_id,
+            transfer_mode,
+            body.scope,
+            sorted(body.group_ids),
+            settings.policy_id,
+            list(settings.preferred_roots),
+            body.filter_key,
+        ]
+    )
+
+
+def _policy_settings(body: PolicyRequest, container: ContainerDep) -> PolicySettings:
+    return PolicySettings(
+        policy_id=_policy_id(body, container),  # type: ignore[arg-type]
+        preferred_roots=tuple(body.preferred_roots),
+    )
+
+
+def _policy_impact(plan: ReviewPlan, body: PolicyRequest, settings: PolicySettings) -> BulkImpact:
+    def propose(group: DuplicateGroup) -> tuple[Decision, ...] | None:
+        result = apply_policy(group, settings)
+        return result.decisions if result.decided else None
+
+    return plan.preview_bulk(
+        body.scope,
+        propose,
+        group_ids=body.group_ids,
+        filter_key=_policy_request_key(body, settings, plan.transfer_mode),
+    )
+
 
 @router.post("/review/policy/preview", response_model=dict)
 async def preview_policy(body: PolicyRequest, container: ContainerDep) -> dict[str, Any]:
@@ -478,11 +567,7 @@ async def preview_policy(body: PolicyRequest, container: ContainerDep) -> dict[s
     plan = await _active_plan(body.plan_id, container, transfer_mode=_transfer_mode(container))
     await _ensure_groups(plan, container)
     try:
-        impact = plan.preview_bulk(
-            body.scope,
-            group_ids=body.group_ids,
-            filter_key=body.filter_key,
-        )
+        impact = _policy_impact(plan, body, _policy_settings(body, container))
     except PlanError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     return impact.model_dump(mode="json")
@@ -497,34 +582,26 @@ async def apply_policy_route(body: ApplyPolicyRequest, container: ContainerDep) 
     """Apply a previewed policy, refusing a scope that moved since the preview."""
     plan = await _active_plan(body.plan_id, container, transfer_mode=_transfer_mode(container))
     await _ensure_groups(plan, container)
-    settings = PolicySettings(
-        policy_id=_policy_id(body, container),  # type: ignore[arg-type]
-        preferred_roots=tuple(body.preferred_roots),
-    )
+    settings = _policy_settings(body, container)
 
     def applier(active: ReviewPlan, group: Any) -> bool:
         result = apply_policy(group, settings)
         if not result.decided:
             return False
-        for decision in result.decisions:
-            try:
-                active.decide(
-                    group.group_id,
-                    decision.member_id,
-                    decision.action,
-                    source="policy",
-                    reason=decision.reason,
-                )
-            except ReferenceImmutableError:
-                continue
+        active.decide_all(group.group_id, result.decisions)
         return True
 
     try:
+        shown = BulkImpact.model_validate({**body.impact, "scope": body.scope})
+        # Worked out again, so that what was agreed to is what happens now.
+        now = _policy_impact(plan, body, settings)
+        if now.model_copy(update={"computed_at": shown.computed_at}) != shown:
+            raise PlanError("the effect changed since this preview; review the impact again")
         applied = plan.apply_bulk(
-            BulkImpact.model_validate(body.impact),
+            shown,
             applier,
             group_ids=body.group_ids,
-            filter_key=body.filter_key,
+            filter_key=_policy_request_key(body, settings, plan.transfer_mode),
         )
     except PlanError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -713,11 +790,13 @@ def _current_groups(container: Any) -> list[Any]:
         index = CatalogDuplicateIndex(catalog)
         generation = catalog.current_generation()
         groups = list(exact_groups(catalog, index, generation=generation))
+        image_distance, video_distance = _similar_distances(config)
         groups.extend(
-            similar_groups(
+            _similar_media(
                 catalog,
                 index,
-                max_distance=DEFAULT_SIMILAR_DISTANCE,
+                image_distance=image_distance,
+                video_distance=video_distance,
                 generation=generation,
             )
         )

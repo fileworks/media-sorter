@@ -36,6 +36,7 @@ from app.core.integrity import MutationActionKind, SourceEffect
 from app.core.media_units import primary_rank
 from app.core.paths import path_identity_key
 from app.core.provenance import OutcomeProvenance
+from app.utils.change_time import change_time_ns, is_settled
 from app.utils.path_utils import is_windows_system_directory
 
 PlannedDisposition = Literal[
@@ -85,16 +86,12 @@ PLANNED_QUARANTINE_STATUSES = frozenset(
 
 
 def source_fingerprint(path: Path) -> str:
-    """Versioned non-destructive hint used only to detect preview drift."""
-    return _fingerprint_of(path.stat())
+    """What the file system says about a file, to notice a change after preview.
 
-
-def _fingerprint_of(observed: os.stat_result) -> str:
-    return (
-        "v2:cache_hint:"
-        f"{observed.st_size}:{observed.st_mtime_ns}:"
-        f"{getattr(observed, 'st_ctime_ns', 0)}:{observed.st_ino}"
-    )
+    The change time comes last. It also moves when only a name or an attribute
+    changed, so on its own it does not prove other content.
+    """
+    return measured_identity(path)[0]
 
 
 def measured_identity(path: Path) -> tuple[str, int]:
@@ -109,7 +106,42 @@ def measured_identity(path: Path) -> tuple[str, int]:
     had simply written down a size nobody measured.
     """
     observed = path.stat()
-    return _fingerprint_of(observed), observed.st_size
+    fingerprint = (
+        f"v3:{observed.st_size}:{observed.st_mtime_ns}:{observed.st_ino}:{change_time_ns(path)}"
+    )
+    return fingerprint, observed.st_size
+
+
+def _changes_are_visible(fingerprint: str) -> bool:
+    """Whether the fingerprint shows a change behind a restored modification time."""
+    return not fingerprint.endswith(":0")
+
+
+def reviewed_identity(path: Path, *, digest: bool = True) -> dict[str, object]:
+    """What a preview has to note about a file before it draws conclusions from it.
+
+    The plan is bound to these facts, so a file that changes while the preview still
+    runs is refused later like one that changes afterwards. The content is read only
+    where its next change might not show in the change time; without *digest* the
+    caller reads it anyway.
+    """
+    fingerprint, size = measured_identity(path)
+    content: str | None = None
+    if digest and not is_settled(int(fingerprint.rpartition(":")[2])):
+        with path.open("rb") as stream:
+            content = hashlib.file_digest(stream, "sha256").hexdigest()
+    return {"source_version": fingerprint, "source_size": size, "content_sha256": content}
+
+
+def _identity_of(item: dict[str, Any], path: Path) -> tuple[str, int, str | None]:
+    """The facts noted by the preview, or those of now where it noted none."""
+    noted = item if isinstance(item.get("source_version"), str) else reviewed_identity(path)
+    content = item.get("content_sha256") or noted["content_sha256"]
+    return (
+        str(noted["source_version"]),
+        int(str(noted["source_size"])),
+        content if isinstance(content, str) else None,
+    )
 
 
 #: Tokens of a destination that does not exist, for contents and for shape.
@@ -295,6 +327,9 @@ class FrozenSortAction(BaseModel):
     #: never runs the model again. ``None``: tagging was off for this file, or
     #: the plan predates reviewed tags; either way no AI tag is written.
     ai_tags: tuple[str, ...] | None = None
+    #: The content Review decided about. Without one, `source_fingerprint` alone
+    #: shows a change, which is why it is always set where that shows too little.
+    content_sha256: str | None = None
 
     @property
     def identity(self) -> str:
@@ -334,6 +369,37 @@ class PlannedNoAction(BaseModel):
     covered_by: str | None = None
     #: The place this file would have had. Copies set aside for it mirror this.
     would_be_destination_path: str | None = None
+    #: What Review saw. Copies are set aside behind this file, so it has to be the
+    #: same one during the run. Optional for old plans.
+    source_fingerprint: str | None = None
+    content_sha256: str | None = None
+
+
+def matches_review(
+    reviewed: FrozenSortAction | PlannedNoAction, current: str, content_sha256: str | None = None
+) -> bool:
+    """Whether a file with the *current* fingerprint is still the reviewed one.
+
+    A digest settles it. Without one every recorded fact has to be the same.
+    """
+    if content_sha256 is not None and reviewed.content_sha256 is not None:
+        return content_sha256 == reviewed.content_sha256
+    if reviewed.source_fingerprint is None:
+        return True
+    return reviewed.source_fingerprint == current and _changes_are_visible(current)
+
+
+def may_transfer(reviewed: FrozenSortAction, current: str) -> bool:
+    """Whether a file with the *current* fingerprint may be handed to the transfer.
+
+    An action with a digest binds the transfer to it. There a different change time
+    alone, for example from a new second name, does not matter: the transfer reads
+    the content anyway and refuses any other.
+    """
+    if matches_review(reviewed, current):
+        return True
+    known = reviewed.source_fingerprint.rpartition(":")[0]
+    return reviewed.content_sha256 is not None and known == current.rpartition(":")[0]
 
 
 class FrozenSortImpact(BaseModel):
@@ -401,11 +467,9 @@ def clean_reviewed_tags(tags: Sequence[str]) -> tuple[str, ...]:
 class ReviewedSet(BaseModel):
     """One duplicate set, and which copy Review decided to keep.
 
-    Set-level rather than hash-keyed because the swap needs both sides. Nothing
-    in a frozen action carries a content hash — `source_fingerprint` is a cache
-    hint (size, mtime, ctime, inode), deliberately not proof of content — so
+    Set-level rather than hash-keyed because the swap needs both sides:
     `{sha256: path}` could name the winner but never the losers whose actions
-    have to change with it.
+    have to change with it, and a set of similar files has no common hash.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -505,6 +569,7 @@ class FrozenSortPlan(BaseModel):
         sets: Sequence[ReviewedSet],
         *,
         source_root: Path | str,
+        already_placed: AlreadyPlaced | None = None,
     ) -> FrozenSortPlan:
         """A new plan in which Review's chosen copy is the one that gets placed.
 
@@ -521,16 +586,20 @@ class FrozenSortPlan(BaseModel):
         reviewed is refused, and a set in which nothing is transferred at all
         has no effect.
 
+        ``already_placed`` finds the copy an earlier run set aside for the same
+        decision. That file then needs no transfer instead of one more copy.
+
         The stored plan is never mutated. Decisions belong to one run.
         """
         if not sets:
             return self
         _refuse_contradictory_decisions(sets)
         root = Path(source_root)
-        draft = _PlanDraft(self.actions)
+        draft = _PlanDraft(self.actions, already_placed)
         anchors = {item.source_path: item for item in self.no_action_files}
         stays: list[PlannedNoAction] = []
         effective: list[ReviewedSet] = []
+        left_companions = 0
         followed_by = {
             source: reviewed.keep
             for reviewed in sets
@@ -550,7 +619,9 @@ class FrozenSortPlan(BaseModel):
             effective.append(reviewed)
             if reviewed.keep_all:
                 if self.unique_files_stay:
+                    before = len(draft.dropped)
                     left = _leave_unique_files(draft, group_indices)
+                    left_companions += len(draft.dropped) - before - len(left)
                     stays.extend(left)
                     anchors.update((item.source_path, item) for item in left)
                 _rewrite_distinct_set(
@@ -560,7 +631,9 @@ class FrozenSortPlan(BaseModel):
                 )
                 continue
 
-            idle = {source for source in members if source not in draft}
+            idle = {
+                source for source in members if source not in draft and source not in draft.settled
+            }
             if reviewed.keep in idle:
                 _follow_idle_keeper(draft, group_indices, anchors[reviewed.keep], root)
                 continue
@@ -603,14 +676,27 @@ class FrozenSortPlan(BaseModel):
             update={
                 "actions": tuple(draft.result()),
                 "reviewed_sets": tuple(effective),
-                "no_action_files": (*self.no_action_files, *stays),
-                "skip_count": self.skip_count + len(stays),
-                "companions_left_in_place": (
-                    self.companions_left_in_place + len(draft.dropped) - len(stays)
-                ),
+                "no_action_files": (*self.no_action_files, *stays, *draft.settled.values()),
+                "skip_count": self.skip_count + len(stays) + len(draft.settled),
+                "companions_left_in_place": self.companions_left_in_place + left_companions,
             }
         )
         return derived.model_copy(update={"impact": derived._impact()})
+
+    def settled_copies(self) -> dict[str, Path]:
+        """Files a decision sets aside that an earlier run already set aside."""
+        demoted = {
+            source
+            for reviewed in self.reviewed_sets
+            if not reviewed.keep_all
+            for source in reviewed.demote
+            if source != reviewed.keep
+        }
+        return {
+            item.source_path: Path(item.covered_by)
+            for item in self.no_action_files
+            if item.source_path in demoted and item.covered_by is not None
+        }
 
     def _impact(self) -> FrozenSortImpact:
         return build_impact(
@@ -706,6 +792,10 @@ def _unit_primaries(actions: Sequence[FrozenSortAction]) -> list[str | None]:
     return [primary_of(action) for action in actions]
 
 
+#: Finds a file, with its companions, that an earlier run put at a planned place.
+AlreadyPlaced = Callable[[Path, Path, Sequence[Path]], "Path | None"]
+
+
 class _PlanDraft:
     """The actions while Review's decisions are applied, indexed once.
 
@@ -714,8 +804,15 @@ class _PlanDraft:
     time and kept current, so one decision costs only the files it names.
     """
 
-    def __init__(self, actions: Sequence[FrozenSortAction]) -> None:
+    def __init__(
+        self,
+        actions: Sequence[FrozenSortAction],
+        already_placed: AlreadyPlaced | None = None,
+    ) -> None:
         self.actions = list(actions)
+        self._already_placed = already_placed
+        #: Files an earlier run already set aside, by source.
+        self.settled: dict[str, PlannedNoAction] = {}
         self._primaries: dict[str, int] = {}
         self._units: dict[str, list[int]] = {}
         #: The unit of each action. A decision never moves a file to another one.
@@ -740,6 +837,34 @@ class _PlanDraft:
     def drop(self, primary_index: int) -> None:
         """Withdraw one unit's transfers; its files stay at their source."""
         self.release([primary_index])
+        self._withdraw(primary_index)
+
+    def settle(self, primary_index: int, proposed: Path) -> bool:
+        """Withdraw a file that already lies at *proposed*; its names are released."""
+        primary = self.actions[primary_index]
+        found = (
+            None
+            if self._already_placed is None
+            else self._already_placed(
+                Path(primary.source_path),
+                proposed,
+                [Path(self.actions[index].source_path) for index in self.companions(primary)],
+            )
+        )
+        if found is None:
+            return False
+        self._withdraw(primary_index)
+        self.settled[primary.source_path] = PlannedNoAction(
+            source_path=primary.source_path,
+            reason="already_in_destination",
+            covered_by=str(found),
+            would_be_destination_path=str(proposed),
+            source_fingerprint=primary.source_fingerprint,
+            content_sha256=primary.content_sha256,
+        )
+        return True
+
+    def _withdraw(self, primary_index: int) -> None:
         self.dropped |= self._members([primary_index])
         del self._primaries[self.actions[primary_index].source_path]
 
@@ -767,9 +892,11 @@ class _PlanDraft:
         if self._reserved is None:
             self._reserved = CountedReservations()
             for action in self.actions:
-                self._reserved.add(self._reviewed_key(action))
+                for key in self._reviewed_keys(action):
+                    self._reserved.add(key)
         for index in self._members(primary_indices):
-            self._reserved.release(self._reviewed_key(self.actions[index]))
+            for key in self._reviewed_keys(self.actions[index]):
+                self._reserved.release(key)
         return self._reserved
 
     def reserve(self, path: Path, primary_index: int, reserved: CountedReservations) -> Path:
@@ -784,8 +911,12 @@ class _PlanDraft:
             ],
         )
 
-    def _reviewed_key(self, action: FrozenSortAction) -> str:
-        return reservation_key(Path(action.reviewed_destination_path), self._folders)
+    def _reviewed_keys(self, action: FrozenSortAction) -> set[str]:
+        """The final name, and before a conversion also the one it arrives under."""
+        return {
+            reservation_key(Path(path), self._folders)
+            for path in (action.reviewed_destination_path, action.destination_path)
+        }
 
     def _members(self, primary_indices: Sequence[int]) -> set[int]:
         members = set(primary_indices)
@@ -961,6 +1092,8 @@ def _set_aside_behind(
             loser_root,
             destination_root=destination_root,
         )
+        if draft.settle(loser_index, proposed):
+            continue
         copy_path = draft.reserve(proposed, loser_index, reserved)
         provenance = (
             contextualize_copy(
@@ -1032,6 +1165,8 @@ def _leave_unique_files(draft: _PlanDraft, primary_indices: Sequence[int]) -> li
                 source_path=action.source_path,
                 reason="keep_in_place",
                 would_be_destination_path=str(own),
+                source_fingerprint=action.source_fingerprint,
+                content_sha256=action.content_sha256,
             )
         )
     return left
@@ -1213,7 +1348,7 @@ def build_frozen_sort_plan(
                 else ("copy" if config.copy_instead_of_move else "move")
             )
             provenance = item.get("provenance")
-            planned_fingerprint, measured_size = measured_identity(source_path)
+            planned_fingerprint, measured_size, content_sha256 = _identity_of(item, source_path)
             actions.append(
                 FrozenSortAction(
                     source_path=str(source_path),
@@ -1224,10 +1359,9 @@ def build_frozen_sort_plan(
                     source_effect=(
                         "retained" if config.copy_instead_of_move else "remove_after_verification"
                     ),
-                    # Measured here, not carried over from the preview record:
-                    # the stat above already succeeded, so there is no reason to
-                    # trust a number taken minutes ago that may have been a
-                    # fallback `0` for a file the preview could not read.
+                    # From the same moment as the fingerprint, never the size
+                    # shown in the preview: that one is empty for a file whose
+                    # size could not be read.
                     expected_size_bytes=measured_size,
                     disposition="quarantine" if status in quarantine_statuses else "sort",
                     unit_id=item.get("unit_id"),
@@ -1269,6 +1403,7 @@ def build_frozen_sort_plan(
                         if isinstance(item.get("ai_tags"), list)
                         else None
                     ),
+                    content_sha256=content_sha256,
                 )
             )
         for companion in item.get("companions") or []:
@@ -1284,7 +1419,9 @@ def build_frozen_sort_plan(
                 continue
             source_path = Path(str(companion_source))
             try:
-                companion_fingerprint, companion_size = measured_identity(source_path)
+                companion_fingerprint, companion_size, companion_content = _identity_of(
+                    companion, source_path
+                )
             except OSError:
                 # A scan and a preview are not the same instant. A sidecar that
                 # went in between is one companion the run cannot place, not a
@@ -1313,6 +1450,7 @@ def build_frozen_sort_plan(
                         else None
                     ),
                     would_be_destination_path=str(companion_destination),
+                    content_sha256=companion_content,
                     keeper_path=(
                         str(item["duplicate_of"])
                         if status == "duplicate" and item.get("duplicate_of") is not None
@@ -1372,11 +1510,17 @@ def _planned_no_action(item: dict[str, Any], status: str) -> PlannedNoAction:
     if covered_by is not None and item.get("covered_by") == "reference":
         reason = "already_in_reference"
     would_be = item.get("would_be_destination")
+    source = Path(str(item["source"]))
+    fingerprint = content = None
+    with contextlib.suppress(OSError):
+        fingerprint, _size, content = _identity_of(item, source)
     return PlannedNoAction(
-        source_path=str(item["source"]),
+        source_path=str(source),
         reason=reason,
         covered_by=str(covered_by) if covered_by is not None else None,
         would_be_destination_path=str(would_be) if would_be is not None else None,
+        source_fingerprint=fingerprint,
+        content_sha256=content,
     )
 
 
@@ -1391,6 +1535,11 @@ class FrozenPlanGuard:
             self._by_file.setdefault(
                 (action.source_path, action.unit_id, action.companion_role), identity
             )
+        self._previewed = {
+            *(action.source_path for action in plan.actions),
+            *(item.source_path for item in plan.no_action_files),
+            *plan.unresolved_sources,
+        }
 
     def authorize(
         self,
@@ -1424,7 +1573,7 @@ class FrozenPlanGuard:
                 source_path=str(source),
                 destination_path=str(destination),
             )
-        if planned.source_fingerprint != candidate.source_fingerprint:
+        if not may_transfer(planned, candidate.source_fingerprint):
             raise PlanAuthorizationError(
                 "A planned source changed after preview; generate preview again.",
                 reason="source_changed",
@@ -1448,6 +1597,13 @@ class FrozenPlanGuard:
         companion_role: str | None,
     ) -> None:
         """Refuse a recomputed final path that differs from the reviewed path."""
+        if str(source) not in self._previewed:
+            raise PlanAuthorizationError(
+                "This file was added after the preview and stays where it is; "
+                "generate preview again to include it.",
+                reason="unplanned_action",
+                source_path=str(source),
+            )
         planned = self._remaining.get(self._by_file.get((str(source), unit_id, companion_role), ""))
         if planned is None or planned.reviewed_destination_path != str(destination):
             raise PlanAuthorizationError(

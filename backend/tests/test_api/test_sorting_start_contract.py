@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
+from app.api.routes import sorting
 from app.core import sort_plan
 from app.core.bootstrap import AppFactory
 from app.core.config import Config
@@ -219,4 +220,22 @@ def test_a_recovered_plan_still_reports_a_destination_that_visibly_changed(
     response = library.client.get(f"/api/sorting/plans/{plan_id}/recovery")
 
     assert response.status_code == 409
+    assert response.json()["details"]["reason"] == "stale_recovery"
+
+
+def test_a_touched_file_that_cannot_be_read_makes_the_recovered_plan_stale(
+    library: Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = library.source / "locked.jpg"
+    Image.new("RGB", (16, 16), "teal").save(source)
+    plan_id = library.preview()
+    os.utime(source, (1_700_000_000, 1_700_000_000))
+
+    def locked(path: Path) -> tuple[str, int]:
+        raise PermissionError(path)
+
+    monkeypatch.setattr(sorting, "stream_sha256", locked)
+    response = library.client.get(f"/api/sorting/plans/{plan_id}/recovery")
+
+    assert response.status_code == 409, response.text
     assert response.json()["details"]["reason"] == "stale_recovery"

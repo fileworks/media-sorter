@@ -10,6 +10,7 @@ reviewed the first fifty.
 from __future__ import annotations
 
 from pathlib import Path
+from random import Random
 from types import SimpleNamespace
 from typing import Any
 
@@ -123,6 +124,54 @@ class TestPagingIsExact:
 
         assert page.next_cursor is not None
         assert decode_cursor(page.next_cursor)["id"] == _ids(page)[-1]
+
+
+class TestSimilarMedia:
+    @pytest.fixture(autouse=True)
+    def images_and_videos(self, catalog_path: Path) -> None:
+        """Three pairs of similar photos, then two of similar videos."""
+        with MediaCatalog(catalog_path) as catalog:
+            generation = catalog.begin_generation("input")
+            for number in range(5):
+                kind, digits = ("phash", 64) if number < 3 else ("vphash", 320)
+                value = Random(number).getrandbits(digits * 4)
+                for copy in range(2):
+                    name = f"similar-{number}-{copy}"
+                    [record] = catalog.observe(
+                        "input", generation, [ObservedFile(name, 9, 1_000, file_identity=name)]
+                    )
+                    catalog.store_signature(record, kind, f"{value ^ copy:0{digits}x}")
+            catalog.finish_generation(generation, "partial")
+
+    @pytest.mark.parametrize("limit", [1, 2, 3, 4])
+    def test_paging_goes_on_from_the_photos_to_the_videos(
+        self, container: object, limit: int
+    ) -> None:
+        whole = _ids(_page(container, kind="similar", limit=50))
+        assert len(whole) == 5
+        seen: list[str] = []
+        cursor: str | None = None
+        for _ in range(6):
+            page = _page(container, kind="similar", limit=limit, cursor=cursor)
+            seen.extend(_ids(page))
+            cursor = page.next_cursor
+            if cursor is None:
+                break
+        assert seen == whole
+
+    def test_every_listed_set_can_be_decided(self, container: object) -> None:
+        """Similar videos were listed but unknown to the plan, so deciding answered 404."""
+        listed = _ids(_page(container, kind="similar", limit=50, max_distance=2))
+        known = {group.group_id for group in review_routes._current_groups(container)}  # noqa: SLF001
+        assert set(listed) <= known
+
+    def test_a_cursor_does_not_outlive_the_video_threshold(self, container: Any) -> None:
+        """The request names only the distance for photos; the one for videos is a setting."""
+        cursor = _page(container, kind="similar", limit=1, max_distance=2).next_cursor
+        container.config.duplicate_perceptual_threshold = 88
+
+        with pytest.raises(CursorError, match="different list"):
+            _page(container, kind="similar", limit=1, max_distance=2, cursor=cursor)
 
 
 class TestACursorIsRefusedRatherThanReinterpreted:

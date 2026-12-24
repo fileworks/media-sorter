@@ -299,6 +299,8 @@ def _derive_root_facts(
             logger.debug("catalog.hash_skipped", path=str(result.path), error=result.unreadable)
             stats.issues.append((str(result.path), "hash_unreadable"))
             skipped += 1
+            # An earlier digest was asked again because nothing else vouches for it.
+            catalog.forget_hash(result.record)
             return
         if result.digest is not None:
             catalog.store_hash(result.record, result.digest)
@@ -315,7 +317,8 @@ def _derive_root_facts(
                     stats.cancelled = True
                     break
                 path = root_path / record.relative_path
-                want_hash = catalog.hash_for(record) is None
+                # Without a change time an edit in the middle of a file would not show.
+                want_hash = record.ctime_ns is None or catalog.hash_for(record) is None
                 want_signature = catalog.media_facts_for(record) is None
                 examined += 1
                 if on_progress is not None:

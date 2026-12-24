@@ -14,8 +14,9 @@ Concretely, for every file:
 
 - The destination holds **the same bytes**, verified by SHA-256 — not by file
   size, and not by trusting the operating system's copy.
-- The file is written to a hidden staging name first and only appears at its
-  final path once it is fully verified. **A partial file is never visible.**
+- A copy is written to a hidden staging name first and only appears at its
+  final path once it is fully verified. **A partial file is never visible.** A move
+  within one volume writes no bytes: the same file gets its new name.
 - The original's **modification and access times are applied** to the
   destination.
 - **Nothing inside the file changes.** No EXIF write, no tag embedding, no
@@ -24,7 +25,7 @@ Concretely, for every file:
   verified and that fact is written to durable storage.
 
 Derived information — AI tags, rule tags, corrected dates — goes to the operation
-report, and to a `<file>.xmp` sidecar if you ask for one. It never goes inside the
+report. Tags also go to a `<file>.xmp` sidecar if you ask for one. It never goes inside the
 media.
 
 ### Companion files move as one media unit
@@ -42,8 +43,10 @@ arrive.
 When a later run finds the main file already in the library, it compares each companion
 by content. A companion that is missing beside the unit's own earlier placement is
 planned explicitly and added by copy, also in Move mode. A different file under that name
-is never overwritten, and a companion is never attached to an identical file from another
-origin; both cases stay in the source and are reported.
+is never overwritten, and a companion is never attached to an identical file that a
+recorded run brought from another origin; both cases stay in the source and are reported.
+Without a record, for example for photos copied by hand, the matching name and identical
+photo decide.
 
 Repeating a copy run adds nothing to the review folders either. A file whose identical
 content is already at its place in `_undated`, `_junk`, `_corrupted` or `_copies`, plain
@@ -95,7 +98,7 @@ Existing files are not reorganized automatically. Already saved frozen plans ret
 their reviewed paths, including the older adjacent `_copies/` layout. Build a new
 preview to use the root-level layout; a fresh decision is shown before execution.
 
-A suggestion alone authorizes nothing. Every outstanding duplicate set must be
+In the desktop app a suggestion alone authorizes nothing. Every outstanding duplicate set must be
 resolved before execution. “Not duplicates” keeps each member at its own planned
 destination. A protected reference remains at its source path. **No file action
 planned** means there is no transfer for that file; deduplicate-only mode also
@@ -123,6 +126,11 @@ unavailable (some network shares, some removable media), MediaSorter fails close
 with `atomic_commit_unavailable`, retaining the source rather than risking a
 check-then-replace race.
 
+**Windows hides very long paths.** Unless long paths are switched on in Windows, no
+program can open a folder whose path has more than about 260 characters. MediaSorter
+lists such a folder under the places it could not read and marks the result as partial;
+its files stay where they are.
+
 **Quarantine is not a backup.** Files MediaSorter cannot place go to a named
 folder under the destination. They are never deleted — but they live on the same disk as
 everything else, so keep independent backups.
@@ -131,7 +139,7 @@ everything else, so keep independent backups.
 |---|---|
 | `_undated/` | no usable date could be established, including implausible future dates |
 | `_junk/` | thumbnail or cache debris |
-| `_corrupted/` | the file could not be read, placed, or repaired |
+| `_corrupted/` | the file could not be read or placed |
 | `_copies/<keeper's relative folders>/` | content is another copy of the selected file; its folder context is mirrored beneath this root branch |
 
 Content already verified in the destination is reported but not written again. Duplicate
@@ -167,18 +175,30 @@ Conversion, repair, embedded metadata, and tag embedding each require a reviewed
 Switching on the setting alone is refused with `MUTATION_NOT_AUTHORIZED` before anything
 is written.
 
-Optimization additionally requires a per-format **validation contract** that has passed
-curated fixtures. No format has passed yet, so optimization cannot run at all today —
-see [`optimization-contracts.md`](optimization-contracts.md) for what each contract will
+The **Archive and normalise** preset and the conversion settings are ordinary conversion
+to JPEG and MP4: the result is checked for being readable and complete, and the original is
+kept. It is a lossy re-encode without a promise about visual quality.
+
+Repair and embedded metadata replace a file with a checked new version. If another program
+saved into the file meanwhile, both versions are kept. On Windows a program that has the file
+open for writing is noticed until the old version is gone, on drives that support it (NTFS).
+macOS, Linux and exFAT offer no such lock: what a program writes into the already open file
+during the last comparison is lost. Do not edit photos in a library that is being processed.
+
+Optimization, which would replace files under a quality promise, additionally requires a
+per-format **validation contract** that has passed curated fixtures. No format has passed
+yet, so optimization cannot run at all today — see [`optimization-contracts.md`](optimization-contracts.md) for what each contract will
 have to prove, including that "visually lossless" is reported as *met configured
 checks*, never as *identical*.
 
 ### Upgrading from a configuration that had these on
 
-Your settings are kept exactly as they were, and the profile is marked for review. The
-next run stops with `migration_review_required` until you confirm the carried-over
-settings are still what you want. Nothing is silently enabled, and nothing is silently
-switched off.
+Conversion and embedded metadata edits stay as they were, and the profile is marked for
+review. The next run stops with `migration_review_required` until you confirm them.
+
+Two settings of files older than `mediasort-config-v3` are switched off instead: repair, and embedding
+tags while tagging itself was off. They were on by default then, so the file cannot say
+whether anybody wanted them. Switch them on again if you did.
 
 ### Rolling back
 
@@ -231,8 +251,9 @@ run at all they wait until you repeat it or choose to continue without it. Full 
 | Per-run integrity report (hashes, bytes, outcomes, warnings) | `reports/<operation-id>.integrity.json` |
 | Application logs | See `GET /api/diagnostics` → `logging.log_directory` |
 
-Reports and logs contain hashes, byte counts, and outcomes. Events published to the UI
-have paths and filenames tokenized and credentials removed —
+Reports name your files; they stay on this computer. Diagnostic events, the log file and
+exported support archives have paths and filenames tokenized and credentials removed. The
+live list of a running sort shows real names, to the connected window only —
 [`observability.md`](observability.md#privacy).
 
 ## Verifying the claims yourself

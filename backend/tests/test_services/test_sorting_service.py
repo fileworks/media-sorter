@@ -98,7 +98,7 @@ def test_unmatched_companions_make_the_terminal_outcome_actionable() -> None:
 
     assert _operation_outcome(stats, cancelled=False) == "completed_with_warnings"
 
-    dates = {**stats, "unmatched_companions": 0, "uncorrected_dates": 1}
+    dates = {**stats, "unmatched_companions": 0, "sorted_with_note": 1}
     assert _operation_outcome(dates, cancelled=False) == "completed_with_warnings"
 
 
@@ -1610,9 +1610,8 @@ async def test_repair_enabled_false_skips_validation(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_repair_enabled_true_quarantines_unrepairable_file(tmp_path: Path) -> None:
-    """With repair_enabled=True, an unrepairable file lands in _corrupted/ with
-    status='corrupted' and a non-empty error_message."""
+async def test_an_unrepairable_file_stays_where_the_reviewed_plan_put_it(tmp_path: Path) -> None:
+    """A move to _corrupted/ after placing was in no plan, so the guard blocked the file."""
     PIL_Image = pytest.importorskip("PIL.Image")
     piexif = pytest.importorskip("piexif")
 
@@ -1653,7 +1652,6 @@ async def test_repair_enabled_true_quarantines_unrepairable_file(tmp_path: Path)
         db_manager=None,
     )
 
-    # Simulate: validate returns invalid; repair also fails → should quarantine
     with (
         patch.object(
             svc._repair,
@@ -1664,11 +1662,10 @@ async def test_repair_enabled_true_quarantines_unrepairable_file(tmp_path: Path)
     ):
         stats = await svc.run(_fake_task(), dry_run=False)
 
-    assert stats["corrupted"] == 1
-    assert stats["sorted"] == 0
-    corrupted_dir = target / "_corrupted"
-    assert corrupted_dir.exists()
-    assert any(corrupted_dir.iterdir())
+    assert (stats["sorted"], stats["corrupted"], stats["failed"]) == (1, 0, 0)
+    assert stats["outcome"] == "completed_with_warnings"
+    assert (target / "2024/04/01/photo.jpg").read_bytes() == img_path.read_bytes()
+    assert not (target / "_corrupted").exists()
 
 
 # ------------------------------------------------------------------ #

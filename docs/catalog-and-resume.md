@@ -2,7 +2,7 @@
 
 MediaSorter keeps a persistent index so that scanning a library twice does not cost
 twice. This document is the contract that index answers to: where it lives, what it is
-allowed to claim, when it forgets, and what an interrupted run may pick up again.
+allowed to claim and when it forgets.
 
 ## Two invariants
 
@@ -10,7 +10,7 @@ Everything below follows from these:
 
 1. **Nothing is trusted that cannot be revalidated.** Every derived fact — hash,
    media facts, perceptual signature, thumbnail — is stored with the stat
-   fingerprint (`size:mtime:file_identity`) and the extractor version it was
+   fingerprint (`size:mtime:file_identity:change_time`) and the extractor version it was
    computed from, and is returned only while both still match. A stale row is
    simply not a cache hit; it never has to be found and deleted.
 2. **Nothing is pruned on incomplete evidence.** A row is marked missing only by
@@ -24,6 +24,9 @@ Everything below follows from these:
 |---|---|---|
 | `application_data` (default) | the app's own data directory | Private to this machine, invisible to the media library, never travels |
 | `portable` | beside a saved profile, at a relative filename | A moved drive keeps the expensive work already done for it |
+
+The desktop app always uses `application_data`. Portable placement can be stored in a
+profile but is not connected to scanning yet, so a moved drive is indexed again.
 
 Portable placement is validated twice — once by the profile model, once by the resolver
 — and can never point inside a media tree, at an absolute path, or above the profile
@@ -58,9 +61,10 @@ never data.
 ## Duplicate lookup
 
 Exact lookup runs against the catalog's hash index in bounded pages, filtered by root
-role, and always joined against the fingerprint the hash was computed from. The sort
-pipeline receives a `DuplicateRegistry` whose `exact_lookup` queries that index, so a
-two-million-file destination is answered from disk rather than loaded into the process.
+role, and always joined against the fingerprint the hash was computed from. That answers
+questions about the catalog from disk. A preview or run works differently: it loads the
+hashes and signatures of its destination and references into a `DuplicateRegistry` in
+memory, so its memory grows with the number of files there.
 
 Perceptual lookup uses the pigeonhole principle rather than a heuristic: a 64-bit
 signature is split into four bands, and two signatures within Hamming distance *d* must
@@ -72,6 +76,10 @@ returned. When a threshold is loose enough to break that guarantee, the query re
 for every threshold the UI offers.
 
 ## Resume
+
+This mechanism exists and is tested, but no operation uses it yet: an interrupted scan or
+preview starts again and is fast because finished hashes are in the index. What happens to
+an interrupted *run* is described in [state and recovery](state-and-recovery.md).
 
 A checkpoint records the profile, the profile and catalog schema versions, the phase,
 the per-root high-water marks, and the algorithm versions in force. It is written

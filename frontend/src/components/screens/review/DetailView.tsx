@@ -238,7 +238,8 @@ export function DetailView({
                 },
                 {
                   id: "source",
-                  value: row.folder === "" ? unknown : row.folder,
+                  // Cut from the source, so both paths keep the separators of this system.
+                  value: row.folder === "" ? unknown : row.source.slice(0, -(row.name.length + 1)),
                   unknown: row.folder === "",
                   path: row.folder !== "",
                 },

@@ -18,7 +18,11 @@ from cli.utils.formatters import (
     format_preview,
     format_progress,
     format_report,
+    left_behind,
 )
+
+#: How this program is started from the repository; it installs no command of its own.
+COMMAND = "python -m cli.main"
 
 # ------------------------------------------------------------------ #
 # Console encoding                                                       #
@@ -276,16 +280,21 @@ def analyze(ctx: click.Context) -> None:
 
 
 @cli.command()
+@click.option("--all", "show_all", is_flag=True, help="List every file, not the first 20.")
 @click.pass_context
-def preview(ctx: click.Context) -> None:
+def preview(ctx: click.Context, show_all: bool) -> None:
     """Show a dry-run preview of what the sort would do."""
     client: APIClient = ctx.obj["client"]
     task_id: str | None = None
     try:
         task_id = client.start_preview()
         envelope = _poll_operation(client, "preview", task_id)
-        click.echo(format_preview(envelope.get("result") or {}))
+        result = envelope.get("result") or {}
+        click.echo(format_preview(result, limit=None if show_all else 20))
         _show_partial(envelope)
+        if result.get("plan_id"):
+            click.echo("\nRun exactly this plan:")
+            click.echo(f"  {COMMAND} sort start --plan {result['plan_id']}")
     except KeyboardInterrupt:
         if task_id:
             client.cancel_preview(task_id)
@@ -301,7 +310,7 @@ def preview(ctx: click.Context) -> None:
 
 
 @cli.command()
-@click.argument("root", type=click.Path(path_type=Path, exists=True, file_okay=False))
+@click.argument("root")
 @click.option("--subtree", default=None, help="Audit only this relative subtree.")
 @click.option("--date-from", default=None, help="Earliest capture date (YYYY-MM-DD).")
 @click.option("--date-to", default=None, help="Latest capture date (YYYY-MM-DD).")
@@ -316,18 +325,21 @@ def preview(ctx: click.Context) -> None:
 @click.pass_context
 def audit(
     ctx: click.Context,
-    root: Path,
+    root: str,
     subtree: str | None,
     date_from: str | None,
     date_to: str | None,
     sample_proportion: float,
 ) -> None:
-    """Read-only integrity audit of an existing organized library."""
+    """Read-only integrity audit of an existing organized library.
+
+    ROOT is a folder as the backend sees it; inside Docker that is /media/dest.
+    """
     client: APIClient = ctx.obj["client"]
     task_id: str | None = None
     try:
         task_id = client.start_audit(
-            str(root),
+            str(Path(root).resolve()) if Path(root).is_dir() else root,
             subtree=subtree,
             date_from=date_from,
             date_to=date_to,
@@ -369,31 +381,39 @@ def sort() -> None:
 
 @sort.command("start")
 @click.option("--dry-run", is_flag=True, help="Simulate the sort without moving files.")
+@click.option("--plan", "plan_id", help="Run the plan that `preview` printed.")
+@click.option("--yes", "-y", is_flag=True, help="Run a new plan without asking.")
 @click.option(
     "--watch", "-w", is_flag=True, help="Watch progress until the sort completes."
 )
 @click.pass_context
-def sort_start(ctx: click.Context, dry_run: bool, watch: bool) -> None:
-    """Start a sorting operation."""
+def sort_start(
+    ctx: click.Context, dry_run: bool, plan_id: str | None, yes: bool, watch: bool
+) -> None:
+    """Start a sorting operation.
+
+    Without --plan a new preview is calculated and shown, and the sort starts only
+    after confirmation.
+    """
     client: APIClient = ctx.obj["client"]
+    if dry_run and plan_id:
+        raise click.UsageError("--dry-run calculates its own plan; leave out --plan.")
+    preview_id: str | None = None
     try:
-        # C-03: a live run must point at a plan somebody reviewed. The CLI had
-        # no way to produce one, so `mediasort sort start` was the one entry
-        # point that could mutate a library with nothing frozen behind it. It
-        # now runs the preview itself and hands over the resulting plan.
-        plan_id: str | None = None
-        if not dry_run:
-            click.echo("Generating a reviewed plan (preview)…")
-            preview_task = client.start_preview()
-            _await_preview(client, preview_task)
-            plan_id = client.reviewed_plan_id(preview_task)
-            if plan_id is None:
-                click.echo(
-                    "Error: the preview produced no reviewed plan; nothing was started.",
-                    err=True,
-                )
-                sys.exit(1)
-            click.echo(f"  Reviewed plan: {plan_id}")
+        if not dry_run and plan_id is None:
+            click.echo("Calculating a new plan (preview)…")
+            preview_id = client.start_preview()
+            envelope = _poll_operation(client, "preview", preview_id)
+            preview_id = None
+            result = envelope.get("result") or {}
+            plan_id = result.get("plan_id")
+            if not plan_id:
+                raise RuntimeError("the preview produced no plan; nothing was started.")
+            click.echo(format_preview(result))
+            _show_partial(envelope)
+            click.echo(f"  Plan: {plan_id}")
+            if not yes:
+                click.confirm("Run this plan?", abort=True)
 
         task_id = client.start_sorting(dry_run=dry_run, plan_id=plan_id)
         mode = "dry-run" if dry_run else "live"
@@ -402,7 +422,16 @@ def sort_start(ctx: click.Context, dry_run: bool, watch: bool) -> None:
         if watch:
             _watch_task(client, task_id)
         else:
-            click.echo(f"  Monitor progress: mediasort sort status {task_id}")
+            click.echo(f"  Monitor progress: {COMMAND} sort status {task_id}")
+    except click.Abort:
+        click.echo(f"Nothing was started. Run it later with --plan {plan_id}", err=True)
+        sys.exit(1)
+    except KeyboardInterrupt:
+        if preview_id is None:
+            raise
+        client.cancel_preview(preview_id)
+        click.echo("\nPreview cancelled; nothing was started.", err=True)
+        sys.exit(1)
     except Exception as exc:
         click.echo(f"Error: {exc}", err=True)
         sys.exit(1)
@@ -481,22 +510,27 @@ def report() -> None:
 @click.option(
     "--output", "-o", default=None, help="Output file path (default: stdout)."
 )
+@click.option("--force", is_flag=True, help="Replace the output file if it exists.")
 @click.pass_context
 def report_export(
-    ctx: click.Context, operation_id: str, fmt: str, output: str | None
+    ctx: click.Context, operation_id: str, fmt: str, output: str | None, force: bool
 ) -> None:
     """Export a historical operation report as JSON or CSV."""
     client: APIClient = ctx.obj["client"]
     try:
         content = client.export_report(operation_id, fmt)
         if output:
-            Path(output).write_bytes(content)
+            with Path(output).open("wb" if force else "xb") as file:
+                file.write(content)
             click.echo(f"✓ Report saved to {output}")
         elif sys.stdout.isatty():
             click.echo(content.decode())
         else:
             # A redirected report is data: keep its bytes, whatever the code page.
-            click.echo(content)
+            click.echo(content, nl=False)
+    except FileExistsError:
+        click.echo(f"Error: {output} already exists; --force replaces it.", err=True)
+        sys.exit(1)
     except Exception as exc:
         click.echo(f"Error: {exc}", err=True)
         sys.exit(1)
@@ -555,23 +589,15 @@ def _show_partial(envelope: dict[str, Any]) -> None:
     )
 
 
-def _await_preview(client: APIClient, task_id: str, timeout: float = 3600.0) -> None:
-    """Block until the preview finishes, so its plan can be handed to the sort."""
-    deadline = time.time() + timeout
-    while True:
-        data = client.get_preview_progress(task_id)
-        status = data.get("status")
-        if status == "completed":
-            return
-        if status in ("failed", "cancelled"):
-            click.echo(
-                f"Error: preview {status}: {data.get('error', 'unknown error')}", err=True
-            )
-            sys.exit(1)
-        if time.time() > deadline:
-            click.echo("Error: preview did not finish in time; nothing was started.", err=True)
-            sys.exit(1)
-        time.sleep(1)
+def _is_complete(report: dict[str, Any]) -> bool:
+    """Whether every reviewed file, with what belongs to it, got where it should."""
+    return (
+        report.get("outcome") not in ("partial", "failed", "cancelled")
+        and not report.get("failed")
+        and not report.get("incomplete_units")
+        and not left_behind(report)
+        and not report.get("partial")
+    )
 
 
 def _watch_task(client: APIClient, task_id: str) -> None:
@@ -586,9 +612,16 @@ def _watch_task(client: APIClient, task_id: str) -> None:
             if data["status"] not in ("pending", "running"):
                 click.echo("")
                 if data["status"] == "completed":
-                    click.echo("✓ Sort completed successfully.")
                     report_data = client.get_sorting_report(task_id)
+                    complete = _is_complete(report_data)
+                    click.echo(
+                        "✓ Sort completed successfully."
+                        if complete
+                        else "Warning: some files could not be handled; see the report."
+                    )
                     click.echo(format_report(report_data))
+                    if not complete:
+                        sys.exit(1)
                 elif data["status"] == "failed":
                     click.echo(
                         f"✗ Sort failed: {data.get('error', 'unknown error')}", err=True
@@ -596,12 +629,14 @@ def _watch_task(client: APIClient, task_id: str) -> None:
                     sys.exit(1)
                 else:
                     click.echo(f"Task ended with status: {data['status']}")
+                    sys.exit(1)
                 break
 
             time.sleep(1)
     except KeyboardInterrupt:
         click.echo("\nInterrupted. Sort continues in the background.")
-        click.echo(f"  Check status: mediasort sort status {task_id}")
+        click.echo(f"  Check status: {COMMAND} sort status {task_id}")
+        sys.exit(130)
 
 
 if __name__ == "__main__":

@@ -205,6 +205,14 @@ describe("filtering a report", () => {
     expect(listed()).toEqual(["d.jpg"]);
   });
 
+  it("counts in its tiles what the other filters leave", () => {
+    renderFiles();
+    fireEvent.click(screen.getByRole("button", { name: "2024: 3" }));
+    expect(screen.queryByRole("button", { name: /^Sorted\s*2$/ })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /^Sorted\s*1$/ }));
+    expect(listed()).toEqual(["a.jpg"]);
+  });
+
   it("combines charts, dropdowns and search, and resets them together", () => {
     renderFiles();
     fireEvent.click(screen.getByRole("button", { name: "2024: 3" }));

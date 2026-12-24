@@ -45,6 +45,7 @@ import { useFocusedLine } from "@/hooks/useFocusedLine";
 import { useVirtualWindow } from "@/hooks/useVirtualWindow";
 import { useI18n } from "@/i18n/I18nContext";
 import { isDecidedState } from "@/lib/duplicateDecisions";
+import { mediaKind } from "@/lib/mediaKind";
 import { isOpenSet, type SetEntry } from "@/lib/reviewBrowse";
 import { folderTail, type ReviewRow } from "@/lib/reviewRows";
 import { sortRows, type ReviewSort } from "@/lib/reviewSort";
@@ -58,32 +59,38 @@ export interface CopyStrengths {
   newest: boolean;
 }
 
-/** Which measured facts this copy wins, against the others in its set. Never a verdict on quality. */
-function strengthsOf(
-  row: ReviewRow,
+/** The highest value, or null when one is unknown or all are equal: then nobody wins. */
+function winning<T extends string | number>(values: readonly (T | null)[]): T | null {
+  let highest: T | null = null;
+  let differ = false;
+  for (const value of values) {
+    if (value === null) return null;
+    differ ||= highest !== null && value !== highest;
+    if (highest === null || value > highest) highest = value;
+  }
+  return differ ? highest : null;
+}
+
+/** Which measured facts each copy wins within its set. Never a verdict on quality. */
+function strengthsIn(
   rows: readonly ReviewRow[],
   sizeOf: (row: ReviewRow) => { width: number; height: number } | null,
-): CopyStrengths {
-  const wins = <T extends string | number>(value: T | null, all: readonly (T | null)[]) =>
-    value !== null &&
-    all.every((other) => other !== null && other <= value) &&
-    all.some((other) => other !== null && other < value);
+): (row: ReviewRow) => CopyStrengths {
   const area = (candidate: ReviewRow) => {
     const size = sizeOf(candidate);
     return size && size.width * size.height;
   };
-  const own = sizeOf(row);
-  return {
-    resolution: own && `${own.width} × ${own.height}`,
-    mostPixels: wins(area(row), rows.map(area)),
-    largest: wins(
-      row.sizeBytes,
-      rows.map((candidate) => candidate.sizeBytes),
-    ),
-    newest: wins(
-      row.date,
-      rows.map((candidate) => candidate.date),
-    ),
+  const pixels = winning(rows.map(area));
+  const bytes = winning(rows.map((row) => row.sizeBytes));
+  const date = winning(rows.map((row) => row.date));
+  return (row) => {
+    const own = sizeOf(row);
+    return {
+      resolution: own && `${own.width} × ${own.height}`,
+      mostPixels: pixels !== null && area(row) === pixels,
+      largest: bytes !== null && row.sizeBytes === bytes,
+      newest: date !== null && row.date === date,
+    };
   };
 }
 
@@ -146,7 +153,7 @@ interface ResolveQueueProps {
   onSelectSets: (setIds: readonly string[]) => void;
   onClearSetSelection: () => void;
   keepSourceByRule: (setId: string, rule: KeeperPolicyId) => string | null;
-  individualOnly: { perceptual: number; unmeasured: number };
+  individualOnly: { unrankable: number; unmeasured: number };
   /** Library root, stripped from destinations so rows show the tail. */
   destinationRoot: string;
   /** The screen-wide order, shared with Browse. */
@@ -385,6 +392,7 @@ export function ResolveQueue({
       ? lastDecision
       : null;
 
+  const strengths = useMemo(() => strengthsIn(current?.rows ?? [], sizeOf), [current, sizeOf]);
   const candidates = useMemo(
     () => (current === null ? [] : sortRows(current.rows, sort, locale)),
     [current, sort, locale],
@@ -635,10 +643,12 @@ export function ResolveQueue({
                     {current.setKind === "exact"
                       ? t("review.resolve.exactTitle", { count: current.rows.length })
                       : current.setKind === "similar" && current.similarity !== null
-                        ? t("review.resolve.similarTitle", {
-                            count: current.rows.length,
-                            percent: current.similarity,
-                          })
+                        ? t(
+                            current.rows.some((row) => mediaKind(row.source) === "video")
+                              ? "review.resolve.similarVideosTitle"
+                              : "review.resolve.similarTitle",
+                            { count: current.rows.length, percent: current.similarity },
+                          )
                         : t(`review.stack.kind.${current.setKind}`)}
                   </h2>
                 </div>
@@ -705,7 +715,7 @@ export function ResolveQueue({
                             ? t(current.proposalRationale.winningRung.key)
                             : null
                         }
-                        strengths={strengthsOf(row, current.rows, sizeOf)}
+                        strengths={strengths(row)}
                         onKeep={() => keepCopy(row.source)}
                         onEnlarge={() => onEnlarge(row.source)}
                         onOpenDetail={() => onOpenDetail(row.source)}
@@ -722,10 +732,10 @@ export function ResolveQueue({
                   </p>
                 )}
 
-                {(individualOnly.perceptual > 0 || individualOnly.unmeasured > 0) && (
+                {(individualOnly.unrankable > 0 || individualOnly.unmeasured > 0) && (
                   <div className="mt-2 space-y-1 text-3xs text-muted-foreground">
-                    {individualOnly.perceptual > 0 && (
-                      <p>{tCount("review.resolve.individualOnly", individualOnly.perceptual)}</p>
+                    {individualOnly.unrankable > 0 && (
+                      <p>{tCount("review.resolve.individualOnly", individualOnly.unrankable)}</p>
                     )}
                     {individualOnly.unmeasured > 0 && (
                       <p>{tCount("review.resolve.unmeasuredOnly", individualOnly.unmeasured)}</p>

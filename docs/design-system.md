@@ -38,12 +38,12 @@ component; do not introduce a one-off color at the use site.
 `brand`, `decor-success`, and `decor-warning` are decorative. Text uses the matching
 contrast-tested semantic token. Focus is always a visible two-pixel `ring` treatment.
 
-**One hue, one meaning — and two greens.** `suggest` is advice the reader has not
+**One hue, one meaning.** `suggest`, a violet, is advice the reader has not
 taken: the recommendation panel, the "Recommended" badge, the dashed edge on a
 proposed copy, the "suggested" tag in Browse, and the button that accepts a
-proposal. `success` is a settled fact: a decided set, a kept copy, a completed
-run, a passing safety check. They wore one colour, so a plan full of untaken
-offers looked like a plan full of confirmations. `destructive` is the filled
+proposal. `success`, the green, is a settled fact: a decided set, a kept copy, a
+completed run, a passing safety check. They once shared a colour, so a plan full of
+untaken offers looked like a plan full of confirmations. `destructive` is the filled
 pairing of `error` and never forks from it.
 
 A disabled control changes its fill, its edge and its ink. `opacity` is never
@@ -183,13 +183,14 @@ row grids below.
 that narrows is tinted, and one “Reset filters” clears search and filters together.
 What a filter hides is not acted on: in Review's duplicate list, selecting all,
 accepting suggestions and resetting decisions cover the sets shown, and stepping
-walks those.
+walks those. In Browse the same holds for a selection; its bar about open sets names
+the whole plan and acts on it.
 
 `components/ui/charts.tsx` draws every chart. Each mark has its number in text, so
 nothing depends on colour or length alone. `lib/runParts.ts` splits a run into the
 same parts, in the same order and colours, for the report and the history. In a
 report the numbers are counted from the file records and open exactly those records;
-charts and the table answer to the same filters. A bar is coloured by what became of
+tiles, charts and the table answer to the same filters. A bar is coloured by what became of
 its files, never by a colour of its own.
 
 A long table carries one search field above it and its filters in the column headers,

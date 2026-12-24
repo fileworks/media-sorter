@@ -75,17 +75,22 @@ class Library:
             LibraryRoot(root_id=f"reference-{number}", role="reference", path=str(path))
             for number, path in enumerate(references, start=1)
         ]
+        copies = overrides.setdefault("copy_instead_of_move", True)
         roots.append(
             LibraryRoot(root_id="destination", role="destination", path=str(self.destination))
         )
         values: dict[str, Any] = {
             "source_directory": str(self.source),
             "target_directory": str(self.destination),
-            "copy_instead_of_move": True,
             "sort_criteria": ["year"],
-            "library_profile": LibraryProfile(roots=roots),
+            # The profile decides; the older switch follows it.
+            "library_profile": LibraryProfile(
+                roots=roots, transfer_mode="copy" if copies else "move"
+            ),
         }
-        return Config(**{**values, **overrides})
+        config = Config(**{**values, **overrides})
+        assert config.copy_instead_of_move is copies
+        return config
 
     @contextmanager
     def running(self, config: Config) -> Iterator[Library]:

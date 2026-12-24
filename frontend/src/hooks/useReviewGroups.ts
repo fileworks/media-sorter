@@ -1,18 +1,19 @@
 import { useMemo } from "react";
 import { useQueries } from "@tanstack/react-query";
 
-import { CATALOG_BURST_GROUPS_AVAILABLE, type GroupKind } from "@/lib/reviewWorkbench";
+import type { GroupKind } from "@/lib/reviewWorkbench";
 import type { PlanDuplicateSet } from "@/lib/reviewRows";
 import { duplicateTally, type DuplicateTally } from "@/lib/reviewPlan";
 import { api, type ReviewGroup } from "@/services/api";
 
-const LIMIT = 200;
+/** The most the server returns at once: every further page looks for its start again. */
+const LIMIT = 500;
 
 /**
  * Pages fetched per kind before the surface stops and says so.
  *
  * The list used to stop at one page and look finished, which is the defect
- * `P-10` names: a tally drawn from 200 groups while the library holds 900 tells
+ * `P-10` names: a tally drawn from one page while the library holds 900 tells
  * someone they have reviewed everything when they have reviewed the first fifth.
  * Following the cursor makes the tally true; a bound keeps a pathological
  * library from being loaded into a browser tab, and when the bound is what
@@ -29,12 +30,8 @@ const MAX_PAGES = 25;
  * list counted what the catalog holds. TanStack dedupes the query keys, so
  * sharing this costs no extra requests.
  *
- * Bursts are the third kind, fetched on the same terms as the other two — but
- * only while the catalog can actually produce them. Today it cannot: nothing
- * in production writes the signatures and media facts `burst_groups` reads, so
- * the request is a scan for a result that is empty by construction. The user's
- * `burst_detection_enabled` is still read and still passed in; it is simply not
- * sufficient on its own. See `CATALOG_BURST_GROUPS_AVAILABLE`.
+ * Only the kinds the settings look for are asked about: with duplicate detection
+ * off, a set found in the catalog must not become a question that blocks a run.
  */
 /**
  * Every page of one kind, followed to the end or to `MAX_PAGES`.
@@ -67,7 +64,9 @@ export function useReviewGroups(
   /** Sets with a binding answer on this screen, including "not duplicates". */
   decidedSetIds: ReadonlySet<string> = new Set(),
   options: {
-    bursts?: boolean;
+    kinds: readonly GroupKind[];
+    /** The plan the sets belong to; another plan never starts from these answers. */
+    planId: string;
     /**
      * Sets the dry run found for itself, which the catalog may not hold.
      *
@@ -76,21 +75,16 @@ export function useReviewGroups(
      * than two unclaimed ones, which is what counts a file in both exactly once.
      */
     planSets?: readonly PlanDuplicateSet[];
-  } = {},
+  },
 ) {
-  const kinds: GroupKind[] =
-    options.bursts && CATALOG_BURST_GROUPS_AVAILABLE
-      ? ["exact", "similar", "burst"]
-      : ["exact", "similar"];
-
   // `combine` rather than reading the result array directly: the array itself
   // is new on every render, so it can never be a stable `useMemo` dependency.
   const { groups, truncated, partialIndex, isLoading, isError, error, refetch } = useQueries({
-    queries: kinds.map((kind) => ({
+    queries: options.kinds.map((kind) => ({
       // Review needs the full library relationship for its honest
       // outside-this-run disclosure. Actionable rows are scoped separately to
       // `result.items`, so an excluded member still cannot become a decision.
-      queryKey: ["review", "groups", kind],
+      queryKey: ["review", "groups", options.planId, kind],
       queryFn: () => fetchEveryPage(kind),
     })),
     combine: (results) => ({

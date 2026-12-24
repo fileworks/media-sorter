@@ -11,8 +11,10 @@ import pytest
 from PIL import Image
 
 from app.core.integrity import OptimizationProfile, PreservationProfile
+from app.core.paths import resolve_app_paths
 from app.services.dedup_index import DedupIndex
 from app.services.filesystem_service import TraversalIssue
+from app.services.sorting_support import DATE_NOT_CORRECTED, NOT_CONVERTED, NOT_REPAIRED
 from tests.library_scenario import Library, copy, photo, statuses
 
 
@@ -138,3 +140,52 @@ def test_a_preview_leaves_the_library_index_untouched(tmp_path: Path) -> None:
         before = index.read_bytes()
         assert set(statuses(library.preview()).values()) == {"already_in_destination"}
         assert index.read_bytes() == before
+
+
+def test_a_photo_that_cannot_be_converted_is_named_in_the_report(tmp_path: Path) -> None:
+    library = Library(tmp_path)
+    photo(library.source / "good.jpg", 1)
+    (library.source / "20240310_120000.jpg").write_bytes(b"\xff\xd8\xff\xe0 cut off")
+    with library.running(library.config(**_converting())):
+        records = library.records(library.run(library.preview()))
+
+    notes = {Path(name).name: row["error_message"] for name, row in records.items()}
+    assert notes == {"good.jpg": None, "20240310_120000.jpg": NOT_CONVERTED}
+    assert {Path(name).name for name in _library_files(library)} == {
+        "good.webp",
+        "20240310_120000.jpg",
+    }
+
+
+def test_a_new_preview_removes_plans_nobody_needs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("app.core.plan_store.MAX_STORED_PLANS", 1)
+    library = Library(tmp_path)
+    photo(library.source / "a.jpg", 1)
+    with library.running(library.config()):
+        library.preview()
+        newest = library.preview()
+        kept = list((resolve_app_paths().data_dir / "plans").glob("*.plan.json"))
+        assert [path.name for path in kept] == [f"{newest['plan_id']}.plan.json"]
+
+
+def test_the_interface_translates_every_note_on_a_sorted_file() -> None:
+    known = (Path(__file__).parents[3] / "frontend/src/lib/runLog.ts").read_text("utf8")
+    for note in (DATE_NOT_CORRECTED, NOT_CONVERTED, NOT_REPAIRED):
+        assert f'"{note}"' in known
+
+
+def test_a_photo_is_converted_beside_another_with_its_old_name(tmp_path: Path) -> None:
+    """The library holds another IMG_1.jpg, and the photo arrives as jpg before conversion."""
+    library = Library(tmp_path)
+    photo(library.source / "IMG_1.jpg", 1)
+    with library.running(library.config()):
+        library.run(library.preview())
+        (kept,) = _library_files(library)
+    photo(library.source / "IMG_1.jpg", 2)
+    with library.running(library.config(**_converting())):
+        records = library.records(library.run(library.preview()))
+
+    assert [(r["status"], r["error_message"]) for r in records.values()] == [("success", None)]
+    assert _library_files(library) == {kept, kept.replace(".jpg", "_001.webp")}

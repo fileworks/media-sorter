@@ -702,3 +702,20 @@ def test_each_decision_costs_only_the_files_it_names(
     assert resolved <= 5 * len(actions)
     assert sum(action.disposition == "sort" for action in derived.actions) == 60
     assert len({action.destination_path for action in derived.actions}) == len(actions)
+
+
+def test_a_file_added_after_the_preview_is_named_as_such(
+    tmp_path: Path, two_copies: tuple[Path, Path]
+) -> None:
+    config = _config(tmp_path)
+    service = _service(config)
+    items = _preview(service, config, tmp_path, list(two_copies))
+    guard = FrozenPlanGuard(build_frozen_sort_plan(items, config))
+    late = tmp_path / "source" / "late.jpg"
+    _jpeg(late)
+
+    with pytest.raises(PlanAuthorizationError, match="added after the preview") as raised:
+        guard.verify_final_destination(
+            late, tmp_path / "out" / "late.jpg", unit_id=None, companion_role=None
+        )
+    assert raised.value.details["reason"] == "unplanned_action"

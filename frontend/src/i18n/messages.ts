@@ -17,6 +17,7 @@ export const en = {
   "review.resolve.positionShort": "{index} of {total}",
   "review.resolve.compareClosely": "Compare closely",
   "review.resolve.similarTitle": "{count} similar photos ({percent}%)",
+  "review.resolve.similarVideosTitle": "{count} similar videos ({percent}%)",
   "review.resolve.exactTitle": "{count} identical files",
   "review.resolve.detailsOf": "Details of {name}",
   "review.resolve.keptFrom": "Kept {name} from {folder}.",
@@ -30,6 +31,8 @@ export const en = {
   "review.summary.move": "{count} files to move",
   "review.summary.copy.one": "1 file to copy ({size})",
   "review.summary.copy": "{count} files to copy ({size})",
+  "review.summary.setAside.one": "1 copy set aside",
+  "review.summary.setAside": "{count} copies set aside",
   "setup.example": "Example",
   "setup.changeNamed": "Change: {setting}",
   "setup.change": "Change",
@@ -96,6 +99,8 @@ export const en = {
   "review.selection.reason.selectOne": "Select exactly one copy.",
   "review.selection.reason.baselineProtected":
     "One copy is in a “Compare only” folder and is always kept.",
+  "review.selection.reason.cannotKeep":
+    "Another copy already stays where it is and cannot be set aside.",
   "review.selection.reason.selectTwo": "Select exactly two files to compare.",
   "review.browse.filterEmpty": "Nothing in this folder matches these filters.",
   "review.resolve.filterEmpty": "No duplicate set matches these filters.",
@@ -195,6 +200,10 @@ export const en = {
   "review.bulk.open": "Decide\u2026",
   "review.bulk.selectionTitle": "Decide the selected sets",
   "review.bulk.recommendTitle": "Accept all suggestions?",
+  "review.bulk.lookAlikes.one":
+    "1 of them holds similar pictures or a burst, not identical files. Look at it first if you want to keep more than one.",
+  "review.bulk.lookAlikes":
+    "{count} of them hold similar pictures or bursts, not identical files. Look at those first if you want to keep more than one.",
   "review.bulk.recommendScope.one": "1 set in this plan is still open.",
   "review.bulk.recommendScope": "{count} sets in this plan are still open.",
   "review.bulk.acceptRecommendations": "Accept suggestions",
@@ -215,6 +224,10 @@ export const en = {
     "The rule cannot rank the selected set because its comparable facts are missing.",
   "review.bulk.cannotRule":
     "The rule cannot rank {count} selected sets because their comparable facts are missing.",
+  "review.bulk.cannotKeepAll.one":
+    "The selected set stays as it is, because another set already sets one of its files aside.",
+  "review.bulk.cannotKeepAll":
+    "{count} selected sets stay as they are, because other sets already set some of their files aside.",
   "review.bulk.cannotFolder.one":
     "The selected set does not contain exactly one copy from that folder.",
   "review.bulk.cannotFolder":
@@ -238,6 +251,8 @@ export const en = {
   "review.viewer.maximumZoom": "The image is already at maximum zoom.",
   "review.reason.baseline": "In a “Compare only” folder, so never changed.",
   "review.reason.unreadable": "Nothing could read this file, so the run leaves it alone.",
+  "review.reason.unreadableSetAside":
+    "Nothing could read this file, so it goes unchanged to the folder for damaged files.",
   "review.reason.junk": "Matched the junk filter.",
   "review.reason.junkBecause": "Matched the junk filter: {rule}.",
   "review.reason.alreadyThere": "An identical file is already at the destination.",
@@ -313,12 +328,12 @@ export const en = {
   "config.runMode.organizeNote":
     "Every file that is kept is placed into the destination under the folder structure set below.",
   "config.keeper.smart.help":
-    "Recommended. Identical copies differ only in name and location, so this keeps the one that looks like the original: no \u201ccopy\u201d marker in the name, least deeply buried, then the oldest. Needs no setup.",
+    "Recommended. Identical copies differ only in name and location, so this keeps the one that looks like the original: no \u201ccopy\u201d marker in the name, least deeply buried, then the oldest. Similar pictures are not identical: there it keeps the best quality. Needs no setup.",
   "config.keeper.best_quality.help":
     "Prefers the highest resolution, then the largest file, then the newest modification time; final ties are resolved deterministically.",
-  "config.keeper.newest.help": "Keeps the copy with the most recent capture date.",
+  "config.keeper.newest.help": "Keeps the copy with the most recent modification date.",
   "config.keeper.oldest.help":
-    "Keeps the copy with the earliest capture date — usually the original.",
+    "Keeps the copy with the earliest modification date — usually the original.",
   "config.keeper.largest.help": "Keeps the largest file, which is usually the least compressed.",
   "config.keeper.smallest.help":
     "Keeps the smallest file. Saves space; may keep a re-compressed copy.",
@@ -477,6 +492,17 @@ export const en = {
   "sort.reportLoadFailed": "Sort completed but report could not be loaded.",
   "sort.failedDetails": "Sort failed. Check logs for details.",
   "sort.startFailed": "Failed to start sort",
+  "sort.refused.space": "Not enough space on {path}: {needed} needed, {free} free.",
+  "sort.refused.crossVolumeMove":
+    "On this system, files can only be moved safely within one drive. Choose Copy and create a new preview.",
+  "sort.refused.conversionAcrossDrives":
+    "On this system, files can only be converted when the destination is on the same drive as MediaSorter's own data. Turn conversion off and create a new preview.",
+  "sort.refused.outdated":
+    "Something changed since the preview. Create a new one, then start the run.",
+  "sort.refused.recoveryInProgress":
+    "MediaSorter is still checking an interrupted run. You can start when that has finished.",
+  "sort.refused.recoveryCheckFailed":
+    "MediaSorter could not check whether an earlier run was interrupted. Repeat the check, or continue without it.",
   "sort.cancelFailed": "Failed to cancel",
   "sort.cancelRequested": "Cancellation requested.",
   "sort.statusFailed": "Sort status could not be read.",
@@ -533,6 +559,29 @@ export const en = {
   "report.figure.undated": "Without a date",
   "report.note.dateNotCorrected":
     "The file was sorted, but the wrong date inside it could not be corrected.",
+  "report.note.notConverted":
+    "The file could not be converted. It was sorted in its original format.",
+  "report.note.notRepaired": "The file was sorted, but it is damaged and could not be repaired.",
+  "report.note.changed":
+    "The file or its destination changed after the preview, so it was left alone. Create a new preview.",
+  "report.note.added":
+    "The file was added after the preview and stays where it is. A new preview includes it.",
+  "report.note.keeperMissing":
+    "The file this one is a copy of could not be kept, so this one stays where it is.",
+  "report.note.sourceNotRemoved":
+    "The copy is complete and checked, but the original could not be deleted and is still in its place.",
+  "report.note.companionLeft": "This companion file stays in its folder, as configured.",
+  "report.note.companionNew":
+    "The main file is already in the library, this companion file is not. A new preview adds it.",
+  "report.note.companionWithoutPrimary":
+    "The main file could not be placed, so its companion file stays with it.",
+  "report.note.oddYear": "The date inside the file is implausible: {year}.",
+  "report.note.cameraReset":
+    "The date inside the file, {date}, is one that cameras start with after a reset.",
+  "report.note.junkSize": "Smaller than {limit} KB",
+  "report.note.junkResolution": "Only {size} pixels; the shorter side must have {limit}",
+  "report.note.junkName": "The name matches \u201c{pattern}\u201d",
+  "report.note.junkFolder": "Lies in the folder \u201c{folder}\u201d",
   "report.fileTypes": "File types",
   "report.cameraModels": "Cameras",
   "report.filter.all": "All",
@@ -897,6 +946,7 @@ export const en = {
   "plan.unscanned.windowsSystem": "Windows system folder",
   "plan.unscanned.configuredFolder": "Link into another folder of this library",
   "plan.unscanned.unreadable": "Could not be read",
+  "plan.unscanned.tooLong": "Path is too long for Windows. Shorten a folder name.",
   "plan.unscanned.more": "{count} more paths are not listed here.",
   "stage.review.label": "Review",
   "stage.review.description": "See every change and decide duplicates",
@@ -1177,7 +1227,7 @@ export const en = {
   "config.companions.leave": "Leave in place",
   "config.companions.ignore": "Ignore",
   "config.duplicates.detectHelp":
-    "Find copies of the same photo or video and set the lesser ones aside.",
+    "Find copies of the same photo or video and set the lesser ones aside. When off, copying the same folders again adds every file a second time.",
   "config.duplicates.matching": "Duplicate detection",
   "config.duplicates.matchingHelp":
     "Exact matches by content hash · near-duplicates (re-saves, crops, exports) are flagged for review, never auto-resolved.",
@@ -1369,9 +1419,9 @@ export const en = {
   "review.resolve.keyboardHelp":
     "The other copies go to _copies. Nothing is deleted. Keys: number keeps, ← → moves on.",
   "review.resolve.individualOnly.one":
-    "1 set is decided on its own: a visual match is not proof that two files are the same file, so no rule resolves it in bulk.",
+    "1 set needs your own decision: this rule cannot rank its copies, because a fact it compares is missing.",
   "review.resolve.individualOnly":
-    "{count} sets are decided one at a time: a visual match is not proof that two files are the same file, so no rule resolves them in bulk.",
+    "{count} sets need your own decision: this rule cannot rank their copies, because a fact it compares is missing.",
   "review.resolve.unmeasuredOnly.one":
     "1 set was found by this run rather than by your library catalog, so there are no measured facts for a rule to rank the copies by. Decide it on its own — the copies are shown side by side.",
   "review.resolve.unmeasuredOnly":
@@ -1547,7 +1597,7 @@ export const en = {
   "review.detail.duplicateDistance": "Perceptual distance: {distance}.",
   "review.detail.mediaUnit": "Role in the media unit: {role}.",
   "review.detail.protection": "Protection",
-  "review.detail.mutable": "Input — eligible for planned action",
+  "review.detail.mutable": "None, handled as planned",
   "review.detail.companions": "Companions",
   "review.detail.duration": "Duration",
   "review.detail.codec": "Video codec",
@@ -1727,6 +1777,7 @@ export const de: Record<MessageKey, string> = {
   "review.resolve.positionShort": "{index} von {total}",
   "review.resolve.compareClosely": "Genau vergleichen",
   "review.resolve.similarTitle": "{count} ähnliche Fotos ({percent} %)",
+  "review.resolve.similarVideosTitle": "{count} ähnliche Videos ({percent} %)",
   "review.resolve.exactTitle": "{count} identische Dateien",
   "review.resolve.detailsOf": "Details zu {name}",
   "review.resolve.keptFrom": "{name} aus {folder} behalten.",
@@ -1740,6 +1791,8 @@ export const de: Record<MessageKey, string> = {
   "review.summary.move": "{count} Dateien werden verschoben",
   "review.summary.copy.one": "1 Datei wird kopiert ({size})",
   "review.summary.copy": "{count} Dateien werden kopiert ({size})",
+  "review.summary.setAside.one": "1 Kopie wird beiseitegelegt",
+  "review.summary.setAside": "{count} Kopien werden beiseitegelegt",
   "setup.example": "Beispiel",
   "setup.changeNamed": "Ändern: {setting}",
   "setup.change": "Ändern",
@@ -1806,6 +1859,8 @@ export const de: Record<MessageKey, string> = {
   "review.selection.reason.selectOne": "Wähle genau eine Kopie aus.",
   "review.selection.reason.baselineProtected":
     "Eine Kopie liegt in einem „Nur vergleichen“-Ordner und wird immer behalten.",
+  "review.selection.reason.cannotKeep":
+    "Eine andere Kopie bleibt bereits an ihrem Ort und kann nicht beiseitegelegt werden.",
   "review.selection.reason.selectTwo": "Wähle genau zwei Dateien zum Vergleichen aus.",
   "review.browse.filterEmpty": "In diesem Ordner passt nichts zu diesen Filtern.",
   "review.resolve.filterEmpty": "Keine Duplikatgruppe passt zu diesen Filtern.",
@@ -1903,6 +1958,10 @@ export const de: Record<MessageKey, string> = {
   "review.bulk.open": "Entscheiden…",
   "review.bulk.selectionTitle": "Die ausgewählten Gruppen entscheiden",
   "review.bulk.recommendTitle": "Alle Vorschläge übernehmen?",
+  "review.bulk.lookAlikes.one":
+    "1 davon enthält ähnliche Bilder oder eine Serie, keine identischen Dateien. Sieh sie dir vorher an, falls du mehr als ein Bild behalten willst.",
+  "review.bulk.lookAlikes":
+    "{count} davon enthalten ähnliche Bilder oder Serien, keine identischen Dateien. Sieh sie dir vorher an, falls du mehr als ein Bild behalten willst.",
   "review.bulk.recommendScope.one": "1 Gruppe in diesem Plan ist noch offen.",
   "review.bulk.recommendScope": "{count} Gruppen in diesem Plan sind noch offen.",
   "review.bulk.acceptRecommendations": "Vorschläge übernehmen",
@@ -1923,6 +1982,10 @@ export const de: Record<MessageKey, string> = {
     "Die Regel kann die ausgewählte Gruppe nicht einordnen, weil Vergleichsdaten fehlen.",
   "review.bulk.cannotRule":
     "Die Regel kann {count} ausgewählte Gruppen nicht einordnen, weil Vergleichsdaten fehlen.",
+  "review.bulk.cannotKeepAll.one":
+    "Die ausgewählte Gruppe bleibt, wie sie ist, weil eine andere Gruppe eine ihrer Dateien schon beiseitelegt.",
+  "review.bulk.cannotKeepAll":
+    "{count} ausgewählte Gruppen bleiben, wie sie sind, weil andere Gruppen einige ihrer Dateien schon beiseitelegen.",
   "review.bulk.cannotFolder.one":
     "Die ausgewählte Gruppe enthält nicht genau eine Kopie aus diesem Ordner.",
   "review.bulk.cannotFolder":
@@ -1946,6 +2009,8 @@ export const de: Record<MessageKey, string> = {
   "review.viewer.maximumZoom": "Das Bild ist bereits maximal vergrößert.",
   "review.reason.baseline": "Liegt in einem „Nur vergleichen“-Ordner, wird also nie verändert.",
   "review.reason.unreadable": "Die Datei war nicht lesbar, der Durchlauf lässt sie liegen.",
+  "review.reason.unreadableSetAside":
+    "Die Datei war nicht lesbar und kommt unverändert in den Ordner für beschädigte Dateien.",
   "review.reason.junk": "Vom Ausschussfilter erfasst.",
   "review.reason.junkBecause": "Vom Ausschussfilter erfasst: {rule}.",
   "review.reason.alreadyThere": "Eine identische Datei liegt bereits im Zielordner.",
@@ -2028,12 +2093,12 @@ export const de: Record<MessageKey, string> = {
   "config.runMode.organizeNote":
     "Jede behaltene Datei wird im Zielordner nach der unten eingestellten Ordnerstruktur abgelegt.",
   "config.keeper.smart.help":
-    "Empfohlen. Identische Kopien unterscheiden sich nur in Name und Ablageort. Behalten wird daher die Datei, die nach dem Original aussieht: ohne \u201eKopie\u201c-Kennzeichnung im Namen, am wenigsten tief verschachtelt, dann die \u00e4lteste. Ohne Einrichtung.",
+    "Empfohlen. Identische Kopien unterscheiden sich nur in Name und Ablageort. Behalten wird daher die Datei, die nach dem Original aussieht: ohne \u201eKopie\u201c-Kennzeichnung im Namen, am wenigsten tief verschachtelt, dann die \u00e4lteste. \u00c4hnliche Bilder sind nicht identisch: Dort z\u00e4hlt die beste Qualit\u00e4t. Ohne Einrichtung.",
   "config.keeper.best_quality.help":
     "Bevorzugt die höchste Auflösung, dann die größte Datei und dann die jüngste Änderungszeit; verbleibende Gleichstände werden stabil aufgelöst.",
-  "config.keeper.newest.help": "Behält die Kopie mit dem jüngsten Aufnahmedatum.",
+  "config.keeper.newest.help": "Behält die Kopie mit dem jüngsten Änderungsdatum.",
   "config.keeper.oldest.help":
-    "Behält die Kopie mit dem ältesten Aufnahmedatum — meist das Original.",
+    "Behält die Kopie mit dem ältesten Änderungsdatum — meist das Original.",
   "config.keeper.largest.help": "Behält die größte Datei, meist die am wenigsten komprimierte.",
   "config.keeper.smallest.help":
     "Behält die kleinste Datei. Spart Platz; kann eine neu komprimierte Kopie behalten.",
@@ -2199,6 +2264,17 @@ export const de: Record<MessageKey, string> = {
     "Sortierung abgeschlossen, aber der Bericht konnte nicht geladen werden.",
   "sort.failedDetails": "Sortierung fehlgeschlagen. Details stehen im Protokoll.",
   "sort.startFailed": "Sortierung konnte nicht gestartet werden",
+  "sort.refused.space": "Zu wenig Platz auf {path}: {needed} nötig, {free} frei.",
+  "sort.refused.crossVolumeMove":
+    "Auf diesem System lassen sich Dateien nur innerhalb eines Laufwerks sicher verschieben. Wähle Kopieren und erstelle eine neue Vorschau.",
+  "sort.refused.conversionAcrossDrives":
+    "Auf diesem System lassen sich Dateien nur umwandeln, wenn das Ziel auf demselben Laufwerk liegt wie die Daten von MediaSorter. Schalte die Umwandlung aus und erstelle eine neue Vorschau.",
+  "sort.refused.outdated":
+    "Seit der Vorschau hat sich etwas geändert. Erstelle eine neue und starte dann.",
+  "sort.refused.recoveryInProgress":
+    "MediaSorter prüft noch einen unterbrochenen Durchlauf. Danach kannst du starten.",
+  "sort.refused.recoveryCheckFailed":
+    "MediaSorter konnte nicht prüfen, ob ein früherer Durchlauf unterbrochen wurde. Wiederhole die Prüfung oder mache ohne sie weiter.",
   "sort.cancelFailed": "Abbruch fehlgeschlagen",
   "sort.cancelRequested": "Abbruch angefordert.",
   "sort.statusFailed": "Der Sortierstatus konnte nicht gelesen werden.",
@@ -2256,6 +2332,30 @@ export const de: Record<MessageKey, string> = {
   "report.figure.undated": "Ohne Datum",
   "report.note.dateNotCorrected":
     "Die Datei ist einsortiert, aber das falsche Datum darin ließ sich nicht korrigieren.",
+  "report.note.notConverted":
+    "Die Datei ließ sich nicht umwandeln. Sie wurde im ursprünglichen Format einsortiert.",
+  "report.note.notRepaired":
+    "Die Datei wurde einsortiert, ist aber beschädigt und ließ sich nicht reparieren.",
+  "report.note.changed":
+    "Die Datei oder ihr Ziel hat sich nach der Vorschau geändert und blieb deshalb unberührt. Erstelle eine neue Vorschau.",
+  "report.note.added":
+    "Die Datei kam erst nach der Vorschau dazu und bleibt, wo sie ist. Eine neue Vorschau nimmt sie auf.",
+  "report.note.keeperMissing":
+    "Die Datei, von der diese eine Kopie ist, konnte nicht behalten werden. Deshalb bleibt diese, wo sie ist.",
+  "report.note.sourceNotRemoved":
+    "Die Kopie ist vollständig und geprüft, aber das Original ließ sich nicht löschen und liegt noch an seinem Platz.",
+  "report.note.companionLeft": "Diese Begleitdatei bleibt in ihrem Ordner, wie es eingestellt ist.",
+  "report.note.companionNew":
+    "Die Hauptdatei ist schon in der Bibliothek, diese Begleitdatei noch nicht. Eine neue Vorschau ergänzt sie.",
+  "report.note.companionWithoutPrimary":
+    "Die Hauptdatei konnte nicht einsortiert werden, deshalb bleibt die Begleitdatei bei ihr.",
+  "report.note.oddYear": "Das Datum in der Datei ist unglaubwürdig: {year}.",
+  "report.note.cameraReset":
+    "Das Datum in der Datei, {date}, ist eines, mit dem Kameras nach einem Zurücksetzen beginnen.",
+  "report.note.junkSize": "Kleiner als {limit} KB",
+  "report.note.junkResolution": "Nur {size} Pixel; die kürzere Seite muss {limit} haben",
+  "report.note.junkName": "Der Name passt zu „{pattern}“",
+  "report.note.junkFolder": "Liegt im Ordner „{folder}“",
   "report.fileTypes": "Dateitypen",
   "report.cameraModels": "Kameras",
   "report.filter.all": "Alle",
@@ -2628,6 +2728,7 @@ export const de: Record<MessageKey, string> = {
   "plan.unscanned.windowsSystem": "Windows-Systemordner",
   "plan.unscanned.configuredFolder": "Verknüpfung in einen anderen Ordner dieser Bibliothek",
   "plan.unscanned.unreadable": "Nicht lesbar",
+  "plan.unscanned.tooLong": "Pfad ist für Windows zu lang. Kürze einen Ordnernamen.",
   "plan.unscanned.more": "{count} weitere Pfade sind hier nicht aufgeführt.",
   "stage.review.label": "Prüfen",
   "stage.review.description": "Alle Änderungen ansehen und Duplikate entscheiden",
@@ -2922,7 +3023,7 @@ export const de: Record<MessageKey, string> = {
   "config.companions.leave": "An Ort und Stelle lassen",
   "config.companions.ignore": "Ignorieren",
   "config.duplicates.detectHelp":
-    "Kopien desselben Fotos oder Videos finden und die schlechteren beiseitelegen.",
+    "Kopien desselben Fotos oder Videos finden und die schlechteren beiseitelegen. Ist das aus, legt erneutes Kopieren derselben Ordner jede Datei noch einmal an.",
   "config.duplicates.matching": "Duplikaterkennung",
   "config.duplicates.matchingHelp":
     "Exakte Treffer über den Inhalts-Hash · Fast-Duplikate (Neuspeicherungen, Zuschnitte, Exporte) werden zur Prüfung markiert, nie automatisch entschieden.",
@@ -3119,9 +3220,9 @@ export const de: Record<MessageKey, string> = {
   "review.resolve.keyboardHelp":
     "Die anderen Kopien kommen nach _copies. Gelöscht wird nichts. Tasten: Zahl behält, ← → blättert.",
   "review.resolve.individualOnly.one":
-    "1 Gruppe enthält ähnliche Fotos/Videos und braucht deine Einzelentscheidung. Ähnlichkeit beweist keine identischen Inhalte.",
+    "1 Gruppe braucht deine eigene Entscheidung: Diese Regel kann ihre Kopien nicht einordnen, weil ein Vergleichswert fehlt.",
   "review.resolve.individualOnly":
-    "{count} Gruppen enthalten ähnliche Fotos/Videos und brauchen deine Einzelentscheidung. Ähnlichkeit beweist keine identischen Inhalte.",
+    "{count} Gruppen brauchen deine eigene Entscheidung: Diese Regel kann ihre Kopien nicht einordnen, weil ein Vergleichswert fehlt.",
   "review.resolve.unmeasuredOnly.one":
     "1 Gruppe wurde in dieser Vorschau erkannt. Für einen verlässlichen Vorschlag fehlen Vergleichsdaten. Vergleiche die Dateien und entscheide selbst.",
   "review.resolve.unmeasuredOnly":
@@ -3299,7 +3400,7 @@ export const de: Record<MessageKey, string> = {
   "review.detail.duplicateDistance": "Wahrnehmungsabstand: {distance}.",
   "review.detail.mediaUnit": "Zusammenhang mit dem Foto/Video: {role}.",
   "review.detail.protection": "Schutz",
-  "review.detail.mutable": "Eingabe — für geplante Aktion geeignet",
+  "review.detail.mutable": "Keiner, wird wie geplant behandelt",
   "review.detail.companions": "Begleitdateien",
   "review.detail.duration": "Dauer",
   "review.detail.codec": "Videocodec",

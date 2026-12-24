@@ -443,8 +443,8 @@ def propose_similar(group: DuplicateGroup, rule: HighConfidenceRule) -> SimilarP
         return SimilarProposal(group.group_id, False, reason="the members are not the same kind")
 
     if rule.require_same_dimensions:
-        pixels = {member.facts.pixels for member in group.members}
-        if None in pixels or len(pixels) != 1:
+        sizes = {(member.facts.width.value, member.facts.height.value) for member in group.members}
+        if len(sizes) != 1 or any(member.facts.pixels is None for member in group.members):
             return SimilarProposal(
                 group.group_id,
                 False,

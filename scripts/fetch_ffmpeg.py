@@ -417,7 +417,11 @@ def _publish_bundle(staged_bundle: Path, destination: Path) -> None:
     destination.parent.mkdir(parents=True, exist_ok=True)
     previous = destination.with_name(f".{destination.name}.previous")
     if previous.exists():
-        shutil.rmtree(previous)
+        # An interrupted publication can leave the old bundle as the only one.
+        if destination.exists():
+            shutil.rmtree(previous)
+        else:
+            _replace_bundle_path(previous, destination)
     if destination.exists():
         _replace_bundle_path(destination, previous)
     try:

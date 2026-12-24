@@ -116,7 +116,7 @@ function renderQueue(
         onSelectSets={() => undefined}
         onClearSetSelection={() => undefined}
         keepSourceByRule={() => null}
-        individualOnly={{ perceptual: 0, unmeasured: 0 }}
+        individualOnly={{ unrankable: 0, unmeasured: 0 }}
         destinationRoot="/out"
         sort={sort}
         onSort={() => undefined}

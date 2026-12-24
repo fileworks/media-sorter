@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Any
 
@@ -117,3 +118,31 @@ def test_a_copy_set_aside_with_its_sidecar_is_complete_on_the_next_run(tmp_path:
 
     assert (result["outcome"], result["uncovered_companions"]) == ("completed", 0)
     assert library.placed() == before
+
+
+def test_the_edits_of_a_folder_with_a_similar_name_are_not_mixed_up(tmp_path: Path) -> None:
+    library = Library(tmp_path)
+    first = photo(library.source / "straße" / "a.jpg", 1)
+    with library.running(library.config()):
+        library.run(library.preview())
+        twin = copy(first, library.source / "strasse" / "a.jpg")
+        twin.with_suffix(".xmp").write_text("edits of the other folder")
+        first.unlink()
+        [companion] = _companions(library.preview(), "a.jpg")
+
+    assert (companion["status"], companion["destination"]) == ("left_in_place", None)
+
+
+def test_a_plan_is_not_recovered_after_an_edit_that_hides(tmp_path: Path) -> None:
+    library = Library(tmp_path)
+    source = photo(library.source / "a.jpg", 1)
+    with library.running(library.config()):
+        plan = library.preview()["plan_id"]
+        url = f"/api/sorting/plans/{plan}/recovery"
+        assert library.client.get(url).status_code == 200
+        before, content = source.stat(), bytearray(source.read_bytes())
+        content[-10] ^= 1
+        with source.open("r+b") as stream:
+            stream.write(content)
+        os.utime(source, ns=(before.st_atime_ns, before.st_mtime_ns))
+        assert library.client.get(url).status_code == 409

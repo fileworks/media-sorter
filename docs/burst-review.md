@@ -26,8 +26,8 @@ and Sony families; true bursts and moving-subject continuous shooting; and the t
 high-risk negatives: two devices photographing one scene, distinct photographs in one
 setting, and repeated shots over a longer period.
 
-With the three-second, four-bit, same-camera defaults, all 18 true pairs are grouped and
-none of the three negative pairs is grouped: 0 recorded false positives and 0 recorded
+With the three-second, four-bit, same-camera defaults, all 18 true pairs of the 24 images
+are grouped and none of the 258 other pairs is grouped: 0 recorded false positives and 0 recorded
 false negatives. The largest adjacent true distance is 2 bits; the smallest visual
 negative distance is 9 bits. These are regression rates for the checked-in calibration
 corpus, not a claim that perceptual hashes can classify every camera or scene. Burst
@@ -35,22 +35,22 @@ review therefore remains disabled by default and always requires a person to con
 result.
 
 Only candidate groups receive a reduced-resolution variance-of-Laplacian sharpness
-score. The highest score is preselected, but sharpness measures edge contrast—not
-aesthetics, faces, smiles, composition, or intent. An unreadable score is displayed as
-unknown and ranks after measured frames.
+score. It is part of the API response and names the proposed representative there; the
+interface does not show it. Sharpness measures edge contrast—not aesthetics, faces, smiles,
+composition, or intent. An unreadable score ranks after measured frames.
 
 Every group requires review, and a burst is resolved exactly the way a duplicate set is:
-it appears in Review's Resolve queue, one group at a time, with every frame side by side
-and the sharpness score under each. **Activating a frame keeps it** — by pointer or by its
+it appears in Review's Resolve queue, one group at a time, with every frame side by side.
+**Activating a frame keeps it** — by pointer or by its
 number key. "These are not duplicates" keeps every frame and places each on its own, which
 is the right answer for a continuous-shooting sequence somebody wants whole.
 
-No keep *rule* touches a burst. A perceptual match is not proof that two frames are the
-same photograph, so the bulk rule counts burst groups among the sets it will not decide
-and says so once, rather than showing a disabled control on each of them. A decision
-cannot produce any action before review. Non-selected whole units are proposed for the
-ordinary quarantine path and are never deleted.
+The keep rule chosen in Review suggests a frame for a burst as for any look-alike set. Smart
+goes by picture size and not by sharpness; the other rules go by age, file size or folder.
+The suggestion decides nothing until somebody accepts it, one set at a time or
+for several at once. Non-selected whole units are proposed for the ordinary quarantine path
+and are never deleted.
 
-Until a group is decided the run leaves it alone — every frame stays where it is — and
-Browse lists it under *Stays where it is → Sets with no decision* so that outcome is
-visible before the run rather than reported after it.
+The app starts no run while a group is undecided; the button names how many are left. The
+command line has no Review and knows no bursts: every frame gets its normal place, unless it
+also counts as a similar photo. Then the [saved plan](headless.md) shows what happens to it.

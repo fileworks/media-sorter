@@ -96,6 +96,11 @@ def _plan(*members: GroupMember, kind: str = "exact", mode: str = "copy") -> Rev
     return plan
 
 
+def propose_newest(item: DuplicateGroup) -> tuple[Decision, ...] | None:
+    result = apply_policy(item, PolicySettings(policy_id="newest"))
+    return result.decisions if result.decided else None
+
+
 class TestFacts:
     def test_an_unknown_fact_is_never_a_zero(self) -> None:
         facts = MemberFacts(size_bytes=10, width=FactValue.unknown("unreadable"))
@@ -431,6 +436,64 @@ class TestPlanEditing:
         with pytest.raises(PlanError):
             plan.undo_last("g1")
 
+    def test_undo_restores_the_keeper_that_was_replaced(self) -> None:
+        plan = _plan(member("a"), member("b"))
+        before = plan.decide("g1", "a", "keep")
+        plan.decide("g1", "b", "replace_keeper")
+
+        result = plan.undo_last("g1")
+
+        assert result.keeper_member_id == "a"
+        assert result.outcomes == before.outcomes
+
+    def test_undo_takes_back_an_additional_keep(self) -> None:
+        plan = _plan(member("a"), member("b"), kind="similar")
+        plan.decide("g1", "a", "keep")
+        plan.decide("g1", "b", "keep_additional")
+
+        assert plan.undo_last("g1").additional_keeps == ("a",)
+
+    def test_undo_restores_an_earlier_answer_about_the_same_file(self) -> None:
+        plan = _plan(member("a"), member("b"), kind="similar")
+        plan.decide("g1", "a", "keep")
+        plan.decide("g1", "a", "quarantine")
+
+        decision = plan.undo_last("g1").decision_for("a")
+        assert decision is not None
+        assert decision.action == "keep"
+
+    @pytest.mark.parametrize("keep", ["a", "b"])
+    def test_quarantine_all_except_works_for_every_member_order(self, keep: str) -> None:
+        plan = _plan(member("a"), member("b"), member("c"))
+
+        result = plan.quarantine_all_except("g1", [keep])
+
+        assert result.keeper_member_id == keep
+        assert sum(item.kind == "quarantine" for item in result.outcomes) == 2
+        # One command, so one undo takes all of it back.
+        assert plan.undo_last("g1").decisions == ()
+
+    def test_an_exact_group_never_drops_a_selected_keep(self) -> None:
+        plan = _plan(member("a"), member("b"), member("c"))
+
+        for keeps in (["a", "b"], []):
+            with pytest.raises(PlanError, match="exactly one"):
+                plan.quarantine_all_except("g1", keeps)
+
+    def test_setting_a_copy_aside_first_is_refused_clearly(self) -> None:
+        plan = _plan(member("a"), member("b"))
+
+        with pytest.raises(PlanError, match="keep first"):
+            plan.decide("g1", "b", "quarantine")
+
+    def test_a_plan_stored_before_the_history_can_still_be_undone(self) -> None:
+        plan = _plan(member("a"), member("b"))
+        plan.decide("g1", "a", "keep")
+        plan.decide("g1", "b", "quarantine")
+        plan.groups["g1"] = plan.groups["g1"].model_copy(update={"history": ()})
+
+        assert plan.undo_last("g1").decision_for("b") is None
+
 
 class TestResolution:
     def test_copy_mode_keeps_the_input_and_copies_it(self) -> None:
@@ -502,12 +565,20 @@ class TestBulkScopes:
     def test_impact_counts_members_bytes_and_source_mutations(self) -> None:
         plan = self._many(3)
 
-        impact = plan.preview_bulk("all_unresolved_exact")
+        impact = plan.preview_bulk("all_unresolved_exact", propose_newest)
 
         assert impact.matched_groups == 3
         assert impact.matched_members == 3
         assert impact.quarantine_bytes == 300
         assert impact.source_mutations == 3
+
+    def test_impact_counts_copies_of_a_reference(self) -> None:
+        plan = _plan(member("ref", role="reference", root_id="library"), member("a", size=70))
+
+        impact = plan.preview_bulk("all_unresolved_exact", propose_newest)
+
+        assert (impact.matched_members, impact.source_mutations) == (1, 1)
+        assert impact.quarantine_bytes == 70
 
     def test_similar_groups_are_excluded_and_the_reason_is_kept(self) -> None:
         plan = self._many(1)
@@ -517,7 +588,7 @@ class TestBulkScopes:
             )
         )
 
-        impact = plan.preview_bulk("selected_groups", group_ids=["g0", "sim"])
+        impact = plan.preview_bulk("selected_groups", propose_newest, group_ids=["g0", "sim"])
 
         assert impact.matched_groups == 1
         assert impact.skipped_groups == 1
@@ -527,14 +598,14 @@ class TestBulkScopes:
 
     def test_a_changed_scope_invalidates_the_preview(self) -> None:
         plan = self._many(2)
-        impact = plan.preview_bulk("all_unresolved_exact", filter_key="kind=image")
+        impact = plan.preview_bulk("all_unresolved_exact", propose_newest, filter_key="kind=image")
 
         with pytest.raises(PlanError, match="scope changed"):
             plan.apply_bulk(impact, lambda _plan, _group: True, filter_key="kind=video")
 
     def test_a_matching_scope_applies(self) -> None:
         plan = self._many(2)
-        impact = plan.preview_bulk("all_unresolved_exact")
+        impact = plan.preview_bulk("all_unresolved_exact", propose_newest)
 
         applied = plan.apply_bulk(impact, lambda _plan, _group: True)
 
@@ -974,6 +1045,32 @@ class TestTwoPreviewCyclesThroughTheRoutes:
 
         assert stale.status_code == 404
         assert isinstance(stale.json().get("detail"), str)
+
+
+def test_a_bulk_rule_applies_only_as_it_was_previewed(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    groups = [group(member("a"), member("b"), group_id=name) for name in ("one", "two")]
+    monkeypatch.setattr(review_routes, "_live_generation", lambda _c: 1)
+    monkeypatch.setattr(review_routes, "_current_groups", lambda _c: groups)
+    asked = {"scope": "selected_groups", "group_ids": ["one"], "policy_id": "smart"}
+    impact = client.post("/api/review/policy/preview", json=asked).json()
+    assert impact["matched_groups"] == 1
+
+    for other in (
+        {"group_ids": ["one", "two"]},
+        {"policy_id": "newest"},
+        {"preferred_roots": ["archive"]},
+        {"scope": "all_unresolved_exact"},
+        {"plan_id": "beta"},
+    ):
+        refused = client.post("/api/review/policy/apply", json={**asked, **other, "impact": impact})
+        assert refused.status_code == 409, other
+    invented = {**impact, "quarantine_bytes": 0, "matched_members": 0}
+    refused = client.post("/api/review/policy/apply", json={**asked, "impact": invented})
+    assert refused.status_code == 409
+    twice = {**asked, "group_ids": ["one", "one"], "impact": impact}
+    assert client.post("/api/review/policy/apply", json=twice).json() == {"applied_groups": 1}
 
 
 class TestPolicyPreviewFailures:

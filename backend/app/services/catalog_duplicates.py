@@ -14,13 +14,17 @@ reports degraded selectivity and scans, instead of quietly missing pairs.
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
-from app.core.catalog_schema import FINGERPRINT_VERSION
+from app.core.catalog_schema import FINGERPRINT_VERSION, HASH_EXTRACTOR_VERSION
 from app.core.logging_config import get_logger
-from app.services.catalog import FileRecord, MediaCatalog, _to_record
+from app.services.catalog import (
+    FileRecord,
+    MediaCatalog,
+    _to_record,
+)
 
 if TYPE_CHECKING:
     from app.services.duplicate_service import DuplicateRegistry
@@ -133,6 +137,74 @@ class LookupTelemetry:
     #: against it are not trustworthy. A correctness signal.
     signature_malformed: bool = False
     notes: list[str] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class SignatureEntry:
+    """One file's signature, and its content hash while that is still current."""
+
+    file_id: int
+    value: str
+    sha256: str | None
+
+
+class SignaturePool:
+    """Every signature of one kind in memory, to compare all of them with each other.
+
+    One database query per file is fine for a question about one file. Grouping a
+    library asks it for every file, and a loose threshold makes each of those
+    queries read the whole table. A signature takes a few dozen bytes, so 100,000
+    of them are a small price.
+    """
+
+    def __init__(self, entries: Iterable[SignatureEntry]) -> None:
+        self.entries = list(entries)
+        self._bits: dict[int, int] = {}
+        self._bands: dict[tuple[int, str], list[int]] = {}
+        self._by_width: dict[int, list[int]] = {}
+        self._packed: dict[int, Any] = {}
+        for position, entry in enumerate(self.entries):
+            try:
+                self._bits[position] = int(entry.value, 16)
+            except ValueError:
+                continue
+            self._by_width.setdefault(len(entry.value), []).append(position)
+            for band in enumerate(_bands(entry.value)):
+                self._bands.setdefault(band, []).append(position)
+
+    def within(self, position: int, max_distance: int) -> list[tuple[int, int]]:
+        """(position, distance) of every entry this close, oldest file first."""
+        bits = self._bits.get(position)
+        if bits is None:
+            return []
+        value = self.entries[position].value
+        bands = _bands(value)
+        if bands and max_distance < SIGNATURE_BANDS:
+            possible = {other for band in enumerate(bands) for other in self._bands[band]}
+            distances = (
+                (other, (bits ^ self._bits[other]).bit_count())
+                for other in sorted(possible)
+                if len(self.entries[other].value) == len(value)
+            )
+            return [item for item in distances if item[1] <= max_distance]
+        return self._compare_all(bits, len(value), max_distance)
+
+    def _compare_all(self, bits: int, width: int, max_distance: int) -> list[tuple[int, int]]:
+        import numpy as np
+
+        size = (width + 1) // 2
+        positions = self._by_width[width]
+        packed = self._packed.get(width)
+        if packed is None:
+            joined = b"".join(self._bits[position].to_bytes(size) for position in positions)
+            packed = np.frombuffer(joined, dtype=np.uint8).reshape(len(positions), size)
+            self._packed[width] = packed
+        anchor = np.frombuffer(bits.to_bytes(size), dtype=np.uint8)
+        distances = np.bitwise_count(packed ^ anchor).sum(axis=1, dtype=np.int64)
+        return [
+            (positions[found], int(distances[found]))
+            for found in np.flatnonzero(distances <= max_distance)
+        ]
 
 
 class CatalogDuplicateIndex:
@@ -331,6 +403,45 @@ class CatalogDuplicateIndex:
         telemetry.candidates_returned = len(results)
         return results
 
+    def signature_pool(self, kind: str, roles: Sequence[RootRole]) -> SignaturePool:
+        """Every current signature at once, for a caller that compares all of them."""
+        placeholders = ",".join("?" for _ in roles) or "''"
+        rows = self.catalog._connection.execute(  # noqa: SLF001
+            f"""
+            SELECT f.file_id, s.value, h.sha256
+              FROM signatures s
+              JOIN files f ON f.file_id = s.file_id
+              JOIN roots r ON r.root_id = f.root_id
+              LEFT JOIN file_hashes h ON h.file_id = f.file_id
+                   AND h.fingerprint = f.fingerprint AND h.extractor_version = ?
+             WHERE s.kind = ?
+               AND s.fingerprint = f.fingerprint
+               AND f.fingerprint_version = ?
+               AND f.missing_since_generation IS NULL
+               AND (f.unit_id IS NULL OR f.unit_primary = 1)
+               AND r.role IN ({placeholders})
+             ORDER BY f.file_id
+            """,
+            (HASH_EXTRACTOR_VERSION, kind, FINGERPRINT_VERSION, *roles),
+        )
+        return SignaturePool(
+            SignatureEntry(int(row["file_id"]), str(row["value"]), row["sha256"]) for row in rows
+        )
+
+    def candidate(self, entry: SignatureEntry, distance: int) -> DuplicateCandidate:
+        """The full record behind one entry of a signature pool."""
+        row = self.catalog._connection.execute(  # noqa: SLF001
+            "SELECT f.*, r.role FROM files f JOIN roots r ON r.root_id = f.root_id "
+            "WHERE f.file_id = ?",
+            (entry.file_id,),
+        ).fetchone()
+        return DuplicateCandidate(
+            record=_to_record(row),
+            role=str(row["role"]),  # type: ignore[arg-type]
+            signature=entry.value,
+            distance=distance,
+        )
+
     def _band_rows(
         self,
         bands: Sequence[str],
@@ -366,7 +477,9 @@ class CatalogDuplicateIndex:
             WITH candidates(file_id) AS ({candidate_query})
             SELECT f.*, r.role, s.value
               FROM candidates c
-              JOIN signatures s ON s.file_id = c.file_id AND s.kind = ?
+              -- CROSS JOIN keeps this order. Left to itself SQLite reads every
+              -- signature and looks each one up among the few candidates.
+              CROSS JOIN signatures s ON s.file_id = c.file_id AND s.kind = ?
               JOIN files f ON f.file_id = c.file_id
               JOIN roots r ON r.root_id = f.root_id
              ORDER BY f.file_id

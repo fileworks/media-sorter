@@ -470,7 +470,7 @@ test.describe("later stages", () => {
     await expectDetailFact(detail, "Resolution", "unknown");
     await expectDetailFact(detail, "Goes to", /stays in its folder/i);
     await expectDetailFact(detail, "Planned result", "Could not be read");
-    await expectDetailFact(detail, "Protection", "Input — eligible for planned action");
+    await expectDetailFact(detail, "Protection", "None, handled as planned");
     await expect(detail.getByText("No preview for this file")).toBeVisible();
     await closeDetail(page);
 
@@ -482,7 +482,7 @@ test.describe("later stages", () => {
       detail = await openDetail(page, fixture.name);
       await expectDetailFact(detail, "File type", fixture.type);
       await expectDetailFact(detail, "Resolution", "3024 × 4032");
-      await expectDetailFact(detail, "Protection", "Input — eligible for planned action");
+      await expectDetailFact(detail, "Protection", "None, handled as planned");
       await closeDetail(page);
     }
 
@@ -491,7 +491,7 @@ test.describe("later stages", () => {
     await expectDetailFact(detail, "Resolution", "unknown");
     await expectDetailFact(detail, "Duration", "unknown");
     await expectDetailFact(detail, "Video codec", "unknown");
-    await expectDetailFact(detail, "Protection", "Input — eligible for planned action");
+    await expectDetailFact(detail, "Protection", "None, handled as planned");
     await expect(
       detail
         .getByLabel("synthetic.mp4")

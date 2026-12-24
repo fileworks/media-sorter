@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { fileLine, isReadable, matchesLog, runLine } from "@/lib/runLog";
+import { fileLine, isReadable, matchesLog, recordNote, runLine } from "@/lib/runLog";
 import type { LogEntry } from "@/types/api";
 
 const entry = (
@@ -36,5 +36,67 @@ describe("the live log", () => {
     const file = entry("run.file", { status: "success", source: "/in/Lake.jpg" });
     expect(matchesLog(file, "lake")).toBe(true);
     expect(matchesLog(file, "beach")).toBe(false);
+  });
+});
+
+describe("what the backend writes about a file", () => {
+  const note = (text: string) =>
+    recordNote(text, (key, params) => [key, ...Object.values(params ?? {})].join("|"));
+
+  // The backend's own files, so a reworded sentence there fails here instead of
+  // quietly appearing in English again.
+  const backend = Object.values(
+    import.meta.glob("../../../../backend/app/**/*.py", {
+      query: "?raw",
+      import: "default",
+      eager: true,
+    }) as Record<string, string>,
+  )
+    .join("\n")
+    .replace(/"\s*\n\s*f?"/g, "");
+
+  it.each([
+    ["A planned source changed after preview; generate preview again.", "report.note.changed"],
+    ["A planned source changed size after preview; generate preview again.", "report.note.changed"],
+    [
+      "The final destination differs from the reviewed plan; generate preview again.",
+      "report.note.changed",
+    ],
+    [
+      "This file was added after the preview and stays where it is; generate preview again to include it.",
+      "report.note.added",
+    ],
+    [
+      "The file this one is a copy of could not be kept, so this one stays where it is.",
+      "report.note.keeperMissing",
+    ],
+    ["Companion intentionally left in source; unit split.", "report.note.companionLeft"],
+    [
+      "The main file is already in the library but this companion is not; preview again to add it.",
+      "report.note.companionNew",
+    ],
+    [
+      "The primary or an earlier unit member did not commit.",
+      "report.note.companionWithoutPrimary",
+    ],
+    ["The wrong date inside this file could not be corrected.", "report.note.dateNotCorrected"],
+  ])("translates %s", (text, key) => {
+    expect(backend).toContain(text);
+    expect(note(text)).toBe(key);
+  });
+
+  it("carries the measured values over and leaves an unexpected note alone", () => {
+    expect(
+      note(
+        "The destination is verified but the source could not be removed. The source was retained; review the unresolved integrity action.",
+      ),
+    ).toBe("report.note.sourceNotRemoved");
+    expect(note("Suspicious EXIF: Year 2099 is in the future")).toBe("report.note.oddYear|2099");
+    expect(note("file size 16B below floor (8KB)")).toBe("report.note.junkSize|8");
+    expect(note("resolution 60x40 below floor (64px shorter side)")).toBe(
+      "report.note.junkResolution|60x40|64",
+    );
+    expect(note("filename matches junk pattern 'thumb*'")).toBe("report.note.junkName|thumb*");
+    expect(note("[Errno 28] No space left on device")).toBe("[Errno 28] No space left on device");
   });
 });

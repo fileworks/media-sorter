@@ -9,7 +9,7 @@ import shutil
 import sqlite3
 import tempfile
 import time
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import replace
 from datetime import date
 from pathlib import Path
@@ -31,6 +31,7 @@ from app.core.sort_plan import (
     PLANNED_QUARANTINE_STATUSES,
     FrozenSortPlan,
     build_frozen_sort_plan,
+    reviewed_identity,
 )
 from app.services.ai.ai_tagging_service import AITaggingService
 from app.services.ai.category_classifier_service import CategoryClassifierService, CategoryResult
@@ -175,8 +176,10 @@ class PreviewService:
         category_classifier_service: CategoryClassifierService | None = None,
         plan_store: PlanStore | None = None,
         ai_tagging_service: AITaggingService | None = None,
+        origin_of: Callable[[Path], str | None] = lambda _placement: None,
     ) -> None:
         self._fs = filesystem_service
+        self._origin_of = origin_of
         self._ai = ai_tagging_service
         self._extraction = extraction_service
         self._rules = rule_engine_service
@@ -189,7 +192,7 @@ class PreviewService:
         # In-memory for the current process, *and* on disk. The dictionary was
         # the only home, so a backend restart discarded every reviewed plan
         # while the sort route still accepted a start without one.
-        self._plans: dict[str, FrozenSortPlan] = {}
+        self._plans: dict[str, StoredPlan] = {}
         self._plan_store = plan_store or store_for_state_root(resolve_app_paths().data_dir)
 
     def latest_outcomes(self, paths: list[str]) -> tuple[str | None, list[dict[str, Any]]]:
@@ -220,7 +223,8 @@ class PreviewService:
         """
         remembered = self._plans.get(plan_id)
         if remembered is not None:
-            return remembered
+            remembered.require_current()
+            return remembered.plan
         try:
             return self._plan_store.load(plan_id).plan
         except InvalidPlanStoreError:
@@ -517,6 +521,12 @@ class PreviewService:
                     "after conversion."
                 )
                 stats["conversion_companion_warnings"] += 1
+            companion_identity: dict[Path, dict[str, Any]] = {}
+            for member in unit.companions:
+                with contextlib.suppress(OSError):
+                    companion_identity[member.path] = await asyncio.to_thread(
+                        reviewed_identity, member.path
+                    )
             coverage: dict[Path, CompanionCoverage] = {}
             if (
                 item["status"] == "already_in_destination"
@@ -533,6 +543,7 @@ class PreviewService:
                     ),
                     source_root=root_of.get(unit.primary, source_root),
                     destination_root=dest_root,
+                    origin_of=self._origin_of,
                 )
             for member in unit.companions:
                 destination: str | None = None
@@ -570,6 +581,7 @@ class PreviewService:
                     )
                 companions.append(
                     {
+                        **companion_identity.get(member.path, {}),
                         "source": str(member.path),
                         "destination": destination,
                         "role": member.companion_role,
@@ -665,7 +677,6 @@ class PreviewService:
         # identifier can therefore never silently select an older set of
         # consequences. The store keeps it across a restart, where the same rule
         # is enforced by the plan's own expiry rather than by this dictionary.
-        self._plans = {plan.plan_id: plan}
         result = {
             "config_fingerprint": fingerprint,
             "excluded_roots": list(scope.excluded_paths),
@@ -690,7 +701,12 @@ class PreviewService:
         # the exact evidence Review rendered. Keeping both in one atomic
         # envelope avoids storing a potentially large library in localStorage
         # and lets a backend restart restore the same reviewed screen.
-        self._plan_store.save(plan, preview_result=result)
+        stored = self._plan_store.save(plan, preview_result=result)
+        self._plans = {plan.plan_id: replace(stored, preview_result=None)}
+        try:
+            self._plan_store.purge_expired()
+        except OSError as exc:
+            logger.warning("Old plans could not be removed", error=str(exc))
         return result
 
     # ------------------------------------------------------------------ #
@@ -751,6 +767,14 @@ class PreviewService:
             # exactly why it must not invent one.
             file_size = None
             file_modified = None
+        # Noted before anything is read from the file. An exact check reads the
+        # whole content itself and brings the digest along.
+        identity: dict[str, Any] = {}
+        with contextlib.suppress(OSError):
+            identity = reviewed_identity(
+                file_path,
+                digest=not (config.remove_duplicates and config.duplicate_exact_enabled),
+            )
 
         # Classify cheaply up front, but defer the outcome until after duplicate
         # identity. A junk/thumbnail file may be the kept member of a set; its
@@ -850,6 +874,10 @@ class PreviewService:
                 destination_registry=dest_registry,
                 cancel_token=cancel_token,
             )
+            if identity and match.content_sha256 is None and identity["content_sha256"] is None:
+                # The exact check could not say what it read.
+                with contextlib.suppress(OSError):
+                    identity["content_sha256"] = reviewed_identity(file_path)["content_sha256"]
         dup_evaluation = match.evaluation
         dup_unknown_reason = match.unknown_reason
 
@@ -1048,6 +1076,8 @@ class PreviewService:
             "source": str(file_path),
             "destination": dest,
             "ai_tags": ai_tags,
+            **identity,
+            "content_sha256": match.content_sha256 or identity.get("content_sha256"),
             "extracted_date": str(extracted_date) if extracted_date else None,
             "metadata_source": source,
             "tags": tags,

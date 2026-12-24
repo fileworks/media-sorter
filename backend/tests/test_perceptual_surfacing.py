@@ -109,7 +109,7 @@ def _similar_page(media: Path, kind: str = "similar") -> Any:
     have measured a state the product never asks for.
     """
     return review_routes._list_groups(  # noqa: SLF001 - the review surface itself
-        object(), _configured(media), kind, 50, DEFAULT_SIMILAR_DISTANCE, [], None
+        object(), _configured(media), kind, 50, None, [], None
     )
 
 

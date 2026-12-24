@@ -8,6 +8,7 @@ import {
   withKeepAll,
   withKeeper,
   withKeepers,
+  withManyKeptWhole,
   decisionFits,
   type DecisionSet,
   type DuplicateDecision,
@@ -109,6 +110,8 @@ export function useReviewSurface(
   recoveredState: PlanReviewState | null = null,
   recoveredStateSaved = true,
   carry?: ReviewCarry,
+  /** Told how the last save ended when the screen was left before it did. */
+  onSavedAfterLeaving?: (state: PlanReviewState, error: string | null) => void,
 ) {
   const [initialState] = useState<PlanReviewState | null>(() =>
     recoveredState?.config_fingerprint === result.config_fingerprint ? recoveredState : null,
@@ -190,6 +193,8 @@ export function useReviewSurface(
     mutationFn: (state: PlanReviewState) => api.savePlanReviewState(result.plan_id, state),
   });
 
+  const savedAfterLeavingRef = useRef(onSavedAfterLeaving);
+  savedAfterLeavingRef.current = onSavedAfterLeaving;
   useEffect(() => {
     // React StrictMode intentionally runs mount cleanup/setup twice in
     // development. Re-arm the guard on every setup; otherwise the first
@@ -201,9 +206,20 @@ export function useReviewSurface(
       // a save. The per-plan mutation scope orders it before a remounted
       // screen's writes; a late old response cannot overwrite a new choice.
       const desired = desiredStateRef.current;
-      if (desired !== null && desired.fingerprint !== savedFingerprintRef.current) {
-        void saveState(desired.state).catch(() => undefined);
-      }
+      if (desired === null) return;
+      const saved =
+        desired.fingerprint === savedFingerprintRef.current
+          ? Promise.resolve()
+          : saveState(desired.state);
+      // Nobody is left here to report it, and Execute waits for the answer.
+      saved.then(
+        () => savedAfterLeavingRef.current?.(desired.state, null),
+        (cause: unknown) =>
+          savedAfterLeavingRef.current?.(
+            desired.state,
+            cause instanceof Error ? cause.message : String(cause),
+          ),
+      );
     };
   }, [saveState]);
 
@@ -362,7 +378,7 @@ export function useReviewSurface(
     retry: false,
   });
   const rows = useMemo(
-    () => toReviewRows(result, stacks, decisions, recommendations, placements.data ?? []),
+    () => toReviewRows(result, stacks, decisions, recommendations, placements.data),
     [decisions, recommendations, result, stacks, placements.data],
   );
 
@@ -574,7 +590,7 @@ export function useReviewSurface(
   const markNotDuplicates = useCallback(
     (groupId: string) => {
       if (protectedSetIds.has(groupId)) return;
-      setDecisions((current) => withKeepAll(current, liveSets, [groupId]));
+      setDecisions((current) => withKeepAll(current, liveSets, groupId));
     },
     [liveSets, protectedSetIds],
   );
@@ -582,7 +598,7 @@ export function useReviewSurface(
   const markManyNotDuplicates = useCallback(
     (groupIds: readonly string[]) => {
       const editable = groupIds.filter((groupId) => !protectedSetIds.has(groupId));
-      setDecisions((current) => withKeepAll(current, liveSets, editable));
+      setDecisions((current) => withManyKeptWhole(current, liveSets, editable));
     },
     [liveSets, protectedSetIds],
   );

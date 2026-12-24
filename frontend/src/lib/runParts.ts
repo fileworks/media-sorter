@@ -38,10 +38,12 @@ function parts(counts: Counts): RunPart[] {
 /**
  * Counted from the file records wherever there are any, so a number and the
  * list it opens cannot disagree; the summary answers for runs without records.
+ * `shown` narrows the count to the records a filter leaves.
  */
 export function reportParts(
   summary: OperationReport["summary"],
   files: readonly { status: string }[],
+  shown: readonly { status: string }[] = files,
 ): RunPart[] {
   const counted = parts({
     sorted: summary.sorted,
@@ -55,7 +57,7 @@ export function reportParts(
   });
   if (files.length === 0) return counted;
   const rows = new Map<string, number>();
-  for (const file of files) {
+  for (const file of shown) {
     const tab = reportTabForStatus(file.status);
     if (tab !== null) rows.set(tab, (rows.get(tab) ?? 0) + 1);
   }

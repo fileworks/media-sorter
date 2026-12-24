@@ -23,6 +23,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
+from pydantic import ValidationError
+
 from app.core.duplicate_plans import (
     BulkImpact,
     BulkScopeId,
@@ -57,6 +59,9 @@ def validate_plan_id(plan_id: str) -> str:
         )
     return plan_id
 
+
+#: A callable that names one policy's decisions for a group, or None if it has none.
+PolicyProposer = Callable[[DuplicateGroup], "Sequence[Decision] | None"]
 
 #: A callable that applies one policy to one group, returning whether it decided.
 PolicyApplier = Callable[["ReviewPlan", DuplicateGroup], bool]
@@ -136,53 +141,30 @@ class ReviewPlan:
         source: Literal["policy", "user"] = "user",
         reason: str = "",
     ) -> GroupPlan:
-        """Record one decision, refusing anything a reference member cannot have.
+        """Record one decision about one member."""
+        decision = Decision(member_id=member_id, action=action, source=source, reason=reason)
+        return self.decide_all(group_id, (decision,))
+
+    def decide_all(self, group_id: str, decisions: Sequence[Decision]) -> GroupPlan:
+        """Record one command, which can decide several members at once.
 
         This is the choke point every edit path goes through — including the API
-        — so a handcrafted request cannot route around it.
+        — so a handcrafted request cannot route around it. Only the finished
+        command has to make sense, so the order of its members does not matter.
         """
         group = self.group(group_id)
-        member = self._member(group, member_id)
-        if member.protected and action != "keep":
-            raise ReferenceImmutableError("Reference folders are compared against, never changed.")
-        if group.kind == "exact" and action == "keep_additional":
-            raise PlanError("additional keeps are a similar-group concept")
-        if group.kind == "similar" and action == "replace_keeper":
-            raise PlanError("similar groups choose a representative, not a keeper")
-
+        for decision in decisions:
+            member = self._member(group, decision.member_id)
+            if member.protected and decision.action != "keep":
+                raise ReferenceImmutableError(
+                    "Reference folders are compared against, never changed."
+                )
+            if group.kind == "exact" and decision.action == "keep_additional":
+                raise PlanError("additional keeps are a similar-group concept")
+            if group.kind == "similar" and decision.action == "replace_keeper":
+                raise PlanError("similar groups choose a representative, not a keeper")
         plan = self.groups.get(group_id) or self.register(group)
-        decisions = tuple(item for item in plan.decisions if item.member_id != member_id) + (
-            Decision(member_id=member_id, action=action, source=source, reason=reason),
-        )
-
-        keeper = plan.keeper_member_id
-        additional = list(plan.additional_keeps)
-        if action in {"keep", "replace_keeper"} and group.kind == "exact":
-            keeper = member_id
-            # Replacing the keeper recalculates the rest of the group: whatever
-            # the previous keeper was, it is now an ordinary member again.
-            decisions = _recalculated(decisions, group, keeper)
-        elif action == "keep" and group.kind == "similar" or action == "keep_additional":
-            if member_id not in additional:
-                additional.append(member_id)
-        elif action in {"quarantine", "skip"}:
-            if member_id in additional:
-                additional.remove(member_id)
-            if keeper == member_id:
-                keeper = None
-
-        updated = GroupPlan(
-            group_id=group_id,
-            kind=group.kind,
-            state="reviewed",
-            decisions=decisions,
-            outcomes=(),
-            keeper_member_id=keeper,
-            additional_keeps=tuple(additional) if group.kind == "similar" else (),
-            updated_at=utc_now(),
-        )
-        self.groups[group_id] = self.resolve(updated)
-        return self.groups[group_id]
+        return self._replay(group, (*_history_of(plan), tuple(decisions)))
 
     def quarantine_all_except(self, group_id: str, keep_member_ids: Sequence[str]) -> GroupPlan:
         """The explicit all-except command, previewed before it is applied.
@@ -192,29 +174,80 @@ class ReviewPlan:
         """
         group = self.group(group_id)
         keeps = set(keep_member_ids)
-        for member in group.members:
-            if member.protected:
-                continue
-            action: DecisionAction = "keep" if member.member_id in keeps else "quarantine"
-            self.decide(group_id, member.member_id, action, reason="quarantine all except selected")
-        return self.groups[group_id]
+        for member_id in keeps:
+            self._member(group, member_id)
+        if group.kind == "exact":
+            # A reference stays whatever is decided, so it can be the kept copy.
+            if not keeps:
+                keeps = {member.member_id for member in group.members if member.protected}
+                keeps = set(sorted(keeps)[:1])
+            if len(keeps) != 1:
+                raise PlanError("choose exactly one copy to keep")
+        return self.decide_all(
+            group_id,
+            [
+                Decision(
+                    member_id=member.member_id,
+                    action="keep" if member.member_id in keeps else "quarantine",
+                    source="user",
+                    reason="quarantine all except selected",
+                )
+                for member in group.members
+                if member.member_id in keeps or not member.protected
+            ],
+        )
 
     def undo_last(self, group_id: str) -> GroupPlan:
-        """Drop the most recent decision in a group and re-resolve."""
+        """Take back the most recent command in a group."""
         plan = self.groups.get(group_id)
-        if plan is None or not plan.decisions:
+        history = () if plan is None else _history_of(plan)
+        if not history:
             raise PlanError("there is nothing to undo in this group")
-        remaining = plan.decisions[:-1]
-        rebuilt = GroupPlan(
-            group_id=group_id,
-            kind=plan.kind,
-            state="reviewed" if remaining else "unresolved",
-            decisions=remaining,
-            keeper_member_id=_keeper_from(remaining, self.group(group_id)),
-            additional_keeps=plan.additional_keeps if plan.kind == "similar" else (),
-        )
-        self.groups[group_id] = self.resolve(rebuilt)
-        return self.groups[group_id]
+        return self._replay(self.group(group_id), history[:-1])
+
+    def _replay(
+        self, group: DuplicateGroup, history: tuple[tuple[Decision, ...], ...]
+    ) -> GroupPlan:
+        """Derive the state of a group from its commands alone."""
+        decisions: tuple[Decision, ...] = ()
+        keeper: str | None = None
+        additional: list[str] = []
+        for decision in (item for command in history for item in command):
+            member_id, action = decision.member_id, decision.action
+            decisions = (
+                *(item for item in decisions if item.member_id != member_id),
+                decision,
+            )
+            if action in {"keep", "replace_keeper"} and group.kind == "exact":
+                keeper = member_id
+                # Replacing the keeper recalculates the rest of the group: whatever
+                # the previous keeper was, it is now an ordinary member again.
+                decisions = _recalculated(decisions, group, keeper)
+            elif action in {"keep", "keep_additional"}:
+                if group.kind == "similar" and member_id not in additional:
+                    additional.append(member_id)
+            else:
+                if member_id in additional:
+                    additional.remove(member_id)
+                if keeper == member_id:
+                    keeper = None
+        try:
+            resolved = self.resolve(
+                GroupPlan(
+                    group_id=group.group_id,
+                    kind=group.kind,
+                    state="reviewed" if history else "unresolved",
+                    decisions=decisions,
+                    keeper_member_id=keeper,
+                    additional_keeps=tuple(additional),
+                    history=history,
+                    updated_at=utc_now(),
+                )
+            )
+        except ValidationError as exc:
+            raise PlanError("choose the copy to keep first") from exc
+        self.groups[group.group_id] = resolved
+        return resolved
 
     # -------------------------------------------------------------- #
     # Resolution                                                      #
@@ -243,6 +276,7 @@ class ReviewPlan:
             outcomes=tuple(outcomes),
             keeper_member_id=plan.keeper_member_id,
             additional_keeps=plan.additional_keeps,
+            history=plan.history,
             stale_reason=plan.stale_reason,
             updated_at=plan.updated_at,
         )
@@ -258,11 +292,16 @@ class ReviewPlan:
     def preview_bulk(
         self,
         scope: BulkScopeId,
+        propose: PolicyProposer,
         *,
         group_ids: Sequence[str] = (),
         filter_key: str = "",
     ) -> BulkImpact:
-        """Compute what a bulk command would touch, without touching anything."""
+        """Compute what a bulk command would touch, without touching anything.
+
+        ``propose`` is the policy that will be applied, so the totals describe its
+        real decisions.
+        """
         candidates = self._scope_groups(scope, group_ids)
         matched_groups = 0
         matched_members = 0
@@ -282,13 +321,15 @@ class ReviewPlan:
                     "an exact-match policy"
                 )
                 continue
-            mutable = group.mutable_members
-            if len(mutable) < 2 and not group.has_protected_member:
-                skipped.append(f"{group.group_id}: nothing to act on")
+            decisions = propose(group)
+            if decisions is None:
+                skipped.append(f"{group.group_id}: this policy cannot decide it")
                 continue
             matched_groups += 1
-            # Everything except the eventual keeper is a candidate for quarantine.
-            for member in mutable[1:]:
+            for decision in decisions:
+                if decision.action != "quarantine":
+                    continue
+                member = self._member(group, decision.member_id)
                 matched_members += 1
                 quarantine_bytes += member.facts.size_bytes
                 if member.role == "input" and self.transfer_mode == "copy":
@@ -539,11 +580,9 @@ def _recalculated(
     return tuple(rebuilt)
 
 
-def _keeper_from(decisions: Sequence[Decision], group: DuplicateGroup) -> str | None:
-    for decision in reversed(decisions):
-        if decision.action in {"keep", "replace_keeper"} and group.kind == "exact":
-            return decision.member_id
-    return None
+def _history_of(plan: GroupPlan) -> tuple[tuple[Decision, ...], ...]:
+    """The commands behind a plan; one per decision where none were recorded."""
+    return plan.history or tuple((decision,) for decision in plan.decisions)
 
 
 def _outcome_for(

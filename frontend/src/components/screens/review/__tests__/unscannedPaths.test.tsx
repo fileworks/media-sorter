@@ -35,6 +35,12 @@ describe("paths a scan could not reach", () => {
     expect(screen.getByText("Link into another folder of this library")).toBeTruthy();
   });
 
+  it("explains a folder behind a path Windows cannot open", () => {
+    const path = `D:\\in\\${"long folder name\\".repeat(16)}x`;
+    renderPlan({ issues: [{ path, error_class: "FileNotFoundError", message: "" }] });
+    expect(screen.getByText(/too long for Windows/)).toBeTruthy();
+  });
+
   it("says nothing when the scan reached everything", () => {
     renderPlan({});
     expect(screen.queryByText(/not scanned/)).toBeNull();

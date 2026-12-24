@@ -226,66 +226,230 @@ def test_analysis_command_surfaces_actionable_source_failure() -> None:
     assert "SOURCE_UNAVAILABLE" in result.output
 
 
-class TestLiveSortHandshake:
-    """C-03 at the CLI boundary.
-
-    `mediasort sort start` sent `{"dry_run": false}` and nothing else. It was
-    the one entry point that could mutate a whole library with no reviewed plan
-    behind it — the interface offered no way to produce one. It now runs the
-    preview itself and hands the resulting plan to the sort.
-    """
-
-    def _client(self) -> MagicMock:
+class _FakeBackend:
+    def _client(self, **preview: Any) -> MagicMock:
         client = MagicMock(spec=APIClient)
         client.start_preview.return_value = "preview-task"
-        client.get_preview_progress.return_value = {"status": "completed"}
-        client.reviewed_plan_id.return_value = "plan-abc"
+        client.get_preview_progress.return_value = {
+            "status": "completed",
+            "result": {"plan_id": "plan-abc", "stats": {"total": 3}},
+        } | preview
         client.start_sorting.return_value = "sort-task"
         return client
 
-    def _invoke(self, client: MagicMock, *args: str) -> Any:
+    def _invoke(self, client: MagicMock, *args: str, answer: str | None = None) -> Any:
         # The group callback builds its own `APIClient`, so the constructor is
         # what has to be replaced — passing `obj=` would be overwritten.
         with patch("cli.main.APIClient", return_value=client):
-            return CliRunner().invoke(cli, ["sort", "start", *args])
+            return CliRunner().invoke(cli, list(args), input=answer)
 
-    def test_a_live_start_previews_first_and_passes_the_plan(self) -> None:
-        client = self._client()
 
-        result = self._invoke(client)
+class TestLiveSortHandshake(_FakeBackend):
+    """A live run executes a plan somebody has seen.
+
+    `sort start` used to calculate a plan of its own and call it reviewed, so files
+    added after the documented `preview` step were sorted without anybody seeing them.
+    """
+
+    def test_preview_names_the_plan_that_can_be_run(self) -> None:
+        result = self._invoke(self._client(), "preview")
 
         assert result.exit_code == 0, result.output
-        client.start_preview.assert_called_once()
+        assert "sort start --plan plan-abc" in result.output
+
+    def test_the_reviewed_plan_runs_without_a_new_preview(self) -> None:
+        client = self._client()
+
+        result = self._invoke(client, "sort", "start", "--plan", "plan-seen")
+
+        assert result.exit_code == 0, result.output
+        client.start_preview.assert_not_called()
+        client.start_sorting.assert_called_once_with(dry_run=False, plan_id="plan-seen")
+
+    @pytest.mark.parametrize(("args", "answer"), [((), "y\n"), (("--yes",), None)])
+    def test_a_new_plan_is_shown_and_confirmed(
+        self, args: tuple[str, ...], answer: str | None
+    ) -> None:
+        client = self._client()
+
+        result = self._invoke(client, "sort", "start", *args, answer=answer)
+
+        assert result.exit_code == 0, result.output
+        assert "Total files:   3" in result.output
         client.start_sorting.assert_called_once_with(dry_run=False, plan_id="plan-abc")
-        assert "plan-abc" in result.output
+
+    @pytest.mark.parametrize("answer", ["n\n", ""])
+    def test_no_answer_or_a_refusal_starts_nothing(self, answer: str) -> None:
+        client = self._client()
+
+        result = self._invoke(client, "sort", "start", answer=answer)
+
+        assert result.exit_code == 1
+        assert "--plan plan-abc" in result.output
+        client.start_sorting.assert_not_called()
+
+    def test_an_interrupted_preview_is_cancelled_and_starts_nothing(self) -> None:
+        client = self._client()
+        client.start_preview.return_value = "preview-task"
+        client.get_preview_progress.side_effect = KeyboardInterrupt
+
+        result = self._invoke(client, "sort", "start")
+
+        assert result.exit_code == 1
+        client.cancel_preview.assert_called_once_with("preview-task")
+        client.start_sorting.assert_not_called()
 
     def test_a_dry_run_needs_no_preview(self) -> None:
         """A preview mutates nothing, so requiring a plan for it would be circular."""
         client = self._client()
 
-        result = self._invoke(client, "--dry-run")
+        result = self._invoke(client, "sort", "start", "--dry-run")
 
         assert result.exit_code == 0, result.output
         client.start_preview.assert_not_called()
         client.start_sorting.assert_called_once_with(dry_run=True, plan_id=None)
 
-    def test_a_preview_that_yields_no_plan_starts_nothing(self) -> None:
+    def test_a_dry_run_refuses_a_plan(self) -> None:
         client = self._client()
-        client.reviewed_plan_id.return_value = None
 
-        result = self._invoke(client)
+        result = self._invoke(client, "sort", "start", "--dry-run", "--plan", "x")
+
+        assert result.exit_code == 2
+        client.start_sorting.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "preview",
+        [{"result": {}}, {"status": "failed", "error": "disk gone"}, {"status": "cancelled"}],
+    )
+    def test_a_preview_without_a_plan_starts_nothing(self, preview: dict[str, Any]) -> None:
+        client = self._client(**preview)
+
+        result = self._invoke(client, "sort", "start", "--yes")
 
         assert result.exit_code == 1
         client.start_sorting.assert_not_called()
 
-    def test_a_failed_preview_starts_nothing(self) -> None:
+    @pytest.mark.parametrize(
+        "report",
+        [
+            {"failed": 0, "outcome": "partial", "incomplete_units": 1},
+            {"failed": 0, "outcome": "completed_with_warnings", "partial": True},
+            {"failed": 0, "outcome": "completed_with_warnings", "uncovered_companions": 1},
+            {"failed": 0, "outcome": "completed_with_warnings", "unmatched_companions": 1},
+        ],
+    )
+    def test_a_run_that_left_something_behind_is_not_a_success(
+        self, report: dict[str, Any]
+    ) -> None:
         client = self._client()
-        client.get_preview_progress.return_value = {"status": "failed", "error": "disk gone"}
+        client.get_sorting_progress.return_value = {"status": "completed"}
+        client.get_sorting_report.return_value = report
 
-        result = self._invoke(client)
+        result = self._invoke(client, "sort", "start", "--plan", "p", "--watch")
 
-        assert result.exit_code == 1
-        client.start_sorting.assert_not_called()
+        assert result.exit_code == 1, result.output
+        assert "successfully" not in result.output
+
+    @pytest.mark.parametrize(
+        ("status", "failed", "code"),
+        [
+            ("completed", 0, 0),
+            ("completed", 2, 1),
+            ("cancelled", 0, 1),
+            ("failed", 0, 1),
+        ],
+    )
+    def test_the_exit_code_tells_whether_every_file_was_handled(
+        self, status: str, failed: int, code: int
+    ) -> None:
+        client = self._client()
+        client.get_sorting_progress.return_value = {"status": status}
+        client.get_sorting_report.return_value = {"failed": failed}
+
+        result = self._invoke(client, "sort", "start", "--plan", "p", "--watch")
+
+        assert result.exit_code == code, result.output
+        assert (f"Failed:         {failed}" in result.output) == (status == "completed")
+
+
+class TestSmallCommands(_FakeBackend):
+    def test_the_preview_names_extra_copies_and_what_happens_to_the_originals(self) -> None:
+        items = [
+            {"source": f"/in/{number}.jpg", "destination": f"/out/{number}.jpg", "status": "sort"}
+            for number in range(25)
+        ]
+        items[0] |= {"status": "duplicate", "duplicate_of": "/in/1.jpg"}
+        result = {"stats": {"will_skip_duplicate": 1}, "items": items}
+        result["impact"] = {"source_mutations": 25}
+        client = self._client(result=result)
+
+        short = self._invoke(client, "preview").output
+        assert "Extra copies:  1" in short
+        assert "as a copy of /in/1.jpg" in short
+        assert "are removed" in short
+        assert "/in/24.jpg" not in short
+        assert "/in/24.jpg" in self._invoke(client, "preview", "--all").output
+
+    @pytest.mark.parametrize("move", [False, True])
+    def test_the_preview_names_every_companion(self, move: bool) -> None:
+        companions = [
+            {"source": "/in/a.xmp", "destination": "/out/a.xmp"},
+            {"source": "/in/a.aae", "destination": "/out/a.aae", "repair": True},
+            {"source": "/in/a.wav", "destination": None, "warning": "Another one is there."},
+        ]
+        item = {"source": "/in/a.jpg", "destination": "/out/a.jpg", "companions": companions}
+        client = self._client(
+            result={"items": [item], "impact": {"source_mutations": 2 if move else 0}}
+        )
+
+        output = self._invoke(client, "preview", "--all").output
+
+        assert "2 placed beside their main file, 1 stay" in output
+        assert f"/out/a.xmp  ({'move' if move else 'copy'})" in output
+        assert "/out/a.aae  (added to the library, copy)" in output
+        assert "with /in/a.wav" in output
+        assert "Another one is there." in output
+
+    def test_an_export_does_not_replace_a_file(self, tmp_path: Path) -> None:
+        client = self._client()
+        client.export_report.return_value = b"{}"
+        target = tmp_path / "photo.jpg"
+        target.write_bytes(b"photo")
+        command = ("report", "export", "op-1", "-o", str(target))
+
+        assert self._invoke(client, *command).exit_code == 1
+        assert target.read_bytes() == b"photo"
+        assert self._invoke(client, *command, "--force").exit_code == 0
+        assert target.read_bytes() == b"{}"
+
+    def test_an_audit_accepts_a_folder_only_the_server_has(self) -> None:
+        client = self._client()
+        client.start_audit.return_value = "audit-task"
+        client.get_audit_progress.return_value = {"status": "completed", "result": {}}
+
+        result = self._invoke(client, "audit", "/media/only-in-docker")
+
+        assert result.exit_code == 0, result.output
+        assert client.start_audit.call_args.args == ("/media/only-in-docker",)
+
+    def test_leaving_the_live_view_is_not_a_success(self) -> None:
+        client = self._client()
+        client.get_sorting_progress.side_effect = KeyboardInterrupt
+        assert self._invoke(client, "sort", "status", "t", "--watch").exit_code == 130
+
+
+@pytest.mark.parametrize(
+    "url",
+    ["http://localhost:8000", "http://localhost.:8000", "http://127.1", "https://nas.example:8443"],
+)
+def test_the_server_is_never_reached_through_a_proxy(
+    monkeypatch: pytest.MonkeyPatch, url: str
+) -> None:
+    for name in ("HTTP_PROXY", "HTTPS_PROXY"):
+        monkeypatch.setenv(name, "http://proxy.example:3128")
+    monkeypatch.setenv("NO_PROXY", "")
+    client = APIClient(url)
+    assert client._http._transport_for_url(httpx.URL(url)) is client._http._transport
 
 
 def _client_with(handler: Any) -> APIClient:
@@ -324,22 +488,6 @@ def test_the_api_client_sends_plan_id_for_a_live_run() -> None:
 
     assert captured["dry_run"] is False
     assert captured["plan_id"] == "plan-abc"
-
-
-def test_the_reviewed_plan_id_helper_reads_the_preview_result() -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        return _response(request, 200, {"status": "completed", "result": {"plan_id": "plan-xyz"}})
-
-    with patch("cli.utils.api_client.time.sleep"):
-        assert _client_with(handler).reviewed_plan_id("preview-task") == "plan-xyz"
-
-
-def test_the_reviewed_plan_id_helper_returns_none_without_a_plan() -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        return _response(request, 200, {"status": "completed", "result": {}})
-
-    with patch("cli.utils.api_client.time.sleep"):
-        assert _client_with(handler).reviewed_plan_id("preview-task") is None
 
 
 def _run_with_code_page(script: str) -> subprocess.CompletedProcess[bytes]:
@@ -381,4 +529,4 @@ def test_a_failure_stays_readable_on_a_legacy_console() -> None:
 def test_a_redirected_report_keeps_its_bytes() -> None:
     result = _run_with_code_page(_STUB.format(args=["report", "export", "op-1"]))
     assert result.returncode == 0, result.stderr
-    assert result.stdout.strip() == "Ordner/猫 ✓.jpg".encode()
+    assert result.stdout == "Ordner/猫 ✓.jpg".encode()

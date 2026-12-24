@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 
@@ -114,6 +115,11 @@ class TestPreview:
 
 
 class TestQuarantineRoutes:
+    @pytest.fixture(autouse=True)
+    def own_quarantine(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Other tests convert photos and leave their originals in the shared one."""
+        monkeypatch.setenv("MEDIASORT_DATA_DIR", str(tmp_path / "data"))
+
     def test_empty_quarantine_reports_zeroes_not_an_error(self, client: TestClient) -> None:
         response = client.get("/api/quarantine/summary")
 

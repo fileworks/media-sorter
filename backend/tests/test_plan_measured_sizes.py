@@ -124,7 +124,7 @@ class TestTheFingerprintAndTheSizeAgree:
         assert size == 42
         # The fingerprint embeds the same size it was measured with, so a plan
         # cannot hold a fingerprint and a size that describe different moments.
-        assert fingerprint.split(":")[2] == "42"
+        assert fingerprint.split(":")[1] == "42"
 
     def test_a_plan_action_carries_a_self_consistent_pair(self, tmp_path: Path) -> None:
         config = _config(tmp_path)
@@ -135,4 +135,4 @@ class TestTheFingerprintAndTheSizeAgree:
         ).actions
 
         assert action.expected_size_bytes == 7
-        assert action.source_fingerprint.split(":")[2] == "7"
+        assert action.source_fingerprint.split(":")[1] == "7"

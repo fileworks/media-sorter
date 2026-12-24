@@ -219,6 +219,26 @@ async def test_terminal_retention_evicts_task_events_and_idempotency() -> None:
     assert replacement.id != ids[0]
 
 
+async def test_only_the_newest_preview_result_stays_in_memory() -> None:
+    """One preview of a large library holds hundreds of megabytes."""
+    manager = TaskManager()
+
+    async def quick(task: Task) -> dict[str, str]:
+        return {"id": task.id}
+
+    ids: dict[str, list[str]] = {"preview": [], "sort": []}
+    for number in range(3):
+        for kind in ("preview", "sort"):
+            task, _ = manager.start_task(kind, f"key-{number}", quick)
+            ids[kind].append(task.id)
+            for _ in range(100):
+                if task.finished_at is not None:
+                    break
+                await asyncio.sleep(0.01)
+    assert [manager.get_task(i) is not None for i in ids["preview"]] == [False, False, True]
+    assert all(manager.get_task(i) is not None for i in ids["sort"])
+
+
 async def test_thread_worker_observes_cooperative_token() -> None:
     manager = TaskManager()
     entered = threading.Event()

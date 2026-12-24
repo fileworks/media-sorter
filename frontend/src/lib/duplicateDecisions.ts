@@ -1,4 +1,5 @@
 import {
+  effectivePolicy,
   keeperByPolicy,
   keeperRanking,
   type DuplicateGroup,
@@ -77,11 +78,12 @@ function limitation(
 /** Why the rule suggests this copy, in one fact, and what it could not see. */
 export function keeperRationale(group: DuplicateGroup, policy: KeeperPolicyId): KeeperRationale {
   const decisiveRung = keeperRanking(group, policy)?.decisiveRung ?? "stable_identity";
+  const applied = effectivePolicy(group, policy);
   return {
     winningRung: { key: RUNG_KEYS[decisiveRung] },
     limitation: limitation(
-      policy,
-      lacksFacts(group, policy),
+      applied,
+      lacksFacts(group, applied),
       group.keepable_member_ids !== undefined,
     ),
   };
@@ -261,24 +263,44 @@ export function withKeeper(
   return next.set(setId, { kind: "keeper", memberId });
 }
 
+interface KeeperChoice {
+  groupId: string;
+  memberId: string;
+}
+
 /**
  * The bulk form. A rule run over many sets never overturns an answer outside the
- * batch: a set it would contradict keeps its state and stays open.
+ * batch, and a set it cannot decide keeps the answer it had.
  */
 export function withKeepers(
   current: ReadonlyMap<string, DuplicateDecision>,
   sets: ReadonlyMap<string, DecisionSet>,
-  choices: readonly { groupId: string; memberId: string }[],
+  choices: readonly KeeperChoice[],
 ): Map<string, DuplicateDecision> {
+  for (let batch = choices; ;) {
+    const { next, lost } = applyKeepers(current, sets, batch);
+    if (lost.size === 0) return next;
+    // These sets keep their answer from the start, so the new ones respect it.
+    batch = batch.filter(({ groupId }) => !lost.has(groupId));
+  }
+}
+
+/** One attempt, and which sets it would cost the answer they had. */
+function applyKeepers(
+  current: ReadonlyMap<string, DuplicateDecision>,
+  sets: ReadonlyMap<string, DecisionSet>,
+  choices: readonly KeeperChoice[],
+): { next: Map<string, DuplicateDecision>; lost: Set<string> } {
   const next = new Map(current);
   for (const choice of choices) next.delete(choice.groupId);
   const demotions = demotionsOf(next, sets);
-  for (const { groupId, memberId } of choices) {
+  /** Records the answer unless it contradicts one that is already there. */
+  const keep = (groupId: string, memberId: string): boolean => {
     const members = sets.get(groupId)?.members;
     const keeper = members?.get(memberId);
     if (members !== undefined && keeper !== undefined) {
       const demoted = [...members.values()].filter((path) => path !== keeper);
-      if (demotionTowards(keeper, new Set(demoted), demotions) !== null) continue;
+      if (demotionTowards(keeper, new Set(demoted), demotions) !== null) return false;
       for (const path of demoted) {
         const known = demotions.get(path);
         if (known) known.push({ setId: groupId, keeper });
@@ -286,6 +308,36 @@ export function withKeepers(
       }
     }
     next.set(groupId, { kind: "keeper", memberId });
+    return true;
+  };
+  const refused = choices.filter(({ groupId, memberId }) => !keep(groupId, memberId));
+  const lost = new Set<string>();
+  for (const { groupId } of refused) {
+    const before = current.get(groupId);
+    if (before?.kind === "keeper") {
+      if (!keep(groupId, before.memberId)) lost.add(groupId);
+    } else if (before !== undefined) next.set(groupId, before);
+  }
+  return { next, lost };
+}
+
+/** Keep every member of many sets, under the same promise as `withKeepers`. */
+export function withManyKeptWhole(
+  current: ReadonlyMap<string, DuplicateDecision>,
+  sets: ReadonlyMap<string, DecisionSet>,
+  setIds: readonly string[],
+): Map<string, DuplicateDecision> {
+  const next = new Map(current);
+  for (const setId of setIds) next.delete(setId);
+  const demotions = demotionsOf(next, sets);
+  for (const setId of setIds) {
+    const members = new Set(sets.get(setId)?.members.values() ?? []);
+    const contradicts = [...members].some((path) =>
+      demotions.get(path)?.some(({ keeper }) => members.has(keeper)),
+    );
+    const before = current.get(setId);
+    if (!contradicts) next.set(setId, { kind: "keep_all" });
+    else if (before !== undefined) next.set(setId, before);
   }
   return next;
 }
@@ -294,21 +346,17 @@ export function withKeepers(
 export function withKeepAll(
   current: ReadonlyMap<string, DuplicateDecision>,
   sets: ReadonlyMap<string, DecisionSet>,
-  setIds: readonly string[],
+  setId: string,
 ): Map<string, DuplicateDecision> {
   const next = new Map(current);
-  // A run can hold thousands of sets; look up overlaps by file, not by set pair.
   const demotions = demotionsOf(next, sets);
-  for (const setId of setIds) {
-    const members = new Set(sets.get(setId)?.members.values() ?? []);
-    for (const path of members) {
-      for (const demotion of demotions.get(path) ?? []) {
-        if (demotion.setId !== setId && members.has(demotion.keeper)) next.delete(demotion.setId);
-      }
+  const members = new Set(sets.get(setId)?.members.values() ?? []);
+  for (const path of members) {
+    for (const demotion of demotions.get(path) ?? []) {
+      if (members.has(demotion.keeper)) next.delete(demotion.setId);
     }
   }
-  for (const setId of setIds) next.set(setId, { kind: "keep_all" });
-  return next;
+  return next.set(setId, { kind: "keep_all" });
 }
 
 /**
