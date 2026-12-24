@@ -346,9 +346,6 @@ fn frontend_ready(app: tauri::AppHandle) {
     }
 }
 
-/// Reveal a file in the OS file manager (Finder / Explorer / file browser),
-/// selecting it where the platform supports it. Best-effort: the spawn is
-/// non-blocking and any failure is logged rather than surfaced.
 /// Whether the interface is in German, for the questions the shell asks itself.
 static GERMAN: AtomicBool = AtomicBool::new(false);
 
@@ -357,6 +354,9 @@ fn frontend_language(language: String) {
     GERMAN.store(language == "de", Ordering::Relaxed);
 }
 
+/// Reveal a file in the OS file manager (Finder / Explorer / file browser),
+/// selecting it where the platform supports it. Best-effort: the spawn is
+/// non-blocking and any failure is logged rather than surfaced.
 #[tauri::command]
 fn reveal_path(path: String) {
     if let Err(e) = reveal_in_file_manager(std::path::Path::new(&path)) {

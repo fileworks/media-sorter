@@ -393,10 +393,13 @@ def sort_start(
     client: APIClient = ctx.obj["client"]
     if dry_run and plan_id:
         raise click.UsageError("--dry-run calculates its own plan; leave out --plan.")
+    preview_id: str | None = None
     try:
         if not dry_run and plan_id is None:
             click.echo("Calculating a new plan (preview)…")
-            envelope = _poll_operation(client, "preview", client.start_preview())
+            preview_id = client.start_preview()
+            envelope = _poll_operation(client, "preview", preview_id)
+            preview_id = None
             result = envelope.get("result") or {}
             plan_id = result.get("plan_id")
             if not plan_id:
@@ -417,6 +420,12 @@ def sort_start(
             click.echo(f"  Monitor progress: {COMMAND} sort status {task_id}")
     except click.Abort:
         click.echo(f"Nothing was started. Run it later with --plan {plan_id}", err=True)
+        sys.exit(1)
+    except KeyboardInterrupt:
+        if preview_id is None:
+            raise
+        client.cancel_preview(preview_id)
+        click.echo("\nPreview cancelled; nothing was started.", err=True)
         sys.exit(1)
     except Exception as exc:
         click.echo(f"Error: {exc}", err=True)

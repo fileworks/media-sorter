@@ -286,6 +286,17 @@ class TestLiveSortHandshake:
         assert "--plan plan-abc" in result.output
         client.start_sorting.assert_not_called()
 
+    def test_an_interrupted_preview_is_cancelled_and_starts_nothing(self) -> None:
+        client = self._client()
+        client.start_preview.return_value = "preview-task"
+        client.get_preview_progress.side_effect = KeyboardInterrupt
+
+        result = self._invoke(client, "sort", "start")
+
+        assert result.exit_code == 1
+        client.cancel_preview.assert_called_once_with("preview-task")
+        client.start_sorting.assert_not_called()
+
     def test_a_dry_run_needs_no_preview(self) -> None:
         """A preview mutates nothing, so requiring a plan for it would be circular."""
         client = self._client()
