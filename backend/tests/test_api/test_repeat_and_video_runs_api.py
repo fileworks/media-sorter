@@ -215,3 +215,17 @@ def test_a_converted_file_is_never_called_the_original(tmp_path: Path) -> None:
         assert original.read_bytes() in [path.read_bytes() for path in kept]
         (item,) = library.preview()["items"]
         assert (item["status"], item["made_from_source"]) == ("already_in_destination", False)
+
+
+@pytest.mark.parametrize("first", ["png", "webp"])
+def test_every_format_made_from_a_photo_is_remembered(tmp_path: Path, first: str) -> None:
+    library = Library(tmp_path)
+    photo(library.source / "a.jpg", 1)
+    second = "webp" if first == "png" else "png"
+    for wanted, expected in ((first, "sort"), (second, "sort"), (first, None), (second, None)):
+        settings = {**_converting(), "image_format": wanted}
+        with library.running(library.config(**settings)):
+            preview = library.preview()
+            assert set(statuses(preview).values()) == {expected or "already_in_destination"}
+            library.run(preview)
+    assert {Path(name).suffix for name in _library_files(library)} == {".png", ".webp"}

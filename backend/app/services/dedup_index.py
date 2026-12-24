@@ -717,8 +717,8 @@ class DedupIndex:
                 "AND files.sha256 = derived.result_sha256 ORDER BY derived.path"
             ):
                 if _scope_rank(row["path"], scope, excluded) is not None:
-                    registry.derived.setdefault(
-                        row["source_sha256"], (row["path"], row["result_sha256"])
+                    registry.derived.setdefault(row["source_sha256"], []).append(
+                        (row["path"], row["result_sha256"])
                     )
         return registry
 

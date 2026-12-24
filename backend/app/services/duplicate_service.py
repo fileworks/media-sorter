@@ -147,9 +147,9 @@ class DuplicateRegistry:
     #: persistent catalog's index instead of holding every hash in memory,
     #: which is the difference between a large library working and not.
     exact_lookup: Callable[[str], str | None] | None = field(default=None, repr=False)
-    #: Original content -> the library file an earlier run made from it, and
-    #: that file's own checksum.
-    derived: dict[str, tuple[str, str]] = field(default_factory=dict)
+    #: Original content -> the library files earlier runs made from it, each
+    #: with its own checksum.
+    derived: dict[str, list[tuple[str, str]]] = field(default_factory=dict)
     #: The suffix this run would give a file. A library file of another format
     #: is not what the run would make, so it does not stand for the original.
     result_suffix: Callable[[Path], str] | None = field(default=None, repr=False)
@@ -280,13 +280,11 @@ class DuplicateService:
                     return DuplicateMatch(
                         True, "exact", 100, already_there, scope="destination", content_sha256=h
                     )
-                made_from_this = destination_registry.derived.get(h)
-                if (
-                    made_from_this is not None
-                    and destination_registry.makes_again(file_path, Path(made_from_this[0]))
-                    and self._still_holds(*made_from_this, cancel_token)
-                ):
-                    path, keeper_sha256 = made_from_this
+                for path, keeper_sha256 in destination_registry.derived.get(h, []):
+                    if not destination_registry.makes_again(
+                        file_path, Path(path)
+                    ) or not self._still_holds(path, keeper_sha256, cancel_token):
+                        continue
                     return DuplicateMatch(
                         True,
                         "exact",
