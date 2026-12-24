@@ -179,6 +179,12 @@ The **Archive and normalise** preset and the conversion settings are ordinary co
 to JPEG and MP4: the result is checked for being readable and complete, and the original is
 kept. It is a lossy re-encode without a promise about visual quality.
 
+Repair and embedded metadata replace a file with a checked new version. If another program
+saved into the file meanwhile, both versions are kept. On Windows a program that has the file
+open for writing is noticed until the old version is gone, on drives that support it (NTFS).
+macOS, Linux and exFAT offer no such lock: what a program writes into the already open file
+during the last comparison is lost. Do not edit photos in a library that is being processed.
+
 Optimization, which would replace files under a quality promise, additionally requires a
 per-format **validation contract** that has passed curated fixtures. No format has passed
 yet, so optimization cannot run at all today — see [`optimization-contracts.md`](optimization-contracts.md) for what each contract will
