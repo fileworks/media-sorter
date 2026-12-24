@@ -54,8 +54,8 @@ and are still tested; each file says so at the top.
 
 | File | Reached by |
 |---|---|
-| [library-audit.md](library-audit.md) | `mediasort audit`, `/api/audit` |
-| [destination-reconciliation.md](destination-reconciliation.md) | `/api/destination-reconciliation` only |
+| [library-audit.md](library-audit.md) | `audit` of the [command line](headless.md#cli-client), `/api/audit` |
+| [destination-reconciliation.md](destination-reconciliation.md) | `/api/reconciliation` only |
 | [optimization-contracts.md](optimization-contracts.md) | nothing yet — no contract has passed validation, so no optimizer can run |
 
 Review uses `GET /api/media/info` for the open inspector and

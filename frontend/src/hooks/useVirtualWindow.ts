@@ -175,8 +175,14 @@ export function useVirtualWindow({
     }
     const lower = Math.max(0, scrollTop - overscan * estimateSize);
     const upper = scrollTop + viewportHeight + overscan * estimateSize;
+    // The first row that reaches into the window, by halving: a long list is
+    // searched on every scroll step.
     let start = 0;
-    while (start < count - 1 && layout.starts[start] + layout.sizes[start] < lower) start += 1;
+    for (let last = count - 1; start < last;) {
+      const middle = (start + last) >> 1;
+      if (layout.starts[middle] + layout.sizes[middle] < lower) start = middle + 1;
+      else last = middle;
+    }
     let end = start;
     while (end < count && layout.starts[end] < upper) end += 1;
     const items: VirtualItem[] = [];

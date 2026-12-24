@@ -337,6 +337,25 @@ class TestSchema:
             assert "unit_primary" not in columns
             assert after.execute("PRAGMA user_version").fetchone()[0] == 1
 
+    @pytest.mark.parametrize("content", [b"", b"not a database"])
+    def test_an_unusable_backup_is_replaced_before_migrating(
+        self, tmp_path: Path, content: bytes
+    ) -> None:
+        path = tmp_path / "catalog.db"
+        with closing(sqlite3.connect(path, isolation_level=None)) as old:
+            apply_schema(old)
+            old.execute("DROP INDEX idx_files_unit")
+            old.execute("ALTER TABLE files DROP COLUMN unit_primary")
+            old.execute("PRAGMA user_version = 1")
+        saved = tmp_path / "catalog.db.v1.backup"
+        saved.write_bytes(content)
+
+        MediaCatalog(path).close()
+
+        with closing(sqlite3.connect(saved)) as backup:
+            assert backup.execute("PRAGMA user_version").fetchone()[0] == 1
+            assert backup.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+
     def test_several_processes_may_migrate_the_same_catalog(self, tmp_path: Path) -> None:
         path = tmp_path / "catalog.db"
         with closing(sqlite3.connect(path, isolation_level=None)) as old:

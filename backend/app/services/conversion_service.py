@@ -2,10 +2,13 @@
 
 import subprocess
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from app.core.logging_config import get_logger
 from app.services.filesystem_service import find_available_filename, open_image
+
+if TYPE_CHECKING:
+    from PIL.Image import Exif
 
 logger = get_logger(__name__)
 
@@ -96,6 +99,35 @@ def predicted_video_suffix(suffix: str, target_format: str) -> str:
     return "." + fmt
 
 
+#: Tags that describe how the source stored its pixels. They are wrong for the
+#: converted file, which writes its own.
+_LAYOUT_TAGS = frozenset(
+    {254, 255, 256, 257, 258, 259, 262, 266, 273, 277, 278, 279, 284, 317, 320, 322, 323, 324}
+    | {325, 330, 338, 339, 347, 513, 514, 529, 530, 531, 532, 34675}
+)
+
+
+def _portable_exif(exif: dict[str, Any]) -> "Exif | None":
+    """Return *exif* as a Pillow object without the source's pixel layout."""
+    import piexif
+    from PIL import Image
+
+    kept = {
+        "0th": {tag: value for tag, value in exif["0th"].items() if tag not in _LAYOUT_TAGS},
+        "Exif": dict(exif.get("Exif") or {}),
+        "GPS": dict(exif.get("GPS") or {}),
+    }
+    try:
+        result = Image.Exif()
+        result.load(piexif.dump(kept))
+        for pointer in (piexif.ImageIFD.ExifTag, piexif.ImageIFD.GPSTag):
+            result.get_ifd(pointer)
+        return result
+    except Exception as exc:
+        logger.warning("Could not carry the photo details over", error=str(exc))
+        return None
+
+
 class ConversionService:
     def convert_image(
         self,
@@ -138,10 +170,10 @@ class ConversionService:
 
         dest = _candidate_path(source, "." + _ext_for(fmt), output_dir)
 
-        # JPEG and TIFF EXIF: load via piexif before opening the source image so we can
-        # write it back after saving (piexif.insert supports both JPEG and TIFF containers).
+        # Load the date, camera and place before opening the source image. JPEG gets
+        # them back through piexif after saving, PNG and TIFF through Pillow.
         exif_dict = None
-        if fmt in ("jpeg", "tiff") and preserve_exif:
+        if fmt != "webp" and preserve_exif:
             exif_dict = self._load_exif(source)
 
         with open_image(source) as img:
@@ -149,8 +181,6 @@ class ConversionService:
                 raise RuntimeError(f"Cannot open image: {source}")
 
             # For WebP: carry the raw EXIF bytes via Pillow's native exif= kwarg.
-            # We do NOT use this for TIFF — passing JPEG-origin EXIF bytes to libtiff
-            # triggers "Error setting from dictionary" for the EXIF IFD offset pointers.
             exif_bytes: bytes | None = None
             if preserve_exif and fmt == "webp":
                 exif_bytes = img.info.get("exif")
@@ -170,16 +200,25 @@ class ConversionService:
                 save_kwargs["quality"] = quality
             if fmt == "webp" and exif_bytes:
                 save_kwargs["exif"] = exif_bytes
+            if fmt in ("png", "tiff") and exif_dict:
+                portable = _portable_exif(exif_dict)
+                if portable is not None:
+                    save_kwargs["exif"] = portable
+            # Pillow drops the colour profile unless it is passed on. Without it a
+            # wide-gamut phone photo (Display P3) shows the wrong colours. A profile
+            # is only valid for its own colour space, so not after a change of it.
+            profile = img.info.get("icc_profile")
+            changes_space = (fmt == "jpeg" and img.mode == "LA") or (
+                fmt == "webp" and img.mode not in ("RGB", "RGBA", "RGBX", "P")
+            )
+            if profile and not changes_space:
+                save_kwargs["icc_profile"] = profile
 
             save_img.save(dest, **save_kwargs)
 
-        # JPEG / TIFF EXIF: write via piexif after the file is fully closed.
-        # piexif.insert supports both JPEG and TIFF containers.
-        if fmt in ("jpeg", "tiff") and exif_dict and preserve_exif:
+        # JPEG EXIF: write via piexif after the file is fully closed.
+        if fmt == "jpeg" and exif_dict and preserve_exif:
             MetadataService.write_exif(dest, exif_dict)
-
-        if fmt == "png":
-            logger.debug("PNG target drops EXIF", source=str(source), dest=str(dest))
 
         logger.info("Converted image", source=str(source), dest=str(dest), format=fmt)
         return dest

@@ -295,6 +295,8 @@ class FrozenSortAction(BaseModel):
     #: never runs the model again. ``None``: tagging was off for this file, or
     #: the plan predates reviewed tags; either way no AI tag is written.
     ai_tags: tuple[str, ...] | None = None
+    #: The content Review decided about. Optional for old plans and companions.
+    content_sha256: str | None = None
 
     @property
     def identity(self) -> str:
@@ -505,6 +507,7 @@ class FrozenSortPlan(BaseModel):
         sets: Sequence[ReviewedSet],
         *,
         source_root: Path | str,
+        already_placed: AlreadyPlaced | None = None,
     ) -> FrozenSortPlan:
         """A new plan in which Review's chosen copy is the one that gets placed.
 
@@ -521,16 +524,20 @@ class FrozenSortPlan(BaseModel):
         reviewed is refused, and a set in which nothing is transferred at all
         has no effect.
 
+        ``already_placed`` finds the copy an earlier run set aside for the same
+        decision. That file then needs no transfer instead of one more copy.
+
         The stored plan is never mutated. Decisions belong to one run.
         """
         if not sets:
             return self
         _refuse_contradictory_decisions(sets)
         root = Path(source_root)
-        draft = _PlanDraft(self.actions)
+        draft = _PlanDraft(self.actions, already_placed)
         anchors = {item.source_path: item for item in self.no_action_files}
         stays: list[PlannedNoAction] = []
         effective: list[ReviewedSet] = []
+        left_companions = 0
         followed_by = {
             source: reviewed.keep
             for reviewed in sets
@@ -550,7 +557,9 @@ class FrozenSortPlan(BaseModel):
             effective.append(reviewed)
             if reviewed.keep_all:
                 if self.unique_files_stay:
+                    before = len(draft.dropped)
                     left = _leave_unique_files(draft, group_indices)
+                    left_companions += len(draft.dropped) - before - len(left)
                     stays.extend(left)
                     anchors.update((item.source_path, item) for item in left)
                 _rewrite_distinct_set(
@@ -560,7 +569,9 @@ class FrozenSortPlan(BaseModel):
                 )
                 continue
 
-            idle = {source for source in members if source not in draft}
+            idle = {
+                source for source in members if source not in draft and source not in draft.settled
+            }
             if reviewed.keep in idle:
                 _follow_idle_keeper(draft, group_indices, anchors[reviewed.keep], root)
                 continue
@@ -603,14 +614,27 @@ class FrozenSortPlan(BaseModel):
             update={
                 "actions": tuple(draft.result()),
                 "reviewed_sets": tuple(effective),
-                "no_action_files": (*self.no_action_files, *stays),
-                "skip_count": self.skip_count + len(stays),
-                "companions_left_in_place": (
-                    self.companions_left_in_place + len(draft.dropped) - len(stays)
-                ),
+                "no_action_files": (*self.no_action_files, *stays, *draft.settled.values()),
+                "skip_count": self.skip_count + len(stays) + len(draft.settled),
+                "companions_left_in_place": self.companions_left_in_place + left_companions,
             }
         )
         return derived.model_copy(update={"impact": derived._impact()})
+
+    def settled_copies(self) -> dict[str, Path]:
+        """Files a decision sets aside that an earlier run already set aside."""
+        demoted = {
+            source
+            for reviewed in self.reviewed_sets
+            if not reviewed.keep_all
+            for source in reviewed.demote
+            if source != reviewed.keep
+        }
+        return {
+            item.source_path: Path(item.covered_by)
+            for item in self.no_action_files
+            if item.source_path in demoted and item.covered_by is not None
+        }
 
     def _impact(self) -> FrozenSortImpact:
         return build_impact(
@@ -706,6 +730,10 @@ def _unit_primaries(actions: Sequence[FrozenSortAction]) -> list[str | None]:
     return [primary_of(action) for action in actions]
 
 
+#: Finds a file, with its companions, that an earlier run put at a planned place.
+AlreadyPlaced = Callable[[Path, Path, Sequence[Path]], "Path | None"]
+
+
 class _PlanDraft:
     """The actions while Review's decisions are applied, indexed once.
 
@@ -714,8 +742,15 @@ class _PlanDraft:
     time and kept current, so one decision costs only the files it names.
     """
 
-    def __init__(self, actions: Sequence[FrozenSortAction]) -> None:
+    def __init__(
+        self,
+        actions: Sequence[FrozenSortAction],
+        already_placed: AlreadyPlaced | None = None,
+    ) -> None:
         self.actions = list(actions)
+        self._already_placed = already_placed
+        #: Files an earlier run already set aside, by source.
+        self.settled: dict[str, PlannedNoAction] = {}
         self._primaries: dict[str, int] = {}
         self._units: dict[str, list[int]] = {}
         #: The unit of each action. A decision never moves a file to another one.
@@ -740,6 +775,32 @@ class _PlanDraft:
     def drop(self, primary_index: int) -> None:
         """Withdraw one unit's transfers; its files stay at their source."""
         self.release([primary_index])
+        self._withdraw(primary_index)
+
+    def settle(self, primary_index: int, proposed: Path) -> bool:
+        """Withdraw a file that already lies at *proposed*; its names are released."""
+        primary = self.actions[primary_index]
+        found = (
+            None
+            if self._already_placed is None
+            else self._already_placed(
+                Path(primary.source_path),
+                proposed,
+                [Path(self.actions[index].source_path) for index in self.companions(primary)],
+            )
+        )
+        if found is None:
+            return False
+        self._withdraw(primary_index)
+        self.settled[primary.source_path] = PlannedNoAction(
+            source_path=primary.source_path,
+            reason="already_in_destination",
+            covered_by=str(found),
+            would_be_destination_path=str(proposed),
+        )
+        return True
+
+    def _withdraw(self, primary_index: int) -> None:
         self.dropped |= self._members([primary_index])
         del self._primaries[self.actions[primary_index].source_path]
 
@@ -767,9 +828,11 @@ class _PlanDraft:
         if self._reserved is None:
             self._reserved = CountedReservations()
             for action in self.actions:
-                self._reserved.add(self._reviewed_key(action))
+                for key in self._reviewed_keys(action):
+                    self._reserved.add(key)
         for index in self._members(primary_indices):
-            self._reserved.release(self._reviewed_key(self.actions[index]))
+            for key in self._reviewed_keys(self.actions[index]):
+                self._reserved.release(key)
         return self._reserved
 
     def reserve(self, path: Path, primary_index: int, reserved: CountedReservations) -> Path:
@@ -784,8 +847,12 @@ class _PlanDraft:
             ],
         )
 
-    def _reviewed_key(self, action: FrozenSortAction) -> str:
-        return reservation_key(Path(action.reviewed_destination_path), self._folders)
+    def _reviewed_keys(self, action: FrozenSortAction) -> set[str]:
+        """The final name, and before a conversion also the one it arrives under."""
+        return {
+            reservation_key(Path(path), self._folders)
+            for path in (action.reviewed_destination_path, action.destination_path)
+        }
 
     def _members(self, primary_indices: Sequence[int]) -> set[int]:
         members = set(primary_indices)
@@ -961,6 +1028,8 @@ def _set_aside_behind(
             loser_root,
             destination_root=destination_root,
         )
+        if draft.settle(loser_index, proposed):
+            continue
         copy_path = draft.reserve(proposed, loser_index, reserved)
         provenance = (
             contextualize_copy(
@@ -1269,6 +1338,7 @@ def build_frozen_sort_plan(
                         if isinstance(item.get("ai_tags"), list)
                         else None
                     ),
+                    content_sha256=item.get("content_sha256"),
                 )
             )
         for companion in item.get("companions") or []:
@@ -1391,6 +1461,11 @@ class FrozenPlanGuard:
             self._by_file.setdefault(
                 (action.source_path, action.unit_id, action.companion_role), identity
             )
+        self._previewed = {
+            *(action.source_path for action in plan.actions),
+            *(item.source_path for item in plan.no_action_files),
+            *plan.unresolved_sources,
+        }
 
     def authorize(
         self,
@@ -1448,6 +1523,13 @@ class FrozenPlanGuard:
         companion_role: str | None,
     ) -> None:
         """Refuse a recomputed final path that differs from the reviewed path."""
+        if str(source) not in self._previewed:
+            raise PlanAuthorizationError(
+                "This file was added after the preview and stays where it is; "
+                "generate preview again to include it.",
+                reason="unplanned_action",
+                source_path=str(source),
+            )
         planned = self._remaining.get(self._by_file.get((str(source), unit_id, companion_role), ""))
         if planned is None or planned.reviewed_destination_path != str(destination):
             raise PlanAuthorizationError(

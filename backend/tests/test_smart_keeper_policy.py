@@ -312,3 +312,11 @@ class TestResolutionDecidesWhereItIsReal:
             consented_at="2026-08-20T00:00:00Z",
         )
         assert not propose_similar(group, strict).applies
+
+    def test_a_turned_picture_does_not_have_the_same_dimensions(self) -> None:
+        group = self._similar(
+            self._sized("wide", "a.jpg", width=400, height=300, size=1_000),
+            self._sized("tall", "b.jpg", width=300, height=400, size=1_000),
+        )
+        rule = HighConfidenceRule(enabled=True, max_distance=0, consented_at="2026-08-20T00:00:00Z")
+        assert not propose_similar(group, rule).applies

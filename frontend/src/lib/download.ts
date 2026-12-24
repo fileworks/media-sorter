@@ -14,17 +14,16 @@ const inTauri =
   typeof window !== "undefined" &&
   ("__TAURI_INTERNALS__" in window || "__TAURI_IPC__" in window || "__TAURI__" in window);
 
-export async function triggerDownload(blob: Blob, filename: string): Promise<void> {
-  if (inTauri) {
-    await tauriSave(blob, filename);
-  } else {
-    browserDownload(blob, filename);
-  }
+/** False when the person closed the save dialog, so nobody is told of a file that is not there. */
+export async function triggerDownload(blob: Blob, filename: string): Promise<boolean> {
+  if (inTauri) return tauriSave(blob, filename);
+  browserDownload(blob, filename);
+  return true;
 }
 
 // ── Tauri path ────────────────────────────────────────────────────────────────
 
-async function tauriSave(blob: Blob, filename: string): Promise<void> {
+async function tauriSave(blob: Blob, filename: string): Promise<boolean> {
   // Dynamic import keeps the browser bundle free of Tauri-only code.
   const { save } = await import("@tauri-apps/plugin-dialog");
   const { writeFile } = await import("@tauri-apps/plugin-fs");
@@ -41,10 +40,11 @@ async function tauriSave(blob: Blob, filename: string): Promise<void> {
     ],
   });
 
-  if (!destPath) return; // user cancelled
+  if (!destPath) return false;
 
   const buffer = await blob.arrayBuffer();
   await writeFile(destPath, new Uint8Array(buffer));
+  return true;
 }
 
 // ── Browser fallback ──────────────────────────────────────────────────────────

@@ -2,13 +2,18 @@
 
 export type MediaKind = "photo" | "video" | "other";
 
+/** The engine's own lists, in `backend/app/utils/media_utils.py`; a test compares them. */
 const VIDEO = new Set(
-  "mp4 mov m4v avi mkv mts m2ts 3gp 3g2 mpg mpeg wmv webm flv ts vob".split(" "),
+  (
+    "mp4 m4v mov avi mkv wmv flv f4v webm qt mpg mpeg mpe m2v m2ts mts ts 3gp 3g2 " +
+    "asf divx dv mxf ogv rm rmvb vob xvid"
+  ).split(" "),
 );
 const PHOTO = new Set(
   (
-    "jpg jpeg jpe png heic heif gif webp tif tiff bmp avif jxl " +
-    "raw dng cr2 cr3 nef nrw arw srf sr2 orf rw2 raf pef srw x3f"
+    "jpg jpeg jpe jfif png tif tiff bmp gif heic heif ico jp2 j2k jpf jpx psd svg tga webp avif " +
+    "jxl raw arw cr2 cr3 crw dng erf kdc mef mrw nef nrw orf pef ptx r3d raf rw2 rwl sr2 srf " +
+    "srw x3f"
   ).split(" "),
 );
 

@@ -118,7 +118,7 @@ function queue(
         onSelectSets={overrides.onSelectSets ?? (() => undefined)}
         onClearSetSelection={overrides.onClearSetSelection ?? (() => undefined)}
         keepSourceByRule={overrides.keepSourceByRule ?? (() => null)}
-        individualOnly={{ perceptual: 0, unmeasured: 0 }}
+        individualOnly={{ unrankable: 0, unmeasured: 0 }}
         destinationRoot="/out"
         sort="name"
         onSort={() => undefined}

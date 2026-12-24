@@ -27,6 +27,8 @@ import {
 import { REVIEW_FOLDER_NAMES, type TreeNode } from "@/lib/reviewPlan";
 import {
   withKeepers,
+  withManyKeptWhole,
+  type DecisionSet,
   type DuplicateDecision,
   isOutstandingState,
   isProposedState,
@@ -473,6 +475,28 @@ export function isOpenSet(entry: SetEntry): boolean {
   return !entry.hasBaseline && isOutstandingState(entry.decisionState);
 }
 
+/** Every set of the plan by its files, with the keepers chosen so far. */
+function answersSoFar(known: ReadonlyMap<string, SetEntry>) {
+  const sets = new Map<string, DecisionSet>();
+  const given = new Map<string, DuplicateDecision>();
+  for (const { id, rows, decisionKind, keeper } of known.values()) {
+    sets.set(id, { id, members: new Map(rows.map((row) => [row.source, row.source])) });
+    if (decisionKind === "keeper" && keeper !== null) {
+      given.set(id, { kind: "keeper", memberId: keeper.source });
+    }
+  }
+  return { sets, given };
+}
+
+/** How many of these sets "keep all" can decide without undoing another answer. */
+export function keptWholeCount(sets: readonly SetEntry[], all: readonly SetEntry[]): number {
+  const known = new Map([...all, ...sets].map((entry) => [entry.id, entry]));
+  const { sets: members, given } = answersSoFar(known);
+  const ids = sets.map((entry) => entry.id);
+  const decisions = withManyKeptWhole(given, members, ids);
+  return ids.filter((id) => decisions.get(id)?.kind === "keep_all").length;
+}
+
 /**
  * What keeping one named copy in each set does to every other copy.
  *
@@ -492,30 +516,17 @@ export function decisionImpact(
     const keeper = keeperFor(entry);
     return keeper === null ? [] : [{ groupId: entry.id, memberId: keeper }];
   });
-  const chosen = new Set(choices.map((choice) => choice.groupId));
+  const chosen = new Map(choices.map((choice) => [choice.groupId, choice.memberId]));
   const known = new Map([...all, ...sets].map((entry) => [entry.id, entry]));
-  const given = new Map<string, DuplicateDecision>();
-  for (const { id, decisionKind, keeper } of known.values()) {
-    if (decisionKind === "keeper" && keeper !== null) {
-      given.set(id, { kind: "keeper", memberId: keeper.source });
-    }
-  }
-  const decisions = withKeepers(
-    given,
-    new Map(
-      [...known.values()].map((entry) => [
-        entry.id,
-        { id: entry.id, members: new Map(entry.rows.map((row) => [row.source, row.source])) },
-      ]),
-    ),
-    choices,
-  );
+  const { sets: members, given } = answersSoFar(known);
+  const decisions = withKeepers(given, members, choices);
   const aside = new Map<string, number | null>();
   const already = new Set<string>();
   let decided = 0;
   for (const [id, decision] of decisions) {
     if (decision.kind !== "keeper") continue;
-    if (chosen.has(id)) decided += 1;
+    // A set the action cannot decide keeps the answer it had.
+    if (chosen.get(id) === decision.memberId) decided += 1;
     for (const row of known.get(id)!.rows) {
       if (row.source === decision.memberId) continue;
       if (chosen.has(id)) aside.set(row.source, row.sizeBytes);

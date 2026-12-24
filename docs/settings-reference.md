@@ -1,7 +1,7 @@
 # MediaSorter — Settings Reference
 
 Every option MediaSorter exposes, what it does, and its default. Settings are edited on
-**Setup → Adjust settings (optional)** (folders on **Sources**), or directly in `config.json` in
+**Rules → All settings** (folders on **Folders**), or directly in `config.json` in
 your config directory. Any field can also be overridden by an environment variable named
 `MEDIASORT_<FIELD>` (e.g. `MEDIASORT_COPY_INSTEAD_OF_MOVE=true`).
 
@@ -58,7 +58,7 @@ names are whitespace-collapsed, at most 60 characters, and may not shadow a buil
 
 ### Where settings appear
 
-The optional settings screen within Setup groups every setting into three numbered cards in the order the
+The full settings list within Rules groups every setting into three numbered cards in the order the
 work happens: **01 Sort** (how files travel and land) → **02 Clean** (duplicates and
 junk) → **03 Enrich** (convert and tag). The rail beside them carries the *current
 value* of each entry, so reading it top to bottom answers "what is this run going to
@@ -150,11 +150,12 @@ failures fall back to on-demand rendering and never block media access.
 
 | Setting | Key | Default | What it does |
 |---|---|---|---|
-| Detect duplicates | `remove_duplicates` | `true` | Master switch for duplicate detection (per sort run). Each extra copy is verified under root-level `_copies/<keeper's relative folders>/`; it is never silently deleted. |
+| Detect duplicates | `remove_duplicates` | `true` | Master switch for duplicate detection (per sort run). Each extra copy is verified under root-level `_copies/<keeper's relative folders>/`; it is never silently deleted. When off, MediaSorter does not check whether a file is already in the destination, so a repeated Copy run adds every file again under a numbered name. |
 | Exact-match duplicates | `duplicate_exact_enabled` | `true` | SHA-256 byte-identical detection. |
 | Visual-similarity duplicates | `duplicate_perceptual_enabled` | `true` | Perceptual-hash near-duplicate detection (images and video). |
 | Similarity threshold | `duplicate_perceptual_threshold` | `95` | 0–100; how visually similar two files must be to count as duplicates. Higher = stricter. |
-| Default keep rule | `duplicate_keeper_policy` | `"best_quality"` | Which copy a group keeps when nobody has chosen one by hand: `best_quality` (most pixels, then largest) · `largest` · `smallest` · `newest` · `oldest` · `highest_resolution` · `longest_filename` · `shortest_filename` · `manual`. A *default* — Review overrides it per group or in bulk, and a protected reference member always wins regardless. `highest_resolution` refuses a group whose dimensions could not all be read; `best_quality` falls back to size for those. |
+| Default keep rule | `duplicate_keeper_policy` | `"smart"` | Which copy a group keeps when nobody has chosen one by hand: `smart` (identical copies: no copy marker in the name, simplest folder, oldest; similar pictures: like `best_quality`) · `best_quality` (most pixels, then largest) · `largest` · `smallest` · `newest` · `oldest` · `highest_resolution` · `longest_filename` · `shortest_filename` · `manual`. A *default* — Review overrides it per group or in bulk, and a protected reference member always wins regardless. `highest_resolution` refuses a group whose dimensions could not all be read; `best_quality` falls back to size for those. |
+| Indexing threads | `index_workers` | `null` | Threads used to read and compare files. `null` picks `min(8, CPU count)`; set a lower number to keep the computer responsive. |
 | Dedup index path | `dedup_index_path` | `null` | Override where the index database lives. `null` → `<destination>/.mediasort-dedup-index.sqlite3`. |
 
 When duplicate detection is enabled, MediaSorter always compares source files with
@@ -202,7 +203,7 @@ Every burst group waits for a person; nothing is acted on before review. See
 | Convert images | `convert_images` | `false` | Transcode images during the sort. Needs a reviewed mutation profile plus an acknowledged optimization profile. |
 | Image format | `image_format` | `"jpeg"` | Target format: `jpeg` · `png` · `webp` · `tiff`. |
 | Image quality | `image_quality` | `90` | 60–100, for lossy formats only (JPEG/WebP); ignored by PNG and TIFF. The floor is not 1: below roughly 60 the artefacts are visible on any photograph, and a setting that only produces bad output is a trap rather than a choice. Validated only while image conversion is on. |
-| Repair corrupted files | `repair_enabled` | `true` | Validate sorted files; attempt a safe repair; quarantine if unrepairable. Repair rewrites media, so it needs a reviewed mutation profile. |
+| Repair corrupted files | `repair_enabled` | `false` | Check sorted files and try to repair damaged ones. A file that cannot be repaired stays unchanged at its planned place, and the report says so. Repair rewrites media, so it needs a reviewed mutation profile. |
 
 ## Library roots
 
@@ -220,7 +221,7 @@ Each root carries its own `exclusions` — relative subtrees skipped for that ro
 root that is offline or unreadable contributes a partial-result issue and the remaining
 roots still run; one disconnected drive never fails the operation.
 
-Sources can also skip a complete input or reference root for one run without changing the
+The Folders screen can also skip a complete input or reference root for one run without changing the
 saved profile. That root is removed before traversal, so scan, analysis, preview, duplicate
 catalog queries, execution and every displayed count share the same scope. The completed
 report records the skipped paths. Review does not offer per-file exclusion.
@@ -317,7 +318,7 @@ Use either, both, or neither.
 | Local AI model tier | `ai_model_tier` | `"auto"` | Auto follows the hardware probe. Standard runs SigLIP 2 base (multilingual, the one shipped model); Off disables inference. Saved `lite` and `max` values from older releases select Standard. The pack is explicitly installed, verified and loaded lazily. |
 | Use GPU for AI | `ai_allow_gpu` | `true` | Permit accelerator execution providers (CoreML on macOS, CUDA where its runtime is installed). The Windows build ships the CPU runtime, so local AI runs on the CPU there and the toggle stays hidden. Turn off to force CPU-only. |
 
-The local AI section in Setup probes your machine (`GET /api/hardware`) and shows a **capability
+The local AI section in Rules probes your machine (`GET /api/hardware`) and shows a **capability
 chip**: your CPU/RAM/GPU summary and the recommended tier. If the machine is below the
 minimum for local AI (needs ≥4 CPU cores and ≥4 GB RAM), local features auto-disable and
 the UI explains that tagging/categorization are unavailable offline. Choosing a tier heavier than recommended
@@ -337,7 +338,7 @@ probabilities.
 | Max tags per file | `ai_tagging_max_tags` | `10` | Cap on tags written per file. |
 | Add place names from GPS | `ai_location_tags_enabled` | `false` | Adds the nearest town (GeoNames, within 25 km) and the country, in the interface language, for photos and videos with a GPS position. Off for new users; configurations saved before this setting keep it on when tagging was on. Coordinates are never logged. |
 | Tag confidence | `ai_tagging_confidence_threshold` | `0.5` | Minimum confidence (0–1) to keep a tag. For the local tagger this is how much better the label fits than a generic "a photo" background (0.5 = the natural midpoint). |
-| Store generated tags | `embed_tags_in_files` + `preservation_profile.derived_metadata` | Report only | Report only leaves `embed_tags_in_files=false` and `derived_metadata=report_only`. XMP sidecar files explicitly selects `sidecar_and_report`, without rewriting media. Into the image files requests embedding (EXIF keywords for JPEG/TIFF, `keywords` for video, `.xmp` sidecar otherwise), which still needs a reviewed mutation profile. The old `ai_tagging_embed_in_files` key is read for compatibility. |
+| Store generated tags | `embed_tags_in_files` + `preservation_profile.derived_metadata` | Report only | Report only leaves `embed_tags_in_files=false` and `derived_metadata=report_only`. XMP sidecar files explicitly selects `sidecar_and_report`, without rewriting media. Into the image files requests embedding (EXIF keywords for JPEG, `keywords` for video, `.xmp` sidecar otherwise), which still needs a reviewed mutation profile. The old `ai_tagging_embed_in_files` key is read for compatibility. |
 | Tag labels | `ai_tagging_labels` | bundled concepts | The vocabulary the local tagger scores. Untouched bundled concepts emit localized English/German labels; editing the list marks it custom and preserves every value verbatim. |
 
 Local SigLIP uses localized descriptions and templates and emits the selected
@@ -373,6 +374,9 @@ queued for transfer: generated tags cannot occupy its reviewed destination first
 above rather than single settings. `migrated_legacy_rules`, `migration_warnings`,
 `ai_tagging_labels_provenance` and `categorize_categories_provenance` are state the
 loader maintains, not choices anybody makes.
+
+`quarantine_budget_bytes` (10 GiB) and `quarantine_warning_age_days` (30) only decide when
+the diagnostics recommend cleaning up retained originals. Nothing is deleted because of them.
 
 `analyze` is a persisted field that nothing reads — it survives in the schema but has no
 effect. It is listed here so its absence from the tables above is not mistaken for an

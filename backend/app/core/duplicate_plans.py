@@ -299,6 +299,9 @@ class GroupPlan(BaseModel):
     outcomes: tuple[ResolvedOutcome, ...] = ()
     keeper_member_id: str | None = None
     additional_keeps: tuple[str, ...] = ()
+    #: Every command as it was given, oldest first, so that undo can replay all but
+    #: the last. Empty for plans stored before this existed.
+    history: tuple[tuple[Decision, ...], ...] = ()
     stale_reason: str | None = None
     updated_at: datetime = Field(default_factory=utc_now)
 

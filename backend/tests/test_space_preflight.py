@@ -27,7 +27,10 @@ from typing import Any, NamedTuple
 import pytest
 from fastapi.testclient import TestClient
 
-from app.core.sort_plan import build_frozen_sort_plan
+from app.api.routes import sorting
+from app.api.routes.sorting import _bytes_written, _refuse_unsafe_moves
+from app.core.exceptions import ConflictError
+from app.core.sort_plan import FrozenSortAction, FrozenSortPlan, build_frozen_sort_plan
 from app.services.quarantine import preflight
 
 
@@ -199,6 +202,49 @@ class TestPerVolumeBudget:
 
         assert result.ready is False
         assert len(result.volumes) == 1
+
+
+class TestWhatARunWrites:
+    """Every file counts once, and a move inside one drive writes nothing."""
+
+    def _actions(self, tmp_path: Path, *, move: bool) -> tuple[FrozenSortAction, ...]:
+        return tuple(
+            FrozenSortAction(
+                source_path=str(tmp_path / f"{number}.jpg"),
+                source_fingerprint="any",
+                destination_path=str(tmp_path / "destination" / f"{number}.jpg"),
+                reviewed_destination_path=str(tmp_path / "destination" / f"{number}.jpg"),
+                kind="quarantine" if number else ("move" if move else "copy"),
+                source_effect="remove_after_verification" if move else "retained",
+                expected_size_bytes=100,
+                disposition="quarantine" if number else "sort",
+            )
+            for number in range(2)
+        )
+
+    def test_a_set_aside_copy_is_not_counted_twice(self, tmp_path: Path) -> None:
+        assert _bytes_written(self._actions(tmp_path, move=False), tmp_path) == 200
+
+    def test_a_move_inside_one_drive_needs_no_space(self, tmp_path: Path) -> None:
+        missing = tmp_path / "not" / "yet"
+        assert _bytes_written(self._actions(tmp_path, move=True), missing) == 0
+
+    def test_a_move_to_another_drive_needs_the_full_space(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        destination = tmp_path / "destination"
+        destination.mkdir()
+        monkeypatch.setattr(sorting, "_volume_of", lambda path: 1 if path == destination else 2)
+        actions = self._actions(tmp_path, move=True)
+        assert _bytes_written(actions, destination) == 200
+
+        plan = FrozenSortPlan.model_construct(plan_id="plan", actions=actions)
+        monkeypatch.setattr("sys.platform", "linux")
+        with pytest.raises(ConflictError) as refused:
+            _refuse_unsafe_moves(str(destination), plan)
+        assert refused.value.details["files"] == 2
+        monkeypatch.setattr("sys.platform", "win32")
+        _refuse_unsafe_moves(str(destination), plan)
 
 
 class TestTheStartRouteRefusesARunThatCannotFit:

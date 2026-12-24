@@ -424,6 +424,20 @@ def _enable_wal(connection: sqlite3.Connection, busy_timeout_ms: int) -> None:
         time.sleep(min(0.02, remaining))
 
 
+def _is_backup(path: Path, version: int) -> bool:
+    """Whether *path* is a readable catalog of this version, not just a file."""
+    if not path.is_file():
+        return False
+    try:
+        with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)) as backup:
+            return (
+                backup.execute("PRAGMA quick_check").fetchone()[0] == "ok"
+                and int(backup.execute("PRAGMA user_version").fetchone()[0]) == version
+            )
+    except sqlite3.Error:
+        return False
+
+
 class MediaCatalog:
     """The catalog's only writer and reader.
 
@@ -468,7 +482,7 @@ class MediaCatalog:
         current_version = int(self._connection.execute("PRAGMA user_version").fetchone()[0])
         if 0 < current_version < CATALOG_SCHEMA_VERSION:
             backup = self.path.with_name(f"{self.path.name}.v{current_version}.backup")
-            if not backup.exists():
+            if not _is_backup(backup, current_version):
                 self._back_up(backup, current_version)
         return apply_schema(self._connection)
 
@@ -481,7 +495,7 @@ class MediaCatalog:
                 copied = int(destination.execute("PRAGMA user_version").fetchone()[0])
             # Another process may have migrated the catalog in the meantime. It
             # took its own backup first, and this copy is not the old version.
-            if copied == version and not backup.exists():
+            if copied == version and not _is_backup(backup, version):
                 os.replace(partial, backup)
 
     def close(self) -> None:

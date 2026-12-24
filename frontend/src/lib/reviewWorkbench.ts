@@ -351,6 +351,20 @@ export interface KeeperRanking {
 }
 
 /**
+ * The rule that really ranks *group*. "Likely original" reads names and folders,
+ * which only means something between identical files; look-alike files differ in
+ * content, so there it judges quality: a small messenger copy in a simple folder
+ * must not be suggested over the full photo. The backend applies rules to
+ * identical files only, so this has no counterpart there.
+ */
+export function effectivePolicy(
+  group: Pick<DuplicateGroup, "kind">,
+  policy: KeeperPolicyId,
+): KeeperPolicyId {
+  return policy === "smart" && group.kind !== "exact" ? "best_quality" : policy;
+}
+
+/**
  * Rank a group and retain the decisive criterion used by that same ordering.
  *
  * The explanation must not independently reimplement the policy: if selection
@@ -463,7 +477,7 @@ export function keeperRanking(group: DuplicateGroup, policy: KeeperPolicyId): Ke
     };
   };
 
-  switch (policy) {
+  switch (effectivePolicy(group, policy)) {
     case "smart":
       // Exact-group members are byte-identical, so nothing about the content can
       // separate them. What differs is where they live and what they are called:
@@ -515,7 +529,8 @@ export function keeperRanking(group: DuplicateGroup, policy: KeeperPolicyId): Ke
       return best(members, [
         {
           rung: "longest_filename",
-          value: (m) => -filename(m).length,
+          // Characters, not UTF-16 units, so an emoji counts as the backend counts it.
+          value: (m) => -[...filename(m)].length,
         },
         { rung: "largest_size", value: (m) => -size(m) },
         { rung: "stable_identity", value: identity },
@@ -524,7 +539,7 @@ export function keeperRanking(group: DuplicateGroup, policy: KeeperPolicyId): Ke
       return best(members, [
         {
           rung: "shortest_filename",
-          value: (m) => filename(m).length,
+          value: (m) => [...filename(m)].length,
         },
         { rung: "largest_size", value: (m) => -size(m) },
         { rung: "stable_identity", value: identity },

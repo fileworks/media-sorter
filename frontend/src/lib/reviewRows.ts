@@ -212,20 +212,22 @@ function statusOf(item: PreviewItem): RowStatus {
     case "failed":
       return "unreadable";
     // `keep_in_place` is the deduplicate-only run mode, where a file that is
-    // neither duplicate nor junk does not move at all.
+    // neither duplicate nor junk does not move at all. `duplicate_unknown` was
+    // not compared to the end: the run leaves the file until it is.
     case "review_only":
     case "keep_in_place":
+    case "duplicate_unknown":
       return "keep_in_place";
     default:
       return "organize";
   }
 }
 
-function flagsOf(item: PreviewItem, nameCounts: Map<string, number>): RowFlag[] {
+function flagsOf(item: PreviewItem, provenance: PreviewItem["provenance"] | null): RowFlag[] {
   const flags: RowFlag[] = [];
-  if (item.destination !== null && (nameCounts.get(item.destination) ?? 0) > 1) {
-    flags.push("name_clash");
-  }
+  // The planned paths already carry the suffix, so only the plan's own record
+  // still says that two files wanted one name.
+  if (provenance?.path?.some((step) => step.decision === "collision")) flags.push("name_clash");
   if (item.duplicate_evaluation === "unknown") flags.push("duplicate_pending");
   if ((item.companions?.length ?? 0) > 0 || item.unit_primary === false) {
     flags.push("unit_member");
@@ -261,7 +263,12 @@ function reasonOf(item: PreviewItem, stack: RowStack | null): RowReason {
 
   switch (item.status) {
     case "failed":
-      return { key: "review.reason.unreadable" };
+      return {
+        key:
+          item.destination === null
+            ? "review.reason.unreadable"
+            : "review.reason.unreadableSetAside",
+      };
     case "junk":
       return item.quarantine_reason
         ? { key: "review.reason.junkBecause", params: { rule: item.quarantine_reason } }
@@ -638,9 +645,10 @@ export function toReviewRows(
   stacks: DuplicateGroup[] = [],
   decisionInput: DecisionInput = new Map(),
   recommendations: ReadonlyMap<string, KeeperProposal> = new Map(),
-  placements: readonly ReviewedPlacement[] = [],
+  /** Undefined until the server has placed the reviewed files. */
+  placements?: readonly ReviewedPlacement[],
 ): ReviewRow[] {
-  const placementBySource = new Map(placements.map((placement) => [placement.source, placement]));
+  const placementBySource = new Map(placements?.map((placement) => [placement.source, placement]));
   const groups = catalogGroupsForRun(result.items, stacks);
   const planSets = uncoveredPlanSets(result.items, groups);
   const decisionSets = new Map<string, DecisionSet>();
@@ -663,11 +671,6 @@ export function toReviewRows(
     });
   }
   const decisions = usableDecisions(normalizeDecisions(decisionInput), decisionSets);
-  const nameCounts = new Map<string, number>();
-  for (const item of result.items) {
-    if (item.destination === null) continue;
-    nameCounts.set(item.destination, (nameCounts.get(item.destination) ?? 0) + 1);
-  }
 
   const stacksBySource = new Map<string, RowStack[]>();
   const addStack = (source: string, stack: RowStack) => {
@@ -739,18 +742,23 @@ export function toReviewRows(
       memberships.some((entry) => entry.hasBaseline || entry.decisionKind !== null);
     const placement = reviewed ? placementBySource.get(item.source) : undefined;
     const destination = reviewed ? (placement?.destination ?? null) : item.destination;
+    const provenance = reviewed ? (placement?.provenance ?? null) : (item.provenance ?? null);
+    // Placed, and nothing to do: "only find duplicates" leaves a kept file alone.
+    const staysPut = reviewed && placements !== undefined && placement === undefined;
     const base = distinct && item.status === "duplicate" ? "organize" : statusOf(item);
     const reasonItem = placement?.keeper
       ? { ...item, status: "duplicate" as const }
       : placement?.disposition === "sort"
         ? { ...item, status: "sort" as const, provenance: placement.provenance ?? undefined }
-        : item;
+        : staysPut
+          ? { ...item, status: "keep_in_place" as const }
+          : item;
     return {
       source: item.source,
       name: basename(item.source),
       folder: dirname(item.source),
       destination,
-      destinationPending: reviewed && placement === undefined,
+      destinationPending: reviewed && placements === undefined,
       wouldBeDestination: item.would_be_destination ?? null,
       status: baseline
         ? "baseline"
@@ -758,12 +766,14 @@ export function toReviewRows(
           ? "duplicate"
           : placement?.disposition === "sort"
             ? "organize"
-            : reviewed && !distinct && !stack?.isKeeper
-              ? "duplicate"
-              : base,
+            : staysPut
+              ? "keep_in_place"
+              : reviewed && !distinct && !stack?.isKeeper
+                ? "duplicate"
+                : base,
       coveredBy: item.covered_by ?? null,
       coveredPath: item.status === "already_in_destination" ? (item.duplicate_of ?? null) : null,
-      flags: flagsOf(item, nameCounts),
+      flags: flagsOf(item, provenance),
       sizeBytes: item.file_size ?? null,
       date: item.extracted_date,
       dateSource: item.metadata_source,
@@ -781,7 +791,7 @@ export function toReviewRows(
       }),
       unitWarnings: item.unit_warnings ?? [],
       protected: stack?.protected ?? false,
-      provenance: reviewed ? (placement?.provenance ?? null) : (item.provenance ?? null),
+      provenance,
       stack,
       memberships,
       reason: reasonOf(reasonItem, stack),
@@ -967,7 +977,8 @@ export interface SelectionActions {
   reasons: Partial<Record<"keepOnlyThis" | "compare", SelectionReason>>;
 }
 
-export type SelectionReason = "notInSet" | "selectOne" | "baselineProtected" | "selectTwo";
+export type SelectionReason =
+  "notInSet" | "selectOne" | "baselineProtected" | "cannotKeep" | "selectTwo";
 
 /**
  * What the selection bar may offer, and why not when it may not.
@@ -979,15 +990,20 @@ export function selectionActions(selected: ReviewRow[]): SelectionActions {
   const reasons: SelectionActions["reasons"] = {};
   const only = selected.length === 1 ? selected[0] : undefined;
   const canKeepOnlyThis =
-    only !== undefined && only.stack !== null && only.stack.hasBaseline !== true;
+    only !== undefined &&
+    only.stack !== null &&
+    only.stack.hasBaseline !== true &&
+    only.stack.cannotKeep !== true;
   const canCompare = selected.length === 2;
   if (!canKeepOnlyThis) {
     reasons.keepOnlyThis =
       only?.stack?.hasBaseline === true
         ? "baselineProtected"
-        : selected.length === 1
-          ? "notInSet"
-          : "selectOne";
+        : only?.stack?.cannotKeep === true
+          ? "cannotKeep"
+          : selected.length === 1
+            ? "notInSet"
+            : "selectOne";
   }
   if (!canCompare) {
     reasons.compare = "selectTwo";

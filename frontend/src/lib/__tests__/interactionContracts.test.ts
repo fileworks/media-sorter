@@ -181,7 +181,7 @@ describe("the confirmation policy", () => {
 describe("starting a run", () => {
   it("ties the button and its action to the same preflight answer", () => {
     const main = sourceOf("src/pages/MainPage.tsx");
-    expect(main).toContain("const runAllowed = runCheck.executable;");
+    expect(main).toContain("const runAllowed = runCheck.executable && decisionsSaved;");
     expect(main).toMatch(/ok: runAllowed && !isSorting,/);
     expect(main).toMatch(/const startRun = useCallback\(\(\) => \{\s+if \([^{]*!runAllowed \|\|/);
     expect(main.match(/sorting\.startSorting\(/g)).toHaveLength(1);

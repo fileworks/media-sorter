@@ -83,7 +83,7 @@ def format_preview(preview: Dict[str, Any]) -> str:
         lines.append("  File destinations:")
         for item in items[:20]:  # show first 20
             src = item.get("source", "?")
-            dst = item.get("destination", "?")
+            dst = item.get("destination") or "stays where it is"
             date_str = item.get("extracted_date", "unknown")
             tags = item.get("tags", [])
             tag_str = f"  [{', '.join(tags)}]" if tags else ""

@@ -57,6 +57,27 @@ def test_persistent_publication_lock_fails_and_restores_previous_bundle(
     assert (staged / "ffmpeg.exe").read_bytes() == b"new"
 
 
+def test_the_only_bundle_left_by_an_interrupted_publication_survives_another_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    staged, destination = tmp_path / "staged", tmp_path / "ffmpeg"
+    previous = tmp_path / ".ffmpeg.previous"
+    staged.mkdir()
+    previous.mkdir()
+    (previous / "ffmpeg").write_bytes(b"previous")
+    replace = os.replace
+
+    def fail_for_the_new_bundle(source: Path, target: Path) -> None:
+        if source == staged:
+            raise OSError(errno.EIO, "storage failure")
+        replace(source, target)
+
+    monkeypatch.setattr(fetch_ffmpeg.os, "replace", fail_for_the_new_bundle)
+    with pytest.raises(OSError, match="storage failure"):
+        fetch_ffmpeg._publish_bundle(staged, destination)
+    assert (destination / "ffmpeg").read_bytes() == b"previous"
+
+
 def test_unrelated_publication_errors_are_not_retried(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -21,7 +21,7 @@ import { Select, SelectItem } from "@/components/ui/select";
 import { useI18n } from "@/i18n/I18nContext";
 import { sourceFolder } from "@/lib/duplicateDecisions";
 import { formatBytes } from "@/lib/formatters";
-import { decisionImpact, folderKeeper, type SetEntry } from "@/lib/reviewBrowse";
+import { decisionImpact, folderKeeper, keptWholeCount, type SetEntry } from "@/lib/reviewBrowse";
 import { SELECTABLE_KEEPER_POLICIES, type KeeperPolicyId } from "@/types/api";
 
 export interface BulkChoice {
@@ -96,11 +96,25 @@ function RuleOperand({
   );
 }
 
+/** Shown to nobody: working it out for a closed dialog would cost every decision. */
+const NO_IMPACT: ReturnType<typeof decisionImpact> = { decided: 0, setAside: 0, bytes: 0 };
+const NO_SETS: readonly SetEntry[] = [];
+
+/** Says how many sets hold files that only look alike, or nothing when none does. */
+function lookAlikes(
+  sets: readonly SetEntry[],
+  tCount: ReturnType<typeof useI18n>["tCount"],
+): string | null {
+  const count = sets.filter((entry) => entry.setKind !== "exact").length;
+  return count === 0 ? null : tCount("review.bulk.lookAlikes", count);
+}
+
 export function BulkDecideDialog({
   open,
   title,
   scope,
   scopeLabel,
+  caution = null,
   choices,
   footnote,
   onClose,
@@ -110,6 +124,8 @@ export function BulkDecideDialog({
   /** How many sets the actions below would act on. */
   scope: number;
   scopeLabel: string;
+  /** What the scope contains that deserves a look before all of it is decided. */
+  caution?: string | null;
   choices: readonly BulkChoice[];
   /** One line under the actions — what this never touches. */
   footnote: string;
@@ -165,6 +181,7 @@ export function BulkDecideDialog({
       <ModalHeader />
       <ModalBody>
         <p className="text-xs text-muted-foreground">{scopeLabel}</p>
+        {caution !== null && <p className="mt-1 text-xs text-warning">{caution}</p>}
 
         <ul className="mt-3 space-y-2">
           {choices.map((choice) => {
@@ -265,8 +282,11 @@ export function AcceptRecommendationsDialog({
   const { t, tCount, locale } = useI18n();
   const openCount = openSets.length;
   const impact = useMemo(
-    () => decisionImpact(openSets, (entry) => entry.proposedKeeper?.source ?? null, allSets),
-    [allSets, openSets],
+    () =>
+      open
+        ? decisionImpact(openSets, (entry) => entry.proposedKeeper?.source ?? null, allSets)
+        : NO_IMPACT,
+    [allSets, open, openSets],
   );
 
   return (
@@ -275,6 +295,7 @@ export function AcceptRecommendationsDialog({
       title={t("review.bulk.recommendTitle")}
       scope={openCount}
       scopeLabel={tCount("review.bulk.recommendScope", openCount)}
+      caution={lookAlikes(openSets, tCount)}
       footnote={t("review.keepRule.scope")}
       onClose={onClose}
       choices={[
@@ -315,7 +336,7 @@ function folderOptionsFor(sets: readonly SetEntry[]): string[] {
 export function SelectionDecisionsDialog({
   open,
   allSets,
-  sets,
+  sets: selection,
   rule,
   ruleLabel,
   onRule,
@@ -339,6 +360,7 @@ export function SelectionDecisionsDialog({
   onClose: () => void;
 }) {
   const { t, tCount, locale } = useI18n();
+  const sets = open ? selection : NO_SETS;
   const [folder, setFolder] = useState("");
   const folders = useMemo(() => folderOptionsFor(sets), [sets]);
 
@@ -369,10 +391,10 @@ export function SelectionDecisionsDialog({
   // Both consequences are derived from the live props, so changing the folder
   // restates what that folder costs rather than leaving the last one's figures
   // beside a different choice.
-  const ruleImpact = useMemo(
-    () => decisionImpact(sets, (entry) => keepSourceByRule(entry.id, rule), allSets),
-    [allSets, keepSourceByRule, rule, sets],
-  );
+  const ruleImpact = useMemo(() => {
+    const keepers = new Map(byRule.map(({ setId, source }) => [setId, source]));
+    return decisionImpact(sets, (entry) => keepers.get(entry.id) ?? null, allSets);
+  }, [allSets, byRule, sets]);
   const folderImpact = useMemo(
     () =>
       decisionImpact(
@@ -383,12 +405,15 @@ export function SelectionDecisionsDialog({
     [allSets, folder, sets],
   );
 
+  const keptWhole = useMemo(() => keptWholeCount(sets, allSets), [allSets, sets]);
+
   return (
     <BulkDecideDialog
       open={open}
       title={t("review.bulk.selectionTitle")}
       scope={sets.length}
       scopeLabel={tCount("review.setSelection.count", sets.length)}
+      caution={lookAlikes(sets, tCount)}
       footnote={t("review.keepRule.scope")}
       onClose={onClose}
       choices={[
@@ -411,8 +436,9 @@ export function SelectionDecisionsDialog({
           id: "distinct",
           label: t("review.bulk.notDuplicates"),
           description: t("review.bulk.notDuplicates.help"),
-          decide: sets.length,
+          decide: keptWhole,
           consequence: t("review.bulk.consequence.keepAll"),
+          cannotKey: "review.bulk.cannotKeepAll",
           disabled: false,
           onApply: () => onKeepAllMany(sets.map((entry) => entry.id)),
         },

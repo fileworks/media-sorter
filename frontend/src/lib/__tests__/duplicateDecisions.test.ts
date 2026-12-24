@@ -126,6 +126,36 @@ describe("keeper proposal rationale", () => {
   });
 });
 
+describe("the default rule for look-alike files", () => {
+  const full = member("full", {
+    path: "DCIM/2024/IMG_0421 (1).jpg",
+    dimensions: [4000, 3000],
+    size: 9000,
+    modified: 2000,
+  });
+  const small = member("small", { path: "IMG_0421.jpg", modified: 1000 });
+
+  it.each(["similar", "burst"] as const)("keeps the better picture of a %s set", (kind) => {
+    const set = { ...group(small, full), kind };
+    const proposal = keeperRecommendations([set], "smart").get(set.group_id);
+    expect(proposal?.memberId).toBe("full");
+    expect(proposal?.rationale.winningRung.key).toBe("review.resolve.rationale.rung.pixelCount");
+  });
+
+  it("still reads names and folders between identical files", () => {
+    const set = group(full, small);
+    expect(keeperRecommendations([set], "smart").get(set.group_id)?.memberId).toBe("small");
+  });
+
+  it("says when a size could not be read", () => {
+    const unread = member("unread", { dimensions: null });
+    const set = { ...group(full, unread), kind: "similar" as const };
+    expect(keeperRationale(set, "smart").limitation?.key).toBe(
+      "review.resolve.rationale.limitation.unmeasuredQuality",
+    );
+  });
+});
+
 describe("a recommendation outlives the decision it produced", () => {
   const sets = group(member("winner", { size: 200 }), member("other", { size: 100 }));
   const accepted = new Map<string, DuplicateDecision>([

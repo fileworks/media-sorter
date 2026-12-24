@@ -14,6 +14,7 @@ incompatibility.
 from __future__ import annotations
 
 import json
+import os
 from datetime import timedelta
 from pathlib import Path
 
@@ -24,7 +25,9 @@ from app.core.integrity import utc_now
 from app.core.plan_store import (
     DIAGNOSTIC_RETENTION,
     EXECUTION_WINDOW,
+    MAX_STORED_PLANS,
     PLAN_STORE_FORMAT_VERSION,
+    TEMP_SUFFIX,
     InvalidPlanStoreError,
     PlanExpiredError,
     PlanStore,
@@ -193,6 +196,32 @@ class TestExpiry:
         past = stored.expires_at + DIAGNOSTIC_RETENTION
         assert store.purge_expired(now=past) == (plan.plan_id,)
         assert not store.path_for(plan.plan_id).exists()
+
+    def test_only_the_newest_plans_are_kept(self, store: PlanStore, tmp_path: Path) -> None:
+        """Every preview of a large library leaves a file of hundreds of megabytes."""
+        plans = [
+            _plan(tmp_path).model_copy(update={"plan_id": f"sortplan_{number}"})
+            for number in range(MAX_STORED_PLANS + 2)
+        ]
+        for number, plan in enumerate(plans):
+            store.save(plan)
+            os.utime(store.path_for(plan.plan_id), (2e9 + number, 2e9 + number))
+
+        assert store.purge_expired() == ("sortplan_0", "sortplan_1")
+        assert store.load(plans[-1].plan_id).plan == plans[-1]
+        assert store.purge_expired() == ()
+
+    def test_an_interrupted_write_does_not_stay_forever(
+        self, store: PlanStore, tmp_path: Path
+    ) -> None:
+        store.save(_plan(tmp_path))
+        leftover = store.root / f"x{TEMP_SUFFIX}"
+        leftover.write_text("{", "utf8")
+        store.purge_expired()
+        assert leftover.exists()
+        os.utime(leftover, (1e9, 1e9))
+        store.purge_expired()
+        assert not leftover.exists()
 
     def test_a_start_never_purges_implicitly(self, store: PlanStore, tmp_path: Path) -> None:
         """An expiry answered as "no such plan" is a worse answer."""

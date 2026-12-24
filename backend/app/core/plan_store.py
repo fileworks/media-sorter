@@ -23,7 +23,8 @@ plan" must never be answered the same way:
 
 * `PlanExpiredError` — past its 24-hour execution window. The file is kept for a
   seven-day diagnostic window so a user asking "what happened to my plan" gets
-  an answer rather than a shrug.
+  an answer rather than a shrug. A new preview removes older ones, and all but the
+  ten newest.
 * `InvalidPlanStoreError` — truncated, corrupt, or a leftover temporary file.
   Quarantined rather than deleted; a plan that failed to parse is evidence.
 * `UnsupportedPlanStoreVersionError` — written by a newer build. Refused
@@ -67,6 +68,9 @@ TEMP_SUFFIX: Final = ".plan.tmp"
 EXECUTION_WINDOW = timedelta(hours=24)
 #: How long an expired plan is still readable for diagnostics.
 DIAGNOSTIC_RETENTION = timedelta(days=7)
+#: How many plans are kept however recent they are. A plan for a large library is
+#: hundreds of megabytes, and every changed setting makes a new one.
+MAX_STORED_PLANS: Final = 10
 
 
 class PlanStoreError(RuntimeError):
@@ -287,7 +291,7 @@ class PlanStore:
         """Atomically replace one JSON object and make the directory entry durable."""
         self.root.mkdir(parents=True, exist_ok=True)
         temporary = target.with_name(f"{target.name}{TEMP_SUFFIX}")
-        payload = json.dumps(value, ensure_ascii=False, indent=2)
+        payload = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
         try:
             with temporary.open("w", encoding="utf-8") as handle:
                 handle.write(payload)
@@ -305,28 +309,57 @@ class PlanStore:
             raise PlanStoreError(f"Could not persist the reviewed plan: {exc}") from exc
 
     def purge_expired(self, *, now: datetime | None = None) -> tuple[str, ...]:
-        """Remove plans past even the diagnostic window. Explicit, never implicit.
+        """Remove plans past even the diagnostic window, and all but the newest few.
 
-        A `start` never calls this: silently discarding a plan the user is about
-        to name would turn an expiry into a "no such plan", which is precisely
-        the confusion the typed errors exist to prevent.
+        A finished preview calls this, a `start` never does: silently discarding a
+        plan the user is about to name would turn an expiry into a "no such plan",
+        which is precisely the confusion the typed errors exist to prevent.
         """
         if not self.root.is_dir():
             return ()
+        moment = now or utc_now()
+        lifetime = EXECUTION_WINDOW + DIAGNOSTIC_RETENTION
         removed: list[str] = []
-        for path in sorted(self.root.glob(f"*{PLAN_SUFFIX}")):
-            plan_id = path.name[: -len(PLAN_SUFFIX)]
-            try:
-                envelope = json.loads(path.read_text(encoding="utf-8"))
-                expires_at = _parse_timestamp(envelope.get("expires_at"), "expires_at")
-            except (OSError, ValueError, json.JSONDecodeError, InvalidPlanStoreError):
-                continue
-            if (now or utc_now()) >= expires_at + DIAGNOSTIC_RETENTION:
+        with self._write_lock:
+            written: list[tuple[float, Path]] = []
+            for path in self.root.iterdir():
+                if not path.name.endswith((PLAN_SUFFIX, TEMP_SUFFIX)):
+                    continue
+                try:
+                    written.append((path.stat().st_mtime, path))
+                except OSError:
+                    continue
+            newest = sorted(
+                (item for item in written if item[1].name.endswith(PLAN_SUFFIX)), reverse=True
+            )
+            for position, (modified, path) in enumerate(newest):
+                # The date of the file saves reading hundreds of megabytes; only a
+                # plan close to its end is opened for the exact time.
+                age = moment.timestamp() - modified
+                if position < MAX_STORED_PLANS and (
+                    age < (lifetime - timedelta(days=1)).total_seconds()
+                    or not self._past_retention(path, moment)
+                ):
+                    continue
+                plan_id = path.name[: -len(PLAN_SUFFIX)]
                 path.unlink(missing_ok=True)
                 self.review_path_for(plan_id).unlink(missing_ok=True)
                 self._known_plans.pop(plan_id, None)
                 removed.append(plan_id)
-        return tuple(removed)
+            for modified, path in written:
+                # Left by a write that a crash interrupted.
+                if path.name.endswith(TEMP_SUFFIX) and moment.timestamp() - modified > 86_400:
+                    path.unlink(missing_ok=True)
+        return tuple(sorted(removed))
+
+    @staticmethod
+    def _past_retention(path: Path, moment: datetime) -> bool:
+        try:
+            envelope = json.loads(path.read_text(encoding="utf-8"))
+            expires_at = _parse_timestamp(envelope.get("expires_at"), "expires_at")
+        except (OSError, ValueError, InvalidPlanStoreError):
+            return False
+        return moment >= expires_at + DIAGNOSTIC_RETENTION
 
     def _quarantine(self, path: Path, reason: str) -> None:
         """Move an unreadable plan aside. It is evidence, not litter."""

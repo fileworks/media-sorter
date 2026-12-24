@@ -7,6 +7,7 @@ from pathlib import Path
 from app.core.logging_config import get_logger
 from app.utils.ffmpeg_utils import run_ffprobe_json
 from app.utils.media_utils import is_image, is_video
+from app.utils.safe_rewrite import private_candidate, swap_in
 
 logger = get_logger(__name__)
 
@@ -40,16 +41,6 @@ class RepairService:
             return self.repair_video(path)
 
         return False
-
-    @staticmethod
-    def _repair_tmp(path: Path) -> Path:
-        """Return an unambiguous temp path: <stem>.repair.tmp<suffix>.
-
-        The suffix keeps the format recognisable for the encoder, but
-        '.repair.tmp' in the name prevents it from being re-scanned as
-        a real media file on a later run.
-        """
-        return path.with_name(path.stem + ".repair.tmp" + path.suffix)
 
     @staticmethod
     def validate_image(path: Path) -> tuple[bool, str | None]:
@@ -105,11 +96,11 @@ class RepairService:
 
     @staticmethod
     def repair_image(path: Path) -> bool:
-        """Re-encode to a temp, validate it, swap in only if valid.
+        """Re-encode into a private directory, validate, swap in only if valid.
 
         Returns True only when a VALID file was produced.
-        Never leaves a broken file or a *.repair.tmp.* behind.
-        Never replaces the original with an invalid file.
+        Never replaces the original with an invalid file, and never writes to a
+        name another file could own.
         Scopes LOAD_TRUNCATED_IMAGES so the global flag is never leaked.
         RAW files are not safely re-encodable in-place — returns False immediately.
         """
@@ -121,85 +112,71 @@ class RepairService:
         if suffix in RAW_EXTENSIONS:
             return False  # RAW is not safely re-encodable in place
 
-        tmp = RepairService._repair_tmp(path)
+        is_jpeg = suffix in {".jpg", ".jpeg", ".jpe", ".jfif"}
         prev = ImageFile.LOAD_TRUNCATED_IMAGES
         try:
             ImageFile.LOAD_TRUNCATED_IMAGES = True  # scoped — restored in finally
-            with open_image(path) as img:
-                if img is None:
+            with private_candidate(path) as tmp:
+                with open_image(path) as img:
+                    if img is None:
+                        return False
+                    img.load()
+                    # Date, camera, place and colours belong to the photo as much
+                    # as its pixels; Pillow only keeps what it is handed.
+                    details = {
+                        key: img.info[key] for key in ("exif", "icc_profile") if img.info.get(key)
+                    }
+                    if is_jpeg:
+                        details["quality"] = 95
+                    # JPEG-suffixed temps can't hold alpha/palette — flatten like conversion does.
+                    out_img = img
+                    if is_jpeg and img.mode in ("RGBA", "LA", "P"):
+                        bg = Image.new("RGB", img.size, (255, 255, 255))
+                        alpha = img.split()[-1] if img.mode in ("RGBA", "LA") else None
+                        bg.paste(img.convert("RGBA"), mask=alpha)
+                        out_img = bg
+                    out_img.save(tmp, **details)
+                ok, _ = RepairService.validate_image(tmp)
+                if not ok:
                     return False
-                img.load()
-                # JPEG-suffixed temps can't hold alpha/palette — flatten like conversion does.
-                out_img = img
-                if suffix in {".jpg", ".jpeg", ".jpe", ".jfif"} and img.mode in (
-                    "RGBA",
-                    "LA",
-                    "P",
-                ):
-                    bg = Image.new("RGB", img.size, (255, 255, 255))
-                    alpha = img.split()[-1] if img.mode in ("RGBA", "LA") else None
-                    bg.paste(img.convert("RGBA"), mask=alpha)
-                    out_img = bg
-                out_img.save(tmp)
-            ok, _ = RepairService.validate_image(tmp)
-            if not ok:
-                tmp.unlink(missing_ok=True)
-                return False
-            tmp.replace(path)
+                swap_in(tmp, path)
             logger.info("Repaired image", path=str(path))
             return True
         except Exception as exc:
             logger.warning("Image repair failed", path=str(path), error=str(exc))
-            tmp.unlink(missing_ok=True)
             return False
         finally:
             ImageFile.LOAD_TRUNCATED_IMAGES = prev  # never leak the global mutation
 
     @staticmethod
     def repair_video(path: Path) -> bool:
-        """Remux to a temp, validate, swap in only on success.
+        """Remux into a private directory, validate, swap in only on success.
 
         Invariant: after this call, the file at *path* is either the unchanged
         original (False returned) or a verified-valid replacement (True returned).
-        No *.repair.tmp.* leftover is ever left on disk.
         """
-        tmp = RepairService._repair_tmp(path)
         try:
-            result = subprocess.run(
-                [
-                    "ffmpeg",
-                    "-err_detect",
-                    "ignore_err",
-                    "-i",
-                    str(path),
-                    "-c",
-                    "copy",
-                    "-y",
-                    str(tmp),
-                ],
-                capture_output=True,
-                text=True,
-                timeout=3600,
-            )
-            if result.returncode == 0 and tmp.exists():
-                valid, _ = RepairService.validate_video(tmp)
-                if valid:
-                    tmp.replace(path)
-                    logger.info("Repaired video", path=str(path))
-                    return True
+            with private_candidate(path) as tmp:
+                command = ["ffmpeg", "-err_detect", "ignore_err", "-i", str(path)]
+                command += ["-map", "0", "-copy_unknown", "-map_metadata", "0"]
+                command += ["-c", "copy", "-y", str(tmp)]
+                result = subprocess.run(command, capture_output=True, text=True, timeout=3600)
+                if result.returncode == 0 and tmp.exists():
+                    valid, _ = RepairService.validate_video(tmp)
+                    if valid:
+                        swap_in(tmp, path)
+                        logger.info("Repaired video", path=str(path))
+                        return True
             logger.warning("Video repair failed", path=str(path), stderr=result.stderr[:200])
-            tmp.unlink(missing_ok=True)
             return False
         except subprocess.TimeoutExpired:
             logger.warning("Video repair timed out", path=str(path))
-            tmp.unlink(missing_ok=True)
             return False
         except FileNotFoundError:
             logger.debug("ffmpeg not found; cannot repair video", path=str(path))
             return False
         except Exception as exc:
             logger.warning("Video repair error", path=str(path), error=str(exc))
-            tmp.unlink(missing_ok=True)
             return False
 
     async def attempt_repair(self, path: Path) -> Path | None:

@@ -51,6 +51,9 @@ backend/.venv/bin/python -m cli.main preview
 
 In Windows PowerShell substitute `backend/.venv/Scripts/python.exe`; environment
 variables use `$env:MEDIASORT_API_URL` and `$env:MEDIASORT_API_CAPABILITY`.
-Only start execution after reviewing the plan: `sort start --watch`, followed by
-`sort report TASK_ID`. Retain independent backups; do not remove named volumes
+`preview` ends with the ID of its plan. After checking the output, run exactly that plan
+with `sort start --plan PLAN_ID --watch`, then read `sort report TASK_ID`. Files added since
+the preview stay where they are and are listed as failed. Without `--plan`, `sort start` calculates and shows a
+new plan and asks before running it; `--yes` answers for unattended use. With `--watch` the
+exit code is 0 only when every file was handled. Retain independent backups; do not remove named volumes
 as a troubleshooting step. See [state/recovery](state-and-recovery.md).

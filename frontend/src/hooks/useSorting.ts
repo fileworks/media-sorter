@@ -4,6 +4,7 @@ import { api, type ReviewedSet, type ReviewedTags } from "@/services/api";
 import { isStatusUnavailable, usePollBackoff } from "@/hooks/usePollBackoff";
 import { useToast } from "@/context/toast-context";
 import { extractErrorMessage } from "@/lib/errorUtils";
+import { runRefusal } from "@/lib/runRefusal";
 import { useI18n } from "@/i18n/I18nContext";
 import { liveParts, type RunPart } from "@/lib/runParts";
 import type { OperationReport } from "@/types/api";
@@ -54,7 +55,7 @@ function isTally(value: unknown): value is Record<string, number> {
 }
 
 export function useSorting() {
-  const { t, formatNumber } = useI18n();
+  const { t, locale, formatNumber } = useI18n();
   const queryClient = useQueryClient();
   const { toast } = useToast();
 
@@ -224,13 +225,13 @@ export function useSorting() {
         setUiStatus("running");
       } catch (err) {
         releaseLoader();
-        const msg = extractErrorMessage(err, t("sort.startFailed")).message;
+        const msg = runRefusal(err, t, locale);
         setUiStatus("failed");
         setError(msg);
         toast(msg, "error");
       }
     },
-    [toast, queryClient, releaseLoader, t],
+    [toast, queryClient, releaseLoader, t, locale],
   );
 
   const cancelSorting = useCallback(async () => {

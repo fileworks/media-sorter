@@ -66,6 +66,18 @@ export function entrySortModel(entry: BrowseEntry): SortModel {
   return entry.kind === "file" ? rowSortModel(entry.row) : setSortModel(entry);
 }
 
+const collators = new Map<string, Intl.Collator>();
+
+/** `localeCompare` with options builds a collator per call: seconds for 20,000 files. */
+function collatorFor(locale: string): Intl.Collator {
+  let collator = collators.get(locale);
+  if (collator === undefined) {
+    collator = new Intl.Collator(locale, { sensitivity: "base" });
+    collators.set(locale, collator);
+  }
+  return collator;
+}
+
 /**
  * Name is ascending; size and date are descending, because "sort by size" is
  * never a request to see the smallest thing first. Ties fall back to the name
@@ -78,7 +90,7 @@ export function compareBySort(
   sort: ReviewSort,
   locale: string,
 ): number {
-  const byName = () => a.name.localeCompare(b.name, locale, { sensitivity: "base" });
+  const byName = () => collatorFor(locale).compare(a.name, b.name);
   if (sort === "name") return byName();
   if (sort === "size") {
     if (a.size === null && b.size === null) return byName();
@@ -94,14 +106,25 @@ export function compareBySort(
   return a.date < b.date ? 1 : -1;
 }
 
+/** Reads each item once, not once per comparison: a set looks through all its copies. */
+function sortBy<T>(
+  items: readonly T[],
+  model: (item: T) => SortModel,
+  sort: ReviewSort,
+  locale: string,
+): T[] {
+  return items
+    .map((item) => ({ item, model: model(item) }))
+    .sort((left, right) => compareBySort(left.model, right.model, sort, locale))
+    .map(({ item }) => item);
+}
+
 export function sortEntries(
   entries: readonly BrowseEntry[],
   sort: ReviewSort,
   locale: string,
 ): BrowseEntry[] {
-  return [...entries].sort((left, right) =>
-    compareBySort(entrySortModel(left), entrySortModel(right), sort, locale),
-  );
+  return sortBy(entries, entrySortModel, sort, locale);
 }
 
 export function sortRows(
@@ -109,13 +132,9 @@ export function sortRows(
   sort: ReviewSort,
   locale: string,
 ): ReviewRow[] {
-  return [...rows].sort((left, right) =>
-    compareBySort(rowSortModel(left), rowSortModel(right), sort, locale),
-  );
+  return sortBy(rows, rowSortModel, sort, locale);
 }
 
 export function sortSets(sets: readonly SetEntry[], sort: ReviewSort, locale: string): SetEntry[] {
-  return [...sets].sort((left, right) =>
-    compareBySort(setSortModel(left), setSortModel(right), sort, locale),
-  );
+  return sortBy(sets, setSortModel, sort, locale);
 }

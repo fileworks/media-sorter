@@ -22,7 +22,7 @@ use std::fmt;
 use std::net::TcpListener;
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::atomic::{AtomicI32, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -349,6 +349,14 @@ fn frontend_ready(app: tauri::AppHandle) {
 /// Reveal a file in the OS file manager (Finder / Explorer / file browser),
 /// selecting it where the platform supports it. Best-effort: the spawn is
 /// non-blocking and any failure is logged rather than surfaced.
+/// Whether the interface is in German, for the questions the shell asks itself.
+static GERMAN: AtomicBool = AtomicBool::new(false);
+
+#[tauri::command]
+fn frontend_language(language: String) {
+    GERMAN.store(language == "de", Ordering::Relaxed);
+}
+
 #[tauri::command]
 fn reveal_path(path: String) {
     if let Err(e) = reveal_in_file_manager(std::path::Path::new(&path)) {
@@ -823,7 +831,7 @@ fn may_close(window: &tauri::Window) -> bool {
         Decision::Ask(question) => question,
     };
     lifecycle::stage("close_question", &format!("{question:?}"));
-    let (message, confirm, decline) = question.text();
+    let (message, confirm, decline) = question.text(GERMAN.load(Ordering::Relaxed));
     let buttons = MessageDialogButtons::OkCancelCustom(confirm.into(), decline.into());
     let target = window.clone();
     window
@@ -952,6 +960,7 @@ fn launch(log_path: &std::path::Path) -> Result<i32, StartupError> {
             frontend_mounted,
             frontend_failure,
             frontend_log,
+            frontend_language,
             get_api_session,
             reveal_path
         ])

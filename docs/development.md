@@ -45,10 +45,11 @@ backend interpreter, so Windows does not need a Unix shell or `.venv/bin/python`
 
 ## Quality gates
 
-Linux CI uses Ubuntu 24.04; macOS CI (`macos-latest`) and both macOS release
-builds (`macos-26`, `macos-26-intel`) use macOS 26, still targeting macOS 12.
-Existing matrix/check names remain stable; all required gates still run. CI
-artifacts expire after seven days; published release downloads remain available.
+Linux CI uses Ubuntu 24.04; macOS CI (`macos-26`) and both macOS release builds
+(`macos-26`, `macos-26-intel`) use macOS 26, still targeting macOS 12. Existing
+matrix/check names such as `macos-latest` remain stable; all required gates still
+run. CI reports expire after seven days and files handed between jobs after one;
+published release downloads remain available.
 
 The backend uses **Ruff** (lint + format) and **mypy --strict** over `app` *and*
 `tests` — the scope lives in `pyproject.toml`, so `mypy` is invoked without a path. The frontend uses **ESLint** (flat config) + **Prettier**.
@@ -146,11 +147,11 @@ listed exactly in [state-and-recovery.md](state-and-recovery.md).
 
 ## Releasing
 
-The frontend pins a temporary `minimatch` 11.0.1 override for
+The frontend pins a temporary `minimatch` override for
 [GHSA-g3hv-75wg-m249](https://github.com/advisories/GHSA-g3hv-75wg-m249), because
-the lint toolchain still requests vulnerable 10.x. Remove the override when
-upstream dependency ranges include the patched version, then rerun lint,
-typechecking, tests and the complete npm audit.
+the lint toolchain used to request vulnerable 10.x. Its ranges now include the
+patched version, so the override can go with the next dependency update; then rerun
+lint, typechecking, tests and the complete npm audit.
 
 Routine Renovate branch updates stay inside the weekly window; urgent security
 updates remain immediate. CI pins native runner images while retaining stable

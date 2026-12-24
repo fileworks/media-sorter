@@ -39,7 +39,7 @@ function rowShows(row: ReviewRow, show: ShowFilter): boolean {
     case "companions":
       return row.companionCount > 0;
     case "stays":
-      return ["keep_in_place", "already_there", "baseline", "unreadable"].includes(row.status);
+      return row.status === "baseline" || (row.destination === null && !row.destinationPending);
   }
 }
 

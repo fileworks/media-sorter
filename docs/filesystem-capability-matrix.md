@@ -12,7 +12,8 @@ private name and deleted only if it is the published file itself, otherwise put
 back. Without hard links the move fails closed as on Windows. Their advisory
 locks cannot protect a separately copied destination against arbitrary writers:
 cross-volume moves and recovery cleanup therefore retain the source, report that
-protection is unavailable, and require Copy mode or manual review. This also
+protection is unavailable, and require Copy mode or manual review. A run that
+would move files between volumes there is refused before it starts. This also
 applies when quarantine is on a different volume. No platform falls back to an
 unprotected source unlink.
 

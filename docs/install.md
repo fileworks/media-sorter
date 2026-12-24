@@ -72,8 +72,6 @@ For a historical loose installation, close the app and back up its state using
 file list before removing anything. Do not recursively delete Program Files or
 run an old shared-root uninstaller without inspecting its removal scope. A new
 installer cannot safely guess which shared files belong to that old release.
-The version reset means a historical `1.0.x` installation may compare as newer
-than the current baseline; inspect it before attempting a downgrade.
 
 ### Antivirus blocks versus SmartScreen
 
@@ -130,7 +128,7 @@ older releases used `MediaSorter-portable.zip`. The launcher stays named
 
 The desktop window shows a themed loading screen while the local backend starts,
 initial settings load and saved progress is restored. It opens directly on the
-recovered Plan/Review screen or running task, without briefly showing Sources.
+recovered Plan/Review screen or running task, without briefly showing Folders.
 An initial session-check failure offers **Reload**; it does not expose a fresh
 workflow over progress that has not been checked.
 On Windows, the launcher and backend open without console windows; startup

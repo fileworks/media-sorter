@@ -5,7 +5,7 @@
  * the tiles and the charts, so a number that raises a question opens its files.
  */
 
-import { useMemo, useState } from "react";
+import { useDeferredValue, useMemo, useState } from "react";
 import type { IconType } from "react-icons";
 import {
   FiAlertTriangle,
@@ -139,28 +139,35 @@ function Chart({
  */
 function StatsDashboard({
   files,
+  matching,
   facets,
   search,
   onFacet,
 }: {
   files: readonly FileOperationRecord[];
+  /** Of `files`, those every filter leaves. */
+  matching: readonly FileOperationRecord[];
   facets: ReportFacets;
   search: string;
   onFacet: (facet: keyof ReportFacets, value: string) => void;
 }) {
   const { t, locale, formatNumber } = useI18n();
   const { stats, years, formats, cameras } = useMemo(() => {
-    const without = (facet?: keyof ReportFacets) => {
-      const rest = facet === undefined ? facets : { ...facets, [facet]: "" };
-      return reportStats(files.filter((file) => matchesReport(file, rest, search)));
-    };
+    const all = reportStats(matching);
+    // Only a chart whose own filter is set has other files to count.
+    const without = (facet: keyof ReportFacets) =>
+      facets[facet] === ""
+        ? all
+        : reportStats(
+            files.filter((file) => matchesReport(file, { ...facets, [facet]: "" }, search)),
+          );
     return {
-      stats: without(),
+      stats: all,
       years: without("year").years,
       formats: without("format").formats,
       cameras: without("camera").cameras,
     };
-  }, [files, facets, search]);
+  }, [files, matching, facets, search]);
   const bars = (entries: readonly StatEntry[], upper = false) =>
     entries.map(([id, members]) => ({
       id,
@@ -574,7 +581,9 @@ export function ReportPanel({ report }: ReportPanelProps) {
   const [exporting, setExporting] = useState<"csv" | "json" | null>(null);
   const [tab, setTab] = useState<ReportFilterTab>("all");
   const [facets, setFacets] = useState<ReportFacets>(NO_FACETS);
-  const [search, setSearch] = useState("");
+  const [typed, setSearch] = useState("");
+  // Typing stays quick over a long report; the figures follow a moment later.
+  const search = useDeferredValue(typed);
 
   const handleExport = async (format: "csv" | "json") => {
     if (exporting) return;
@@ -584,8 +593,7 @@ export function ReportPanel({ report }: ReportPanelProps) {
       const filename = `mediasort_${report.operation_id}_${new Date()
         .toISOString()
         .slice(0, 10)}.${format}`;
-      await triggerDownload(blob, filename);
-      toast(t("report.exportSuccess"), "success");
+      if (await triggerDownload(blob, filename)) toast(t("report.exportSuccess"), "success");
     } catch {
       toast(t("report.exportFailed"), "error");
     } finally {
@@ -601,18 +609,29 @@ export function ReportPanel({ report }: ReportPanelProps) {
     files.length > 0
       ? files.filter((file) => file.status === "already_in_destination").length
       : (summary.already_in_destination ?? 0);
-  const labelled = parts.map((part) => ({ ...part, label: t(`report.summary.${part.id}`) }));
+  const hasRecords = files.length > 0;
 
-  const inTab = useMemo(() => {
-    const statuses = REPORT_FILTER_TABS.find((option) => option.id === tab)?.statuses ?? null;
-    return statuses === null ? files : files.filter((file) => statuses.includes(file.status));
-  }, [files, tab]);
-  const matching = useMemo(
-    () => inTab.filter((file) => matchesReport(file, facets, search)),
-    [inTab, facets, search],
+  // The tiles count what the other filters leave, so each opens what it says.
+  const found = useMemo(
+    () => files.filter((file) => matchesReport(file, facets, search)),
+    [files, facets, search],
   );
+  const labelled = useMemo(
+    () =>
+      reportParts(summary, files, found).map((part) => ({
+        ...part,
+        label: t(`report.summary.${part.id}`),
+      })),
+    [files, found, summary, t],
+  );
+  const [inTab, matching] = useMemo(() => {
+    const statuses = REPORT_FILTER_TABS.find((option) => option.id === tab)?.statuses ?? null;
+    const only = (list: typeof files) =>
+      statuses === null ? list : list.filter((file) => statuses.includes(file.status));
+    return [only(files), only(found)];
+  }, [files, found, tab]);
   const options = useMemo(() => choices(files), [files]);
-  const filtered = tab !== "all" || search !== "" || FACETS.some((facet) => facets[facet] !== "");
+  const filtered = tab !== "all" || typed !== "" || FACETS.some((facet) => facets[facet] !== "");
   const reset = () => {
     setTab("all");
     setFacets(NO_FACETS);
@@ -736,22 +755,23 @@ export function ReportPanel({ report }: ReportPanelProps) {
         <ProportionBar segments={labelled} className="h-3" />
         <div className="flex flex-wrap gap-2">
           <PartTile
-            part={{ label: t("report.filter.all"), value: files.length }}
+            part={{ label: t("report.filter.all"), value: found.length }}
             active={tab === "all"}
-            onSelect={() => setTab("all")}
+            onSelect={hasRecords ? () => setTab("all") : null}
           />
           {labelled.map((part) => {
             const { tab: target } = part;
-            if (part.value === 0 && !["sorted", "duplicates"].includes(part.id)) return null;
+            const active = tab === target;
+            if (amount(part.id) === 0 && !["sorted", "duplicates"].includes(part.id)) return null;
             return (
               <PartTile
                 key={part.id}
                 part={part}
-                active={tab === target}
+                active={active}
                 onSelect={
-                  target === null || part.value === 0
+                  target === null || !hasRecords || (part.value === 0 && !active)
                     ? null
-                    : () => setTab(tab === target ? "all" : target)
+                    : () => setTab(active ? "all" : target)
                 }
               />
             );
@@ -808,8 +828,14 @@ export function ReportPanel({ report }: ReportPanelProps) {
         )}
       </section>
 
-      {files.length > 0 && (
-        <StatsDashboard files={inTab} facets={facets} search={search} onFacet={toggleFacet} />
+      {hasRecords && (
+        <StatsDashboard
+          files={inTab}
+          matching={matching}
+          facets={facets}
+          search={search}
+          onFacet={toggleFacet}
+        />
       )}
 
       <FileTable
@@ -822,7 +848,7 @@ export function ReportPanel({ report }: ReportPanelProps) {
         toolbar={
           <>
             <SearchField
-              value={search}
+              value={typed}
               onChange={setSearch}
               label={t("report.searchLabel")}
               placeholder={t("report.searchPlaceholder")}

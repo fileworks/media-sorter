@@ -9,6 +9,7 @@ import {
   type ReactNode,
 } from "react";
 import { catalogs, type MessageKey } from "@/i18n/messages";
+import { tellShellLanguage } from "@/lib/shellLog";
 import { readStored, writeStored } from "@/lib/storage";
 
 export type Locale = keyof typeof catalogs;
@@ -82,6 +83,7 @@ export function I18nProvider({
 
   useEffect(() => {
     document.documentElement.lang = locale;
+    tellShellLanguage(locale);
   }, [locale]);
 
   const value = useMemo<I18nValue>(

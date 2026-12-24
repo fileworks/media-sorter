@@ -1197,7 +1197,13 @@ export interface HistoryTotals extends RecordCounts {
   /** Oldest first, without the periods in which nothing ran. */
   timeline: {
     unit: "month" | "day";
-    points: { start: string; sorted: number; duplicates: number }[];
+    points: {
+      start: string;
+      sorted: number;
+      duplicates: number;
+      quarantined: number;
+      attention: number;
+    }[];
   };
 }
 

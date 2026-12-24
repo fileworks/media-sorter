@@ -38,7 +38,7 @@ dependencies = [
     # rawpy.postprocess returns an ndarray that PIL.Image.fromarray consumes.
     # NumPy 2.5+ requires Python 3.12 and its stubs cannot represent this
     # project's Python 3.11 API contract; lift the cap when the product floor moves.
-    "numpy>=1.24.0,<2.5",
+    "numpy>=2.0.0,<2.5",
 
     # HTTP
     "httpx==0.28.1",

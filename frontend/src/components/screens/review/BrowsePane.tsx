@@ -1,6 +1,6 @@
 /** Browse planned folders and resolve duplicate sets in place. */
 
-import { useLayoutEffect, useMemo } from "react";
+import { useCallback, useLayoutEffect, useMemo } from "react";
 import {
   FiChevronDown,
   FiChevronRight,
@@ -192,6 +192,15 @@ export function BrowsePane({
   const windowed: readonly { key: string }[] = grid ? tileLines : lines;
   const { pinnedIndex, trackFocus } = useFocusedLine(windowed);
 
+  // Heights are stored against the line's own key. Expanding a set inserts a
+  // line and shifts every index below it; keyed by index that invalidated
+  // every measured height at once, so the list re-laid itself out on the
+  // estimate and snapped back a frame later — which is the jump.
+  // The function is stable: a new one makes the window add up every row again.
+  const keyForIndex = useCallback(
+    (index: number) => windowed[index]?.key ?? String(index),
+    [windowed],
+  );
   const windowing = useVirtualWindow({
     count: windowed.length,
     estimateSize: grid ? TILE_ROW_HEIGHT : ROW_HEIGHT,
@@ -199,11 +208,7 @@ export function BrowsePane({
     overscan: grid ? 3 : 10,
     anchorKey: windowed[0]?.key ?? null,
     pinnedIndex,
-    // Heights are stored against the line's own key. Expanding a set inserts a
-    // line and shifts every index below it; keyed by index that invalidated
-    // every measured height at once, so the list re-laid itself out on the
-    // estimate and snapped back a frame later — which is the jump.
-    keyForIndex: (index) => windowed[index]?.key ?? String(index),
+    keyForIndex,
   });
 
   // Another folder or view starts at its beginning, not where the last one was left.

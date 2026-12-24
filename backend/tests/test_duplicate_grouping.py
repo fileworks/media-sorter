@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from pathlib import Path
+from random import Random
 from typing import Any
 
 import pytest
@@ -216,6 +217,73 @@ class TestSimilarGroups:
 
         assert group.anchor_member_id is not None
         assert any(member.member_id == group.anchor_member_id for member in group.members)
+
+    def test_a_large_stack_is_complete(self, catalog: MediaCatalog) -> None:
+        generation = catalog.begin_generation("input")
+        records = catalog.observe(
+            "input",
+            generation,
+            [ObservedFile(f"{n}.jpg", 1, 1_000, file_identity=str(n)) for n in range(520)],
+        )
+        for number, record in enumerate(records):
+            catalog.store_hash(record, f"{number:064x}")
+            catalog.store_signature(record, kind="phash", value="f" * 16)
+
+        [group] = similar_groups(
+            catalog, CatalogDuplicateIndex(catalog), max_distance=2, roles=("input",)
+        )
+
+        assert group.member_count == 520
+
+
+class TestGroupingALibrary:
+    """7,500 photos took twelve minutes: every one read the whole signature table."""
+
+    @pytest.mark.parametrize(("digits", "max_distance"), [(64, 2), (320, 96), (66, 3)])
+    def test_the_pool_agrees_with_the_database(
+        self, catalog: MediaCatalog, digits: int, max_distance: int
+    ) -> None:
+        random = Random(5)
+        for number in range(12):
+            base = random.getrandbits(digits * 4)
+            for copy in range(3):
+                flips = sum(1 << bit for bit in random.sample(range(digits * 4), copy * 2))
+                add(catalog, "input", f"{number}-{copy}", signature=f"{base ^ flips:0{digits}x}")
+        index = CatalogDuplicateIndex(catalog)
+        pool = index.signature_pool("phash", ("input",))
+        matches = 0
+
+        for position, entry in enumerate(pool.entries):
+            found = {
+                (pool.entries[other].file_id, distance)
+                for other, distance in pool.within(position, max_distance)
+            }
+            stored = index.perceptual_candidates(
+                entry.value, max_distance=max_distance, roles=("input",)
+            )
+            assert found == {(item.record.file_id, item.distance) for item in stored}
+            matches += len(found) - 1
+        assert matches > 0
+
+    def test_files_without_a_match_cost_no_query_of_their_own(self, catalog: MediaCatalog) -> None:
+        for number in range(40):
+            add(catalog, "input", f"{number}", signature=f"{Random(number).getrandbits(256):064x}")
+        index = CatalogDuplicateIndex(catalog)
+        statements: list[str] = []
+        catalog._connection.set_trace_callback(statements.append)  # noqa: SLF001
+        assert list(similar_groups(catalog, index, max_distance=2)) == []
+        assert len(statements) == 1
+
+    def test_one_lookup_starts_from_its_few_candidates(self, catalog: MediaCatalog) -> None:
+        add(catalog, "input", "a", signature="f" * 64)
+        index = CatalogDuplicateIndex(catalog)
+        statements: list[str] = []
+        catalog._connection.set_trace_callback(statements.append)  # noqa: SLF001
+        index.perceptual_candidates("f" * 64, max_distance=2)
+        catalog._connection.set_trace_callback(None)  # noqa: SLF001
+        plan = catalog._connection.execute(f"EXPLAIN QUERY PLAN {statements[-1]}")  # noqa: SLF001
+        steps = [str(row["detail"]) for row in plan]
+        assert any("signatures_1 (file_id=? AND kind=?)" in step for step in steps), steps
 
 
 class TestBurstGroups:

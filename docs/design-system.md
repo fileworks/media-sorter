@@ -183,13 +183,14 @@ row grids below.
 that narrows is tinted, and one “Reset filters” clears search and filters together.
 What a filter hides is not acted on: in Review's duplicate list, selecting all,
 accepting suggestions and resetting decisions cover the sets shown, and stepping
-walks those.
+walks those. In Browse the same holds for a selection; its bar about open sets names
+the whole plan and acts on it.
 
 `components/ui/charts.tsx` draws every chart. Each mark has its number in text, so
 nothing depends on colour or length alone. `lib/runParts.ts` splits a run into the
 same parts, in the same order and colours, for the report and the history. In a
 report the numbers are counted from the file records and open exactly those records;
-charts and the table answer to the same filters. A bar is coloured by what became of
+tiles, charts and the table answer to the same filters. A bar is coloured by what became of
 its files, never by a colour of its own.
 
 A long table carries one search field above it and its filters in the column headers,

@@ -123,6 +123,11 @@ unavailable (some network shares, some removable media), MediaSorter fails close
 with `atomic_commit_unavailable`, retaining the source rather than risking a
 check-then-replace race.
 
+**Windows hides very long paths.** Unless long paths are switched on in Windows, no
+program can open a folder whose path has more than about 260 characters. MediaSorter
+lists such a folder under the places it could not read and marks the result as partial;
+its files stay where they are.
+
 **Quarantine is not a backup.** Files MediaSorter cannot place go to a named
 folder under the destination. They are never deleted — but they live on the same disk as
 everything else, so keep independent backups.
@@ -131,7 +136,7 @@ everything else, so keep independent backups.
 |---|---|
 | `_undated/` | no usable date could be established, including implausible future dates |
 | `_junk/` | thumbnail or cache debris |
-| `_corrupted/` | the file could not be read, placed, or repaired |
+| `_corrupted/` | the file could not be read or placed |
 | `_copies/<keeper's relative folders>/` | content is another copy of the selected file; its folder context is mirrored beneath this root branch |
 
 Content already verified in the destination is reported but not written again. Duplicate

@@ -421,6 +421,7 @@ class ServiceContainer:
                 duplicate_service=self.duplicate_service,
                 category_classifier_service=self.category_classifier_service,
                 ai_tagging_service=self.ai_tagging_service,
+                origin_of=self.db_manager.origin_of,
             )
             self._logger.debug("Initialized PreviewService")
         return self._preview_service

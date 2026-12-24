@@ -2,13 +2,19 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from app.api.routes import sorting
 from app.core import sort_plan
+from app.services import companion_coverage
+from app.services.companion_coverage import known_placement
+from app.services.verified_transfer import stream_sha256
 from tests.library_scenario import Library, copy, photo, similar, statuses
 
 
@@ -92,6 +98,57 @@ def test_a_second_run_accepts_decisions_about_files_already_sorted(tmp_path: Pat
 
     assert library.placed() == before | {"2024/new.jpg"}
     assert (result["outcome"], result["sorted"]) == ("completed", 1)
+
+
+def test_copies_are_compared_without_stopping_the_server(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Reading large videos on the event loop froze every other request."""
+    compared: list[bool] = []
+
+    def observed(source: Path, planned: Path, companions: Sequence[Path] = ()) -> Path | None:
+        try:
+            asyncio.get_running_loop()
+            compared.append(True)
+        except RuntimeError:
+            compared.append(False)
+        return known_placement(source, planned, companions)
+
+    monkeypatch.setattr(sorting, "known_placement", observed)
+    library = Library(tmp_path)
+    best = photo(library.source / "a.jpg", 1)
+    lesser = similar(best, library.source / "b.jpg")
+    with library.running(library.config(duplicate_perceptual_enabled=True)):
+        library.run(library.preview(), reviewed_sets=[_decide(best, lesser)])
+
+    assert compared == [False]
+
+
+def test_review_reads_the_copies_of_an_earlier_run_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every decision asks for the placements again, and the client waits 30 seconds."""
+    library = Library(tmp_path)
+    best = photo(library.source / "a.jpg", 1)
+    lesser = similar(best, library.source / "b.jpg")
+    # Keeping the copy the plan would set aside is a decision of its own on each run.
+    decision = _decide(lesser, best)
+    with library.running(library.config(duplicate_perceptual_enabled=True)):
+        library.run(library.preview(), reviewed_sets=[decision])
+        preview = library.preview()
+        read: list[str] = []
+
+        def counted(path: Path) -> tuple[str, int]:
+            read.append(path.name)
+            return stream_sha256(path)
+
+        monkeypatch.setattr(companion_coverage, "stream_sha256", counted)
+        first = _placements(library, preview, decision)
+        once = len(read)
+        assert _placements(library, preview, decision) == first
+
+    assert once > 0
+    assert len(read) == once
 
 
 def test_a_new_look_alike_can_follow_a_file_already_in_the_library(tmp_path: Path) -> None:

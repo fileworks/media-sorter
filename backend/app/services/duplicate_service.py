@@ -7,8 +7,9 @@ import hashlib
 import math
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, TypeVar
+from typing import TYPE_CHECKING, Any, Literal
 
 from app.core.config import Config
 from app.core.logging_config import get_logger
@@ -31,12 +32,11 @@ _COLOR_DISTANCE_THRESHOLD = 40.0
 
 # Number of frames sampled per video for perceptual comparison.
 # More frames = better accuracy but higher compute cost.
-_VIDEO_SAMPLE_COUNT = 5
+VIDEO_SAMPLE_COUNT = 5
 
 # Hash size for perceptual hashing; 16 → 256-bit hash.
 _PHASH_SIZE = 16
-
-_S = TypeVar("_S")
+_PHASH_WORDS = _PHASH_SIZE * _PHASH_SIZE // 64
 
 
 class DuplicateCheckCancelled(Exception):
@@ -77,65 +77,56 @@ class _ImageSig:
     path: str
 
 
+#: Perceptual hash and mean colour of one frame, or None if it was unreadable.
+_Frame = tuple[Any, tuple[float, float, float] | None] | None
+
+
 @dataclass
 class _VideoSig:
     # Per-frame list of (phash, mean_rgb) sampled at evenly-spaced fractions of
     # duration. A frame that failed to extract is stored as None so the list
     # stays positionally aligned with the sample fractions — frame i of one
     # signature always corresponds to the same timestamp fraction in another.
-    frames: list[tuple[Any, tuple[float, float, float] | None] | None]
+    frames: list[_Frame]
     path: str
 
 
-@dataclass
-class _HammingNode:
-    value: int
-    item_indices: list[int] = field(default_factory=list)
-    children: dict[int, _HammingNode] = field(default_factory=dict)
-
-
 class _HammingIndex:
-    """Exact BK-tree over fixed-width perceptual hashes."""
+    """Every perceptual hash seen so far, compared in one step.
+
+    A packed array beats a search tree here: two unrelated photos differ in about
+    half of their bits, so a tree can rule out almost none of them, while counting
+    the differing bits of 50,000 packed hashes takes about two milliseconds.
+    """
 
     def __init__(self) -> None:
-        self._root: _HammingNode | None = None
-        self.comparisons = 0
+        import numpy as np
+
+        self._words = np.empty((64, _PHASH_WORDS), dtype=np.uint64)
+        self._items: list[int] = []
 
     @staticmethod
-    def _distance(a: int, b: int) -> int:
-        return (a ^ b).bit_count()
+    def _pack(value: Any) -> Any:
+        import numpy as np
 
-    def add(self, value: int, item_index: int) -> None:
-        if self._root is None:
-            self._root = _HammingNode(value, [item_index])
-            return
-        node = self._root
-        while True:
-            distance = self._distance(value, node.value)
-            if distance == 0:
-                node.item_indices.append(item_index)
-                return
-            child = node.children.get(distance)
-            if child is None:
-                node.children[distance] = _HammingNode(value, [item_index])
-                return
-            node = child
+        return np.packbits(value.hash.reshape(-1)).view(np.uint64)
 
-    def query(self, value: int, radius: int) -> set[int]:
-        self.comparisons = 0
-        matches: set[int] = set()
-        if self._root is None:
-            return matches
-        stack = [self._root]
-        while stack:
-            node = stack.pop()
-            distance = self._distance(value, node.value)
-            self.comparisons += 1
-            if distance <= radius:
-                matches.update(node.item_indices)
-            low, high = distance - radius, distance + radius
-            stack.extend(child for edge, child in node.children.items() if low <= edge <= high)
-        return matches
+    def add(self, value: Any, item_index: int) -> None:
+        import numpy as np
+
+        count = len(self._items)
+        if count == len(self._words):
+            self._words = np.concatenate([self._words, np.empty_like(self._words)])
+        self._words[count] = self._pack(value)
+        self._items.append(item_index)
+
+    def query(self, value: Any, radius: int) -> list[int]:
+        """Items at most *radius* bits away, in the order they were added."""
+        import numpy as np
+
+        known = self._words[: len(self._items)]
+        distances = np.bitwise_count(known ^ self._pack(value)).sum(axis=1, dtype=np.int64)
+        return [self._items[position] for position in np.flatnonzero(distances <= radius)]
 
 
 @dataclass
@@ -145,8 +136,10 @@ class DuplicateRegistry:
     exact: dict[str, str] = field(default_factory=dict)  # sha256 hex -> first-seen path
     images: list[_ImageSig] = field(default_factory=list)
     videos: list[_VideoSig] = field(default_factory=list)
-    image_index: _HammingIndex | None = field(default=None, repr=False)
-    video_indexes: list[_HammingIndex] = field(default_factory=list, repr=False)
+    _image_index: _HammingIndex | None = field(default=None, init=False, repr=False)
+    _indexed_images: int = field(default=0, init=False, repr=False)
+    _video_indexes: list[_HammingIndex] = field(default_factory=list, init=False, repr=False)
+    _indexed_videos: int = field(default=0, init=False, repr=False)
     #: Optional disk-backed fallback for exact lookups. A destination registry
     #: built this way answers "have I already got these bytes?" from the
     #: persistent catalog's index instead of holding every hash in memory,
@@ -163,19 +156,29 @@ class DuplicateRegistry:
             return seen
         return None if self.exact_lookup is None else self.exact_lookup(sha256)
 
-    def build_perceptual_indexes(self) -> None:
-        self.image_index = _HammingIndex()
-        for index, image_signature in enumerate(self.images):
-            self.image_index.add(int(str(image_signature.phash), 16), index)
+    def image_candidates(self, phash: Any, radius: int) -> list[int]:
+        """Positions in ``images`` that can still match, oldest first."""
+        if self._image_index is None:
+            self._image_index = _HammingIndex()
+        while self._indexed_images < len(self.images):
+            self._image_index.add(self.images[self._indexed_images].phash, self._indexed_images)
+            self._indexed_images += 1
+        return self._image_index.query(phash, radius)
 
-        frame_count = max(
-            (len(video_signature.frames) for video_signature in self.videos), default=0
-        )
-        self.video_indexes = [_HammingIndex() for _ in range(frame_count)]
-        for index, video_signature in enumerate(self.videos):
-            for frame_index, frame in enumerate(video_signature.frames):
+    def video_candidates(self, frames: list[_Frame], radius: int) -> list[int]:
+        """Positions in ``videos`` with at least one matching frame, oldest first."""
+        while self._indexed_videos < len(self.videos):
+            for number, frame in enumerate(self.videos[self._indexed_videos].frames):
+                if number == len(self._video_indexes):
+                    self._video_indexes.append(_HammingIndex())
                 if frame is not None:
-                    self.video_indexes[frame_index].add(int(str(frame[0]), 16), index)
+                    self._video_indexes[number].add(frame[0], self._indexed_videos)
+            self._indexed_videos += 1
+        found: set[int] = set()
+        for frame, index in zip(frames, self._video_indexes, strict=False):
+            if frame is not None:
+                found.update(index.query(frame[0], radius))
+        return sorted(found)
 
 
 # ------------------------------------------------------------------ #
@@ -212,9 +215,6 @@ def _color_distance(c1: tuple[float, float, float], c2: tuple[float, float, floa
 
 class DuplicateService:
     """Detect duplicate files by SHA-256 hash and perceptual image/video hash."""
-
-    def __init__(self) -> None:
-        self.last_candidate_comparisons = 0
 
     # ------------------------------------------------------------------ #
     # Public API                                                            #
@@ -285,7 +285,9 @@ class DuplicateService:
             # was quarantined as a copy of itself. Every member of the set then
             # became a set-aside copy and nothing reached the keeper location.
             if seen_this_run is not None and seen_this_run != str(file_path):
-                return DuplicateMatch(True, "exact", 100, seen_this_run, scope="run")
+                return DuplicateMatch(
+                    True, "exact", 100, seen_this_run, scope="run", content_sha256=h
+                )
 
         # 2. Perceptual
         #
@@ -315,19 +317,9 @@ class DuplicateService:
                     )
                 else:
                     match = self._match_and_label(
-                        lambda sigs, destination: self._best_image_match(
-                            image_sig,
-                            sigs,
-                            threshold,
-                            (
-                                destination_registry.image_index
-                                if destination and destination_registry is not None
-                                else None
-                            ),
-                        ),
-                        registry.images,
-                        destination_registry.images if destination_registry else None,
+                        lambda known: self._best_image_match(image_sig, known, threshold),
                         registry,
+                        destination_registry,
                         h=h,
                         file_path=file_path,
                     )
@@ -347,19 +339,9 @@ class DuplicateService:
                 video_sig = self.video_signature(file_path, cancel_token=cancel_token)
                 if video_sig is not None:
                     match = self._match_and_label(
-                        lambda sigs, destination: self._best_video_match(
-                            video_sig,
-                            sigs,
-                            threshold,
-                            (
-                                destination_registry.video_indexes
-                                if destination and destination_registry is not None
-                                else None
-                            ),
-                        ),
-                        registry.videos,
-                        destination_registry.videos if destination_registry else None,
+                        lambda known: self._best_video_match(video_sig, known, threshold),
                         registry,
+                        destination_registry,
                         h=h,
                         file_path=file_path,
                     )
@@ -385,10 +367,9 @@ class DuplicateService:
 
     def _match_and_label(
         self,
-        matcher: Callable[[list[_S], bool], DuplicateMatch | None],
-        run_sigs: list[_S],
-        dest_sigs: list[_S] | None,
+        matcher: Callable[[DuplicateRegistry], DuplicateMatch | None],
         registry: DuplicateRegistry,
+        destination_registry: DuplicateRegistry | None,
         *,
         h: str | None,
         file_path: Path,
@@ -400,10 +381,10 @@ class DuplicateService:
         surface as scope="run" matches whose original lives wherever the kept
         copy does — possibly the destination).
         """
-        for scope, sigs in (("destination", dest_sigs), ("run", run_sigs)):
-            if sigs is None:
+        for scope, known in (("destination", destination_registry), ("run", registry)):
+            if known is None:
                 continue
-            match = matcher(sigs, scope == "destination")
+            match = matcher(known)
             if match is not None:
                 match.scope = scope
                 match.content_sha256 = h
@@ -501,7 +482,7 @@ class DuplicateService:
         # the same duration fraction across signatures — otherwise one failed
         # frame would shift every later comparison onto the wrong timestamp.
         frames: list[tuple[Any, tuple[float, float, float] | None] | None] = []
-        for frac in sample_fractions(_VIDEO_SAMPLE_COUNT):
+        for frac in sample_fractions(VIDEO_SAMPLE_COUNT):
             self._check_cancelled(cancel_token)
             img = extract_frame(path, duration * frac)
             if img is None:
@@ -555,11 +536,10 @@ class DuplicateService:
     def _best_image_match(
         self,
         sig: _ImageSig,
-        sigs: list[_ImageSig],
+        known: DuplicateRegistry,
         threshold: int,
-        index: _HammingIndex | None = None,
     ) -> DuplicateMatch | None:
-        """Return the best perceptual match for *sig* among *sigs*, or None.
+        """Return the best perceptual match for *sig* among *known*, or None.
 
         A colour pre-check skips stored signatures whose mean colour differs too
         much (two very differently-coloured images cannot be perceptual
@@ -571,16 +551,8 @@ class DuplicateService:
         """
         best_similarity = -1
         best: _ImageSig | None = None
-        candidate_indices = (
-            sorted(index.query(int(str(sig.phash), 16), self._threshold_radius(threshold)))
-            if index is not None
-            else list(range(len(sigs)))
-        )
-        self.last_candidate_comparisons = (
-            index.comparisons if index is not None else len(candidate_indices)
-        )
-        for candidate_index in candidate_indices:
-            stored = sigs[candidate_index]
+        for position in known.image_candidates(sig.phash, self.threshold_radius(threshold)):
+            stored = known.images[position]
             if (
                 sig.mean_rgb is not None
                 and stored.mean_rgb is not None
@@ -599,33 +571,17 @@ class DuplicateService:
     def _best_video_match(
         self,
         sig: _VideoSig,
-        sigs: list[_VideoSig],
+        known: DuplicateRegistry,
         threshold: int,
-        indexes: list[_HammingIndex] | None = None,
     ) -> DuplicateMatch | None:
-        """Return the best perceptual match for *sig* among *sigs*, or None.
+        """Return the best perceptual match for *sig* among *known*, or None.
 
         Mirrors ``_best_image_match`` using frame-wise video similarity.
         """
         best_similarity = -1
         best: _VideoSig | None = None
-        if indexes:
-            radius = self._threshold_radius(threshold)
-            candidates: set[int] = set()
-            comparisons = 0
-            for frame_index, frame in enumerate(sig.frames):
-                if frame is None or frame_index >= len(indexes):
-                    continue
-                candidates.update(indexes[frame_index].query(int(str(frame[0]), 16), radius))
-                comparisons += indexes[frame_index].comparisons
-            candidate_indices = sorted(candidates)
-            self.last_candidate_comparisons = comparisons
-        else:
-            candidate_indices = list(range(len(sigs)))
-            self.last_candidate_comparisons = len(candidate_indices)
-
-        for candidate_index in candidate_indices:
-            stored = sigs[candidate_index]
+        for position in known.video_candidates(sig.frames, self.threshold_radius(threshold)):
+            stored = known.videos[position]
             sim = self.video_similarity(sig, stored)
             if sim >= threshold and sim > best_similarity:
                 best_similarity = sim
@@ -636,7 +592,8 @@ class DuplicateService:
         return DuplicateMatch(True, "perceptual", best_similarity, best.path)
 
     @staticmethod
-    def _threshold_radius(threshold: int) -> int:
+    @lru_cache(maxsize=128)
+    def threshold_radius(threshold: int) -> int:
         """Largest Hamming distance that can round to the configured similarity."""
         return max(
             distance

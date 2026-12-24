@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from app.core.config import Config
-from app.core.exceptions import ConflictError, MutationPolicyError
+from app.core.exceptions import ConflictError, MutationPolicyError, PlanAuthorizationError
 from app.core.integrity import (
     MutationActionKind,
     OperationOutcomeCode,
@@ -44,7 +44,9 @@ from app.services.companion_coverage import (
     CompanionCoverage,
     companion_coverage,
     existing_placement,
+    same_content,
 )
+from app.services.dedup_index import is_covered_by
 from app.services.destination import (
     build_dest_dir,
     companion_destination,
@@ -118,6 +120,8 @@ def require_reviewed_destination(
 
 #: Said on a file that was sorted all the same; the interface translates it.
 DATE_NOT_CORRECTED = "The wrong date inside this file could not be corrected."
+NOT_CONVERTED = "This file could not be converted. It was sorted in its original format."
+NOT_REPAIRED = "This file is damaged and could not be repaired. It was sorted unchanged."
 
 
 def operation_outcome(stats: dict[str, Any], *, cancelled: bool) -> OperationOutcomeCode:
@@ -136,7 +140,7 @@ def operation_outcome(stats: dict[str, Any], *, cancelled: bool) -> OperationOut
         or stats["partial"]
         or stats.get("unmatched_companions")
         or stats.get("uncovered_companions")
-        or stats.get("uncorrected_dates")
+        or stats.get("sorted_with_note")
     ):
         return "completed_with_warnings"
     return "completed"
@@ -223,6 +227,104 @@ def as_reviewed(match: DuplicateMatch, keeper: str | None) -> DuplicateMatch:
     )
 
 
+#: Outcomes after which the kept file is safely somewhere a person can find it.
+_KEEPER_IS_SAFE = frozenset(
+    {
+        "success",
+        "kept_in_place",
+        "already_in_destination",
+        "junk",
+        "unknown_date",
+        "future_date",
+        "duplicate",
+    }
+)
+
+
+def require_reviewed_content(
+    execution: OperationExecution | None, source: Path, content_sha256: str | None
+) -> None:
+    """Refuse a file whose bytes are not the ones Review decided about.
+
+    Size and date cannot show it: some editors put the old date back. A photo that
+    is unique by now would otherwise be set aside as a copy.
+    """
+    action = execution.planned_action(source) if execution is not None else None
+    if (
+        action is not None
+        and action.content_sha256 is not None
+        and content_sha256 is not None
+        and action.content_sha256 != content_sha256
+    ):
+        raise PlanAuthorizationError(
+            "A planned source changed after preview; generate preview again.",
+            reason="source_changed",
+            source_path=str(source),
+        )
+
+
+def require_keeper(source: Path, keeper: Path, outcome: str | None, *, exact: bool) -> None:
+    """Set a copy aside only while the file it is a copy of is really kept."""
+    if outcome is None:
+        # Not part of this run, for example a file of the library itself.
+        safe = same_content(source, keeper) if exact else keeper.is_file()
+    else:
+        safe = outcome in _KEEPER_IS_SAFE
+    if not safe:
+        raise keeper_unavailable(source, keeper)
+
+
+def keeper_unavailable(source: Path, keeper: Path) -> PlanAuthorizationError:
+    return PlanAuthorizationError(
+        "The file this one is a copy of could not be kept, so this one stays where it is.",
+        reason="keeper_unavailable",
+        source_path=str(source),
+        keeper_path=str(keeper),
+    )
+
+
+def require_settled_copy(source: Path, settled: Path) -> None:
+    """Confirm that the copy an earlier run set aside is still this file."""
+    if not same_content(source, settled):
+        raise PlanAuthorizationError(
+            "The copy set aside earlier changed after preview; generate preview again.",
+            reason="destination_changed",
+            source_path=str(source),
+            destination_path=str(settled),
+        )
+
+
+#: The counter each outcome of a file adds to; anything else is a failure.
+_OUTCOME_COUNTERS = {
+    "success": "sorted",
+    "kept_in_place": "kept_in_place",
+    "duplicate": "duplicates",
+    "future_date": "future_dates",
+    "unknown_date": "unknown_dates",
+    "corrupted": "corrupted",
+    "junk": "junk",
+    "already_in_destination": "already_in_destination",
+}
+
+
+def count_outcome(
+    stats: dict[str, Any], unit_records: Sequence[Mapping[str, Any]], references: Sequence[Path]
+) -> None:
+    """Add one processed unit to the run's totals."""
+    record = unit_records[0]
+    status = record["status"]
+    stats[_OUTCOME_COUNTERS.get(status, "failed")] += 1
+    if status == "success":
+        stats["sorted_with_note"] += record["error_message"] is not None
+    if status == "already_in_destination":
+        stats["already_in_reference"] += int(is_covered_by(str(record["duplicate_of"]), references))
+        stats["uncovered_companions"] += sum(
+            item["status"] == "companion_left_in_place" for item in unit_records
+        )
+    if any(item["status"] == "incomplete_unit" for item in unit_records):
+        stats["incomplete_units"] += 1
+
+
 def merge_tags(tags: list[str]) -> list[str]:
     """De-duplicate normalized tags while preserving first spelling and order."""
     merged: list[str] = []
@@ -252,6 +354,9 @@ class SortingSupportMixin:
     _extraction: DateExtractionService
     _db: DatabaseManager | None
     _collisions_planned: int
+
+    def _origin_of(self, placement: Path) -> str | None:
+        return None if self._db is None else self._db.origin_of(placement)
 
     def _new_companion_record(
         self,
@@ -356,6 +461,7 @@ class SortingSupportMixin:
                 would_be=Path(str(would_be)) if would_be else None,
                 source_root=source_root,
                 destination_root=dest_root,
+                origin_of=self._origin_of,
             )
         for member in unit.companions:
             companion = self._new_companion_record(

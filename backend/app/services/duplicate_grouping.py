@@ -10,7 +10,7 @@ zero is how "keep the highest resolution" throws away the only good copy.
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Literal
@@ -25,9 +25,9 @@ from app.core.duplicate_plans import (
 from app.core.logging_config import get_logger
 from app.services.catalog import FileRecord, MediaCatalog
 from app.services.catalog_duplicates import (
+    SIGNATURE_BANDS,
     CatalogDuplicateIndex,
     DuplicateCandidate,
-    LookupTelemetry,
     RootRole,
     hamming,
 )
@@ -112,9 +112,19 @@ def exact_groups(
     roles: Sequence[RootRole] = ("input", "destination", "reference"),
     generation: int = 0,
     limit: int | None = None,
+    skip: Callable[[str], bool] | None = None,
 ) -> Iterator[DuplicateGroup]:
-    """Yield content-identical groups, newest evidence first, one at a time."""
-    for produced, (sha256, members) in enumerate(index.iter_exact_groups(roles=roles), start=1):
+    """Yield content-identical groups one at a time, in the order of their hashes.
+
+    *skip* sees each group's id before its members are read, so a later page does
+    not build the earlier ones again. It works the same for all three kinds.
+    """
+    produced = 0
+    for sha256, members in index.iter_exact_groups(roles=roles):
+        group_id = group_id_for("exact", sha256)
+        if skip is not None and skip(group_id):
+            continue
+        produced += 1
         evidence = MemberEvidence(
             algorithm="sha256",
             algorithm_version=EXACT_RULE_VERSION,
@@ -123,7 +133,7 @@ def exact_groups(
         )
         built = tuple(_member(catalog, candidate, evidence) for candidate in members)
         yield DuplicateGroup(
-            group_id=group_id_for("exact", sha256),
+            group_id=group_id,
             kind="exact",
             catalog_generation=generation,
             rule_version=EXACT_RULE_VERSION,
@@ -146,6 +156,7 @@ def similar_groups(
     generation: int = 0,
     limit: int | None = None,
     exclude_exact: bool = True,
+    skip: Callable[[str], bool] | None = None,
 ) -> Iterator[DuplicateGroup]:
     """Yield perceptual groups, each anchored on the file that seeded it.
 
@@ -154,70 +165,68 @@ def similar_groups(
     Byte-identical members are dropped by default: they belong to an exact group,
     where the evidence is stronger and the keeper rules are stricter.
     """
-    seen: set[str] = set()
+    pool = index.signature_pool(kind, roles)
+    seen: set[int] = set()
     produced = 0
-    for record in _signature_records(catalog, index, kind, roles):
-        anchor_id = member_id(record.record)
-        if anchor_id in seen:
+    for position, anchor in enumerate(pool.entries):
+        if position in seen:
             continue
-        signature = record.signature or ""
-        telemetry = LookupTelemetry()
-        candidates = index.perceptual_candidates(
-            signature,
-            max_distance=max_distance,
-            kind=kind,
-            roles=roles,
-            telemetry=telemetry,
-        )
-        members: list[GroupMember] = []
-        for candidate in candidates:
-            identity = member_id(candidate.record)
-            if identity in seen and identity != anchor_id:
-                continue
-            if exclude_exact and candidate.distance == 0 and identity != anchor_id:
-                # Identical signatures with identical bytes are an exact group's
-                # business; a perceptual group claiming them would double-count.
-                stored = catalog.hash_for(candidate.record)
-                anchor_hash = catalog.hash_for(record.record)
-                if stored is not None and stored == anchor_hash:
-                    continue
-            members.append(
-                _member(
-                    catalog,
-                    candidate,
-                    MemberEvidence(
-                        algorithm=kind,
-                        algorithm_version=SIMILAR_RULE_VERSION,
-                        signature=candidate.signature,
-                        distance=candidate.distance,
-                        threshold=max_distance,
-                        confidence=_confidence(candidate.distance, max_distance, telemetry),
-                        # Only a malformed signature is an *extraction* issue.
-                        # A full scan forced by a loose threshold is a cost, not
-                        # a defect in the evidence, and reporting it here would
-                        # put a performance note in front of the user as though
-                        # something about their file had gone wrong.
-                        extraction_issues=(
-                            (telemetry.degraded_reason,)
-                            if telemetry.signature_malformed and telemetry.degraded_reason
-                            else ()
-                        ),
-                    ),
+        # Identical signatures with identical bytes are an exact group's business;
+        # a perceptual group claiming them would double-count.
+        close = [
+            (other, distance)
+            for other, distance in pool.within(position, max_distance)
+            if other == position
+            or (
+                other not in seen
+                and not (
+                    exclude_exact
+                    and distance == 0
+                    and anchor.sha256 is not None
+                    and pool.entries[other].sha256 == anchor.sha256
                 )
             )
-        if len(members) < 2:
+        ]
+        if len(close) < 2:
             continue
-        for item in members:
-            seen.add(item.member_id)
+        seen.update(other for other, _ in close)
+        first = index.candidate(anchor, 0)
+        anchor_id = member_id(first.record)
+        group_id = group_id_for("similar", anchor_id)
+        if skip is not None and skip(group_id):
+            continue
+        malformed = len(anchor.value) % SIGNATURE_BANDS != 0
+        members = tuple(
+            _member(
+                catalog,
+                index.candidate(pool.entries[other], distance),
+                MemberEvidence(
+                    algorithm=kind,
+                    algorithm_version=SIMILAR_RULE_VERSION,
+                    signature=pool.entries[other].value,
+                    distance=distance,
+                    threshold=max_distance,
+                    confidence=_confidence(distance, max_distance, malformed=malformed),
+                    # Only a malformed signature is an *extraction* issue. Comparing
+                    # against every file is a cost, not a defect in the evidence.
+                    extraction_issues=(
+                        (f"signature of {len(anchor.value)} characters is not the expected width",)
+                        if malformed
+                        else ()
+                    ),
+                ),
+            )
+            for other, distance in sorted(close, key=lambda item: (item[1], item[0]))
+        )
         yield DuplicateGroup(
-            group_id=group_id_for("similar", anchor_id),
+            group_id=group_id,
             kind="similar",
             catalog_generation=generation,
             rule_version=SIMILAR_RULE_VERSION,
             member_count=len(members),
             total_bytes=sum(item.facts.size_bytes for item in members),
-            anchor_member_id=anchor_id if any(m.member_id == anchor_id for m in members) else None,
-            members=tuple(members),
+            anchor_member_id=anchor_id,
+            members=members,
             evidence_summary=f"{kind} within {max_distance} bits",
         )
         produced += 1
@@ -236,6 +245,7 @@ def burst_groups(
     roles: Sequence[RootRole] = ("input", "destination", "reference"),
     generation: int = 0,
     limit: int | None = None,
+    skip: Callable[[str], bool] | None = None,
 ) -> Iterator[DuplicateGroup]:
     """Yield burst groups as stacks, in the same shape as exact and similar.
 
@@ -254,17 +264,20 @@ def burst_groups(
         key=lambda item: (item.captured_at, item.candidate.record.relative_path),
     )
 
-    for produced, run in enumerate(
-        _burst_runs(
-            candidates,
-            catalog=catalog,
-            time_window_seconds=time_window_seconds,
-            max_perceptual_distance=max_perceptual_distance,
-            require_camera_identity=require_camera_identity,
-        ),
-        start=1,
+    produced = 0
+    for run in _burst_runs(
+        candidates,
+        catalog=catalog,
+        time_window_seconds=time_window_seconds,
+        max_perceptual_distance=max_perceptual_distance,
+        require_camera_identity=require_camera_identity,
     ):
         anchor = run[0]
+        anchor_id = member_id(anchor.candidate.record)
+        group_id = group_id_for("burst", anchor_id)
+        if skip is not None and skip(group_id):
+            continue
+        produced += 1
         members = tuple(
             _member(
                 catalog,
@@ -283,9 +296,8 @@ def burst_groups(
             )
             for item in run
         )
-        anchor_id = member_id(anchor.candidate.record)
         yield DuplicateGroup(
-            group_id=group_id_for("burst", anchor_id),
+            group_id=group_id,
             kind="burst",
             catalog_generation=generation,
             rule_version=BURST_RULE_VERSION,
@@ -397,17 +409,16 @@ def _byte_identical(
 def _confidence(
     distance: int | None,
     threshold: int,
-    telemetry: LookupTelemetry,
+    *,
+    malformed: bool,
 ) -> Literal["high", "medium", "low", "unknown"]:
     """How much a perceptual match is worth, stated conservatively.
 
-    Keyed on ``signature_malformed`` rather than ``degraded``: a loose threshold
-    forces a full scan, but that scan computes every distance exactly and misses
-    nothing, so an exhaustive lookup is the *best* answer available and grading
-    it ``unknown`` would be backwards. Only a signature of the wrong shape makes
-    the distance itself untrustworthy.
+    A loose threshold means comparing against every file, which misses nothing and
+    is no reason for doubt. Only a signature of the wrong shape makes the distance
+    itself untrustworthy.
     """
-    if telemetry.signature_malformed or distance is None:
+    if malformed or distance is None:
         return "unknown"
     if distance == 0:
         return "high"

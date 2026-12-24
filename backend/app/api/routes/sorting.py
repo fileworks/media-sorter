@@ -1,6 +1,8 @@
 """Sorting routes — start, status, cancel, and report."""
 
 import asyncio
+import sys
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
@@ -32,6 +34,7 @@ from app.core.plan_store import (
 from app.core.provenance import OutcomeProvenance
 from app.core.run_scope import AppliedRunScope, apply_run_scope
 from app.core.sort_plan import (
+    FrozenSortAction,
     FrozenSortImpact,
     FrozenSortPlan,
     ReviewedSet,
@@ -42,6 +45,7 @@ from app.core.sort_plan import (
     stale_destination_error,
 )
 from app.services.catalog_location import live_catalog_generation
+from app.services.companion_coverage import known_placement
 from app.services.quarantine import PreflightResult, preflight, store_for_state_root
 from app.services.sorting_support import require_destination_not_vanished
 
@@ -77,14 +81,70 @@ def _capability_degradations(report: FilesystemCapabilityReport) -> list[str]:
     return [detail for status, detail in observations if status == "unsupported"]
 
 
-def _space_preflight(target_directory: str, impact: FrozenSortImpact) -> PreflightResult:
+def _volume_of(folder: Path) -> int | None:
+    try:
+        return folder.stat().st_dev
+    except OSError:
+        return None
+
+
+def _bytes_written(actions: Sequence[FrozenSortAction], target: Path) -> int:
+    """What the transfers themselves add to the destination volume.
+
+    A move inside one volume only gives the file a new name. Everything else,
+    copies and moves from another volume, is written in full.
+    """
+    same_volume = _folders_on_volume_of(target, actions)
+    return sum(
+        action.expected_size_bytes
+        for action in actions
+        if action.source_effect == "retained" or Path(action.source_path).parent not in same_volume
+    )
+
+
+def _folders_on_volume_of(target: Path, actions: Sequence[FrozenSortAction]) -> set[Path]:
+    """The source folders a move into *target* can leave without copying."""
+    while (destination := _volume_of(target)) is None and target != target.parent:
+        target = target.parent
+    return {
+        folder
+        for folder in {Path(action.source_path).parent for action in actions}
+        if destination is not None and _volume_of(folder) == destination
+    }
+
+
+def _refuse_unsafe_moves(target_directory: str, plan: FrozenSortPlan) -> None:
+    """Say before the run what it would otherwise report for every single file.
+
+    Only Windows can protect a finished copy on another volume while its source is
+    deleted. Elsewhere the run would copy everything, keep every source and count
+    each file as failed.
+    """
+    if sys.platform == "win32":
+        return
+    moved = [item for item in plan.actions if item.source_effect == "remove_after_verification"]
+    same_volume = _folders_on_volume_of(Path(target_directory), moved)
+    crossing = [item for item in moved if Path(item.source_path).parent not in same_volume]
+    if crossing:
+        raise ConflictError(
+            "Files can only be moved safely within one drive on this system; "
+            "choose Copy and generate the preview again.",
+            details={
+                "reason": "cross_volume_move",
+                "plan_id": plan.plan_id,
+                "files": len(crossing),
+                "source_path": crossing[0].source_path,
+            },
+        )
+
+
+def _space_preflight(target_directory: str, plan: FrozenSortPlan) -> PreflightResult:
     """Budget one run against every volume it would actually write to.
 
     Two different devices are involved and the plan's own totals do not say so:
 
-    * the **destination** receives copies, the converted outputs, and the
-      `_duplicates`/`_corrupted` folders — `quarantine_dir()` builds those under
-      the destination root, so they always share its volume;
+    * the **destination** receives every file written there, including the ones
+      set aside in its review folders, and the converted outputs;
     * the **quarantine store** receives the originals conversion replaced, and
       it lives under the app data directory (`state_root`), which on a NAS or
       external-drive destination is a different device entirely.
@@ -94,10 +154,11 @@ def _space_preflight(target_directory: str, impact: FrozenSortImpact) -> Preflig
     original it sets aside. Both exist at the same moment, which is exactly when
     the run can run out of room.
     """
+    impact = plan.impact
     quarantine_root = store_for_state_root(resolve_app_paths().data_dir).root
     return preflight(
         destination_bytes=(
-            impact.required_bytes + impact.quarantine_bytes + impact.estimated_converted_bytes
+            _bytes_written(plan.actions, Path(target_directory)) + impact.estimated_converted_bytes
         ),
         quarantine_bytes=impact.estimated_converted_bytes,
         destination=Path(target_directory),
@@ -380,6 +441,7 @@ def _resolved_review_plan(container: Any, body: PlanImpactRequest) -> FrozenSort
     return plan.with_reviewed_sets(
         body.reviewed_sets,
         source_root=scoped.config.source_directory,
+        already_placed=known_placement,
     )
 
 
@@ -446,7 +508,11 @@ async def start_sorting(
             details={"reason": "plan_required", "dry_run": False},
         )
     if request.plan_id is not None:
-        frozen_plan = container.preview_service.frozen_plan(request.plan_id)
+        # Off the event loop: a large plan is parsed here, and deciding sets reads
+        # the copies an earlier run left. The window would freeze meanwhile.
+        frozen_plan = await asyncio.to_thread(
+            container.preview_service.frozen_plan, request.plan_id
+        )
         if frozen_plan is None:
             raise ConflictError(
                 "The reviewed plan is no longer available; generate preview again.",
@@ -496,9 +562,11 @@ async def start_sorting(
             if not destination_still_as_planned(frozen_plan.destination_shape, live_shape):
                 raise stale_destination_error(frozen_plan.plan_id)
         if request.reviewed_sets:
-            frozen_plan = frozen_plan.with_reviewed_sets(
+            frozen_plan = await asyncio.to_thread(
+                frozen_plan.with_reviewed_sets,
                 request.reviewed_sets,
                 source_root=scope.config.source_directory,
+                already_placed=known_placement,
             )
         if request.reviewed_tags:
             try:
@@ -514,8 +582,11 @@ async def start_sorting(
         # has already moved. Checked here, before any file is touched, and only
         # for a live run: a dry run writes nothing to budget for.
         if not request.dry_run:
+            await asyncio.to_thread(
+                _refuse_unsafe_moves, scope.config.target_directory, frozen_plan
+            )
             readiness = await asyncio.to_thread(
-                _space_preflight, scope.config.target_directory, frozen_plan.impact
+                _space_preflight, scope.config.target_directory, frozen_plan
             )
             if not readiness.ready:
                 raise ConflictError(
@@ -536,17 +607,19 @@ async def start_sorting(
                 )
         # C-11: probe the destination once, before anything is written, and
         # state what it cannot preserve. One report per run, not one per file.
-        capabilities = await asyncio.to_thread(
-            probe_filesystem_capabilities, Path(scope.config.target_directory)
-        )
-        degradations = _capability_degradations(capabilities)
-        if degradations:
-            logger.warning(
-                "destination.capabilities_degraded",
-                destination=scope.config.target_directory,
-                device_id=capabilities.device_id,
-                degradations=degradations,
+        # A dry run writes nothing, and its destination may not exist yet.
+        if not request.dry_run:
+            capabilities = await asyncio.to_thread(
+                probe_filesystem_capabilities, Path(scope.config.target_directory)
             )
+            degradations = _capability_degradations(capabilities)
+            if degradations:
+                logger.warning(
+                    "destination.capabilities_degraded",
+                    destination=scope.config.target_directory,
+                    device_id=capabilities.device_id,
+                    degradations=degradations,
+                )
     task, replayed = container.task_manager.start_task(
         "sort",
         request.idempotency_key,

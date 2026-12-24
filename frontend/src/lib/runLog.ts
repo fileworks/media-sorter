@@ -107,9 +107,54 @@ export function matchesLog(entry: LogEntry, search: string): boolean {
     .includes(needle);
 }
 
-/** What a file's note says; the one the backend writes about a sorted file is translated. */
-export function recordNote(note: string, t: (key: string) => string): string {
-  return note === "The wrong date inside this file could not be corrected."
-    ? t("report.note.dateNotCorrected")
-    : note;
+/** What the backend writes about a file, and the sentence that says it in the reader's language. */
+const NOTES: Readonly<Record<string, string>> = {
+  "The wrong date inside this file could not be corrected.": "report.note.dateNotCorrected",
+  "This file could not be converted. It was sorted in its original format.":
+    "report.note.notConverted",
+  "This file is damaged and could not be repaired. It was sorted unchanged.":
+    "report.note.notRepaired",
+  "A planned source changed after preview; generate preview again.": "report.note.changed",
+  "A planned source changed size after preview; generate preview again.": "report.note.changed",
+  "The final destination differs from the reviewed plan; generate preview again.":
+    "report.note.changed",
+  "This file was added after the preview and stays where it is; generate preview again to include it.":
+    "report.note.added",
+  "The file this one is a copy of could not be kept, so this one stays where it is.":
+    "report.note.keeperMissing",
+  "The destination is verified but the source could not be removed. The source was retained; review the unresolved integrity action.":
+    "report.note.sourceNotRemoved",
+  "Companion intentionally left in source; unit split.": "report.note.companionLeft",
+  "The main file is already in the library but this companion is not; preview again to add it.":
+    "report.note.companionNew",
+  "The primary or an earlier unit member did not commit.": "report.note.companionWithoutPrimary",
+};
+
+/** Notes that name a measured value. */
+const MEASURED: readonly (readonly [RegExp, string])[] = [
+  [/^Suspicious EXIF: Year (?<year>\d+) (?:predates|is in)/, "report.note.oddYear"],
+  [
+    /^Suspicious EXIF: (?<date>[\d-]+) is a common camera-reset default$/,
+    "report.note.cameraReset",
+  ],
+  [/^file size \d+B below floor \((?<limit>\d+)KB\)$/, "report.note.junkSize"],
+  [
+    /^resolution (?<size>\d+x\d+) below floor \((?<limit>\d+)px shorter side\)$/,
+    "report.note.junkResolution",
+  ],
+  [/^filename matches junk pattern '(?<pattern>.*)'$/, "report.note.junkName"],
+  [/^inside junk directory '(?<folder>.*)'$/, "report.note.junkFolder"],
+];
+
+/** What a file's note says; an unexpected one is shown as the backend wrote it. */
+export function recordNote(
+  note: string,
+  t: (key: string, params?: Record<string, string>) => string,
+): string {
+  if (NOTES[note]) return t(NOTES[note]);
+  for (const [pattern, key] of MEASURED) {
+    const match = pattern.exec(note);
+    if (match) return t(key, match.groups);
+  }
+  return note;
 }

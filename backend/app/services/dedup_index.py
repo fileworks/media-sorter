@@ -5,9 +5,10 @@ A small standalone SQLite file (by default hidden inside the destination root,
 so it travels with the library) stores one row per destination media file:
 SHA-256 always, perceptual signatures when perceptual dedup is enabled.
 
-The index is refreshed incrementally at the start of a run: a file whose
-(size, mtime) is unchanged keeps its stored signatures, so re-runs over a
-large destination cost one stat per file, not one hash. Rows for files that
+The index is refreshed incrementally at the start of a run: a file whose size,
+modification time and change time are the same keeps its stored signatures, so
+re-runs over a large destination cost one look per file, not one hash. If only
+the change time differs, the content is hashed again. Rows for files that
 disappeared from the destination are dropped. This module never writes to the
 destination tree itself — only to its own database file.
 """
@@ -38,6 +39,7 @@ from app.services.duplicate_service import (
 )
 from app.services.filesystem_service import TraversalIssue
 from app.services.verified_transfer import stream_sha256
+from app.utils.change_time import change_time_ns
 from app.utils.media_utils import is_image, is_media, is_video
 from app.utils.path_utils import is_directory_link, is_windows_system_directory
 
@@ -198,7 +200,8 @@ class DedupIndex:
                     mean_rgb TEXT,
                     video_frames TEXT,
                     kind TEXT NOT NULL,
-                    indexed_at TEXT NOT NULL
+                    indexed_at TEXT NOT NULL,
+                    changed INTEGER
                 );
                 CREATE INDEX IF NOT EXISTS idx_files_sha256 ON files(sha256);
                 CREATE TABLE IF NOT EXISTS derived (
@@ -209,6 +212,9 @@ class DedupIndex:
                 );
                 """
             )
+            if "changed" not in {row["name"] for row in conn.execute("PRAGMA table_info(files)")}:
+                # An index of an earlier version. Its rows are checked once by content.
+                conn.execute("ALTER TABLE files ADD COLUMN changed INTEGER")
 
     def seed_from(self, library_index: Path) -> None:
         """Start a throw-away index from the library's own, which is only read.
@@ -300,8 +306,10 @@ class DedupIndex:
             )
             conn.execute("DELETE FROM seen_paths")
             known = {
-                row["path"]: (row["size"], row["mtime"], row["phash"], row["video_frames"])
-                for row in conn.execute("SELECT path, size, mtime, phash, video_frames FROM files")
+                row["path"]: row
+                for row in conn.execute(
+                    "SELECT path, size, mtime, phash, video_frames, changed, sha256 FROM files"
+                )
             }
             pending = 0
             seen_batch: list[tuple[str]] = []
@@ -323,6 +331,7 @@ class DedupIndex:
                     )
                 try:
                     stat = file_path.stat()
+                    changed = change_time_ns(file_path)
                 except OSError as exc:
                     issue = TraversalIssue(str(file_path), type(exc).__name__, str(exc))
                     issues.append(issue)
@@ -332,30 +341,41 @@ class DedupIndex:
                 key = str(file_path)
                 seen_batch.append((key,))
                 prior = known.get(key)
-                if prior is not None and prior[0] == stat.st_size and prior[1] == stat.st_mtime:
-                    # Unchanged file: only fill in a signature kind that is newly
-                    # wanted (e.g. first perceptual-enabled run over an
-                    # exact-only index).
-                    needs_phash = perceptual and is_image(file_path) and prior[2] is None
-                    needs_video = (
-                        perceptual and sample_video and is_video(file_path) and prior[3] is None
-                    )
-                    if not needs_phash and not needs_video:
-                        reused += 1
-                        self._report(task, i, len(media))
-                        if len(seen_batch) >= _COMMIT_BATCH:
-                            conn.executemany(
-                                "INSERT OR IGNORE INTO seen_paths(path) VALUES (?)",
-                                seen_batch,
-                            )
-                            seen_batch.clear()
-                            conn.commit()
-                        continue
                 try:
+                    if (
+                        prior is not None
+                        and prior["size"] == stat.st_size
+                        and prior["mtime"] == stat.st_mtime
+                        and self._same_file(
+                            conn, prior, file_path, changed, duplicates, cancel_event
+                        )
+                    ):
+                        # Unchanged file: only fill in a signature kind that is newly
+                        # wanted (e.g. first perceptual-enabled run over an
+                        # exact-only index).
+                        needs_phash = perceptual and is_image(file_path) and prior["phash"] is None
+                        needs_video = (
+                            perceptual
+                            and sample_video
+                            and is_video(file_path)
+                            and prior["video_frames"] is None
+                        )
+                        if not needs_phash and not needs_video:
+                            reused += 1
+                            self._report(task, i, len(media))
+                            if len(seen_batch) >= _COMMIT_BATCH:
+                                conn.executemany(
+                                    "INSERT OR IGNORE INTO seen_paths(path) VALUES (?)",
+                                    seen_batch,
+                                )
+                                seen_batch.clear()
+                                conn.commit()
+                            continue
                     row = self._build_row(
                         file_path,
                         stat.st_size,
                         stat.st_mtime,
+                        changed,
                         duplicates,
                         perceptual,
                         sample_video,
@@ -378,13 +398,13 @@ class DedupIndex:
                 conn.execute(
                     """
                     INSERT INTO files (path, size, mtime, sha256, phash, mean_rgb,
-                                       video_frames, kind, indexed_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                       video_frames, kind, indexed_at, changed)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(path) DO UPDATE SET
                         size=excluded.size, mtime=excluded.mtime, sha256=excluded.sha256,
                         phash=excluded.phash, mean_rgb=excluded.mean_rgb,
                         video_frames=excluded.video_frames, kind=excluded.kind,
-                        indexed_at=excluded.indexed_at
+                        indexed_at=excluded.indexed_at, changed=excluded.changed
                     """,
                     row,
                 )
@@ -523,6 +543,7 @@ class DedupIndex:
         file_path: Path,
         size: int,
         mtime: float,
+        changed: int,
         duplicates: DuplicateService,
         perceptual: bool,
         sample_video: bool,
@@ -562,7 +583,29 @@ class DedupIndex:
             video_frames,
             kind,
             datetime.now(timezone.utc).isoformat(),
+            changed,
         )
+
+    @staticmethod
+    def _same_file(
+        conn: sqlite3.Connection,
+        prior: sqlite3.Row,
+        file_path: Path,
+        changed: int,
+        duplicates: DuplicateService,
+        cancel_event: CancellationToken | None,
+    ) -> bool:
+        """Whether a row of the same size and date still describes this content."""
+        if prior["changed"] == changed:
+            return True
+        try:
+            digest = duplicates.compute_hash(file_path, cancel_token=cancel_event)
+        except OSError:
+            return False
+        if digest != prior["sha256"]:
+            return False
+        conn.execute("UPDATE files SET changed = ? WHERE path = ?", (changed, prior["path"]))
+        return True
 
     # ------------------------------------------------------------------ #
     # Loading                                                               #
@@ -629,7 +672,6 @@ class DedupIndex:
                     registry.derived.setdefault(
                         row["source_sha256"], (row["path"], row["result_sha256"])
                     )
-        registry.build_perceptual_indexes()
         return registry
 
     @staticmethod

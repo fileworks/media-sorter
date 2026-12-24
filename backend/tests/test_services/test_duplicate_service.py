@@ -811,13 +811,15 @@ def test_indexed_image_matching_agrees_with_exhaustive_across_thresholds() -> No
         _ImageSig(signatures[30].phash, (100.0, 100.0, 100.0), "/tie.jpg"),
     )
     registry = DuplicateRegistry(images=signatures)
-    registry.build_perceptual_indexes()
 
-    for threshold in (85, 90, 95, 100):
-        exhaustive = service._best_image_match(source, signatures, threshold)
-        indexed = service._best_image_match(source, signatures, threshold, registry.image_index)
-        assert indexed == exhaustive
+    for threshold in (50, 85, 90, 95, 100):
+        percents = [service.similarity_percent(source.phash, item.phash) for item in signatures]
+        close_enough = [n for n, percent in enumerate(percents) if percent >= threshold]
+        radius = service.threshold_radius(threshold)
+        assert registry.image_candidates(source.phash, radius) == close_enough
+        indexed = service._best_image_match(source, registry, threshold)
         assert indexed is not None
+        assert indexed.similarity == max(percents)
         assert indexed.original_path == "/30.jpg"
 
 
@@ -834,23 +836,26 @@ def test_indexed_video_matching_agrees_with_failed_frames_and_color_checks() -> 
         videos.append(_VideoSig(frames=frames, path=f"/{number}.mp4"))  # type: ignore[arg-type]
     source = _VideoSig(frames=list(videos[12].frames), path="/source.mp4")
     registry = DuplicateRegistry(videos=videos)
-    registry.build_perceptual_indexes()
 
-    for threshold in (85, 95, 100):
-        exhaustive = service._best_video_match(source, videos, threshold)
-        indexed = service._best_video_match(source, videos, threshold, registry.video_indexes)
-        assert indexed == exhaustive
+    for threshold in (50, 85, 95, 100):
+        percents = [service.video_similarity(source, item) for item in videos]
+        indexed = service._best_video_match(source, registry, threshold)
+        assert indexed is not None
+        assert indexed.similarity == max(percents)
+        assert indexed.original_path == videos[percents.index(max(percents))].path
 
 
-def test_large_normal_registry_uses_sublinear_candidate_search() -> None:
+def test_a_growing_run_finds_every_photo_added_since_the_last_question() -> None:
+    """The run asks and adds in turn, so the packed array grows between questions."""
     service = DuplicateService()
     rng = random.Random(99)
-    signatures = [
-        _ImageSig(_hash256(rng.getrandbits(256)), None, f"/{i}.jpg") for i in range(2_000)
-    ]
-    registry = DuplicateRegistry(images=signatures)
-    registry.build_perceptual_indexes()
-    source = _ImageSig(_hash256(rng.getrandbits(256)), None, "/source.jpg")
-
-    service._best_image_match(source, signatures, 95, registry.image_index)
-    assert service.last_candidate_comparisons < len(signatures)
+    registry = DuplicateRegistry()
+    for number in range(300):
+        value = rng.getrandbits(256)
+        photo = _ImageSig(_hash256(value), None, f"/{number}.jpg")
+        assert service._best_image_match(photo, registry, 95) is None
+        registry.images.append(photo)
+        almost = _ImageSig(_hash256(value ^ 0b111), None, "/almost.jpg")
+        match = service._best_image_match(almost, registry, 95)
+        assert match is not None
+        assert match.original_path == f"/{number}.jpg"

@@ -5,6 +5,7 @@ import {
   withKeepAll,
   withKeeper,
   withKeepers,
+  withManyKeptWhole,
   keeperRecommendations,
   type DecisionSet,
   type DuplicateDecision,
@@ -204,7 +205,7 @@ describe("changing one answer when sets overlap", () => {
   });
 
   it("reopens a keeper choice that 'not duplicates' contradicts, then allows it again", () => {
-    const kept = withKeepAll(new Map([keep("exact", A)]), sets, ["wide"]);
+    const kept = withKeepAll(new Map([keep("exact", A)]), sets, "wide");
     expect([...kept.keys()]).toEqual(["wide"]);
     const refined = withKeeper(kept, sets, "exact", `exact:${A}`);
     expect(refined.size).toBe(2);
@@ -223,6 +224,21 @@ describe("changing one answer when sets overlap", () => {
     expect(next.get("exact")).toEqual(current.get("exact"));
     expect(next.has("wide")).toBe(false);
     expect(next.has("similar")).toBe(true);
+  });
+
+  it("keeps the earlier answer of a set a bulk rule cannot decide", () => {
+    const current = new Map([keep("exact", B), keep("wide", C)]);
+    const next = withKeepers(current, sets, [{ groupId: "wide", memberId: `wide:${A}` }]);
+    expect(next.get("exact")).toEqual(current.get("exact"));
+    expect(next.get("wide")).toEqual(current.get("wide"));
+  });
+
+  it("keeps all copies in bulk without undoing an answer given elsewhere", () => {
+    const current = new Map([keep("exact", A)]);
+    const next = withManyKeptWhole(current, sets, ["wide", "similar"]);
+    expect(next.get("exact")).toEqual(current.get("exact"));
+    expect(next.has("wide")).toBe(false);
+    expect(next.get("similar")).toEqual({ kind: "keep_all" });
   });
 
   it("sends each file once and only as somebody decided, for any order of answers", () => {
@@ -246,7 +262,7 @@ describe("changing one answer when sets overlap", () => {
         const member = target.members[random(target.member_count)].member_id;
         decisions =
           random(4) === 0
-            ? withKeepAll(decisions, live, [target.group_id])
+            ? withKeepAll(decisions, live, target.group_id)
             : random(4) === 0
               ? withKeepers(decisions, live, [{ groupId: target.group_id, memberId: member }])
               : withKeeper(decisions, live, target.group_id, member);

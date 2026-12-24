@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import shutil
 from pathlib import Path
 
@@ -226,6 +227,30 @@ def test_reconciling_again_after_verified_plan_is_all_matched(tmp_path: Path) ->
         "unknown": 0,
     }
     assert media.exists()
+
+
+def test_a_photo_rewritten_with_its_old_date_is_no_longer_matched(tmp_path: Path) -> None:
+    source = tmp_path / "input"
+    destination = tmp_path / "destination"
+    media = source / "photo.jpg"
+    _photo(media)
+    destination.mkdir()
+    config = _config(source, destination)
+    service = DestinationReconciliationService()
+    first = service.compare(source, destination, config)
+    finding = next(item for item in first.findings if item.classification == "missing")
+    for action in service.plan(first, (finding.finding_id,), config=config).actions:
+        execute_transfer(action)
+    assert service.compare(source, destination, config).counts()["matched"] == 1
+
+    placed = next(destination.rglob("*.jpg"))
+    before = placed.stat()
+    content = bytearray(placed.read_bytes())
+    content[-3] ^= 0xFF
+    placed.write_bytes(content)
+    os.utime(placed, ns=(before.st_atime_ns, before.st_mtime_ns))
+
+    assert service.compare(source, destination, config).counts()["matched"] == 0
 
 
 def test_unchanged_second_reconcile_reuses_incremental_unit_facts(

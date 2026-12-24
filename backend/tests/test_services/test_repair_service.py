@@ -196,19 +196,19 @@ def test_validate_video_missing_ffprobe(tmp_path: Path) -> None:
 
 
 def test_repair_image_no_temp_leftover_on_failure(tmp_path: Path) -> None:
-    """repair_image on a truncated JPEG must not leave any *.repair.tmp* file behind,
+    """repair_image on a truncated JPEG must not leave any repair file behind,
     regardless of whether the repair succeeded or failed."""
     truncated = tmp_path / "trunc.jpg"
     truncated.write_bytes(b"\xff\xd8\xff\xe0\x00\x10JFIF\x00")  # too short to be valid
 
     RepairService.repair_image(truncated)
 
-    leftover = list(tmp_path.glob("*.repair.tmp*"))
+    leftover = list(tmp_path.glob(".mediasort-rewrite-*"))
     assert leftover == [], f"Unexpected temp files left: {leftover}"
 
 
 def test_repair_image_no_temp_leftover_on_success(tmp_path: Path) -> None:
-    """repair_image on a valid JPEG should succeed and leave no *.repair.tmp* files."""
+    """repair_image on a valid JPEG should succeed and leave no repair files."""
     PIL_Image = pytest.importorskip("PIL.Image")
     img_path = tmp_path / "ok.jpg"
     PIL_Image.new("RGB", (50, 50), color=(0, 128, 0)).save(img_path, format="JPEG")
@@ -216,7 +216,7 @@ def test_repair_image_no_temp_leftover_on_success(tmp_path: Path) -> None:
     result = RepairService.repair_image(img_path)
     assert result is True
 
-    leftover = list(tmp_path.glob("*.repair.tmp*"))
+    leftover = list(tmp_path.glob(".mediasort-rewrite-*"))
     assert leftover == [], f"Unexpected temp files left: {leftover}"
 
 
@@ -251,7 +251,7 @@ def test_repair_image_raw_returns_false(tmp_path: Path) -> None:
     result = RepairService.repair_image(arw)
     assert result is False
     # No temp files created
-    assert list(tmp_path.glob("*.repair.tmp*")) == []
+    assert list(tmp_path.glob(".mediasort-rewrite-*")) == []
 
 
 # ------------------------------------------------------------------ #
@@ -260,12 +260,41 @@ def test_repair_image_raw_returns_false(tmp_path: Path) -> None:
 
 
 def test_repair_video_no_temp_leftover_on_failure(tmp_path: Path) -> None:
-    """repair_video must not leave *.repair.tmp* files when the repair fails
+    """repair_video must not leave repair files when the repair fails
     (e.g., ffmpeg is absent or cannot remux the garbage input)."""
     garbage = tmp_path / "broken.mp4"
     garbage.write_bytes(b"\x00\x01\x02\x03" * 50)
 
     RepairService.repair_video(garbage)
 
-    leftover = list(tmp_path.glob("*.repair.tmp*"))
+    leftover = list(tmp_path.glob(".mediasort-rewrite-*"))
     assert leftover == [], f"Unexpected temp files left: {leftover}"
+
+
+def test_failed_video_repair_never_touches_a_neighbour_with_a_similar_name(tmp_path: Path) -> None:
+    broken = tmp_path / "clip.mp4"
+    broken.write_bytes(b"\x00\x01\x02\x03" * 50)
+    neighbour = tmp_path / "clip.repair.tmp.mp4"
+    neighbour.write_bytes(b"somebody else's video")
+
+    assert RepairService.repair_video(broken) is False
+    assert neighbour.read_bytes() == b"somebody else's video"
+
+
+def test_image_repair_keeps_neighbour_date_and_colour_profile(tmp_path: Path) -> None:
+    piexif = pytest.importorskip("piexif")
+    from PIL import Image, ImageCms
+
+    photo = tmp_path / "photo.jpg"
+    exif = piexif.dump({"Exif": {piexif.ExifIFD.DateTimeOriginal: b"2020:01:02 03:04:05"}})
+    profile = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
+    Image.effect_noise((200, 200), 80).convert("RGB").save(photo, exif=exif, icc_profile=profile)
+    photo.write_bytes(photo.read_bytes()[:-400])
+    neighbour = tmp_path / "photo.repair.tmp.jpg"
+    neighbour.write_bytes(b"somebody else's photo")
+
+    assert RepairService.repair_image(photo) is True
+    assert neighbour.read_bytes() == b"somebody else's photo"
+    with Image.open(photo) as repaired:
+        assert repaired.info["icc_profile"] == profile
+        assert repaired.getexif().get_ifd(0x8769)[0x9003] == "2020:01:02 03:04:05"

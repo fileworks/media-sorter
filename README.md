@@ -56,9 +56,9 @@ publishes checksums, but those checksums do not prove publisher identity.
 
 ## Quick start
 
-Open MediaSorter, add at least one input and one destination on **Sources**,
-choose a recipe in **Setup**, calculate the plan, resolve any duplicate decisions,
-and execute only after reviewing the frozen impact summary.
+Open MediaSorter, add at least one input and one destination on **Folders**,
+choose a preset in **Rules**, preview the result, resolve any duplicate decisions,
+and run it only after reviewing the frozen impact summary.
 
 ## Usage
 
@@ -83,11 +83,11 @@ startup before new work is allowed.
 ## Safety model
 
 - Source scanning, analysis, preview, and review are read-only.
-- Copies are staged and verified before publication. Same-volume moves use an
-  atomic no-replace rename on macOS/Linux and protected link publication on Windows.
-  Cross-volume moves remove the source only when both files can be protected
-  through removal. macOS/Linux retain the source and report an actionable error;
-  use Copy mode for transfers between volumes on those platforms.
+- Copies are staged and verified before publication. A move within one drive gives
+  the file its new name first and drops the old one after that is recorded, which
+  needs a file system with hard links. A move to another drive removes the source
+  only when both files can be protected through removal. macOS and Linux cannot do
+  that, so such a run is refused before it starts; use Copy there.
 - Existing destination content is indexed before execution. Exact matches are
   reported without another write.
 - Extra duplicate copies are never silently deleted. They go to root-level
@@ -123,7 +123,7 @@ The [settings reference](docs/settings-reference.md) documents every option,
 default, compatibility gate, model tier, environment override, and routing
 rule. The in-app descriptions and previews are the primary configuration UI.
 
-Use the in-app **Setup** screen for saved settings and immediate folder and
+Use the in-app **Rules** screen for saved settings and immediate folder and
 filename previews. For headless deployments, the settings reference lists the
 equivalent environment and API controls, including validation and safe
 defaults.

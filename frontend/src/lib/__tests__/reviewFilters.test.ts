@@ -27,7 +27,7 @@ const set = (id: string, sources: string[], over: Partial<SetEntry> = {}) =>
     key: id,
     id,
     setKind: "exact",
-    rows: sources.map((source) => row(source)),
+    rows: sources.map((source) => row(source, { destination: `/out${source}` })),
     hasBaseline: false,
     decisionState: "undecided",
     ...over,
@@ -35,9 +35,9 @@ const set = (id: string, sources: string[], over: Partial<SetEntry> = {}) =>
 
 describe("filterEntries", () => {
   const entries = [
-    file("/in/a.JPG"),
-    file("/in/b.mov", { undated: true }),
-    file("/in/c.pdf", { flags: ["name_clash"], companionCount: 1 }),
+    file("/in/a.JPG", { destination: "/out/a.JPG" }),
+    file("/in/b.mov", { destination: "/out/b.mov", undated: true }),
+    file("/in/c.pdf", { destination: "/out/c.pdf", flags: ["name_clash"], companionCount: 1 }),
     file("/in/d.cr3", { status: "already_there", futureDate: true }),
     set("s", ["/in/e.heic", "/in/f.mp4"]),
   ];
@@ -45,6 +45,17 @@ describe("filterEntries", () => {
     filterEntries(entries, { search: "", media: "all", show: "all", ...filter }).map(
       (entry) => entry.key,
     );
+
+  it("calls only a file nothing happens to one that stays", () => {
+    const planned = [
+      file("/in/unread.jpg", { status: "unreadable", destination: "/out/_corrupted/unread.jpg" }),
+      file("/in/waiting.jpg", { status: "duplicate", destinationPending: true }),
+      file("/in/kept.jpg", { status: "keep_in_place" }),
+      file("/ref/base.jpg", { status: "baseline", destination: "/ref/base.jpg" }),
+    ];
+    const shown = filterEntries(planned, { search: "", media: "all", show: "stays" });
+    expect(shown.map((entry) => entry.key)).toEqual(["/in/kept.jpg", "/ref/base.jpg"]);
+  });
 
   it("returns the same list while nothing is asked", () => {
     expect(filterEntries(entries, { search: " ", media: "all", show: "all" })).toBe(entries);

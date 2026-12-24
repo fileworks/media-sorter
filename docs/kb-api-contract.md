@@ -52,7 +52,7 @@ uniform.
 4. `/sorting/start` refuses with 409 before a task exists for everything it can judge
    without reading media: `plan_required`, `missing_plan`, `stale_preview`, `stale_plan`,
    `stale_catalog`, `destination_evidence_missing`, `stale_destination`,
-   `invalid_reviewed_tags` and `insufficient_space`. `stale_destination` covers entries
+   `invalid_reviewed_tags`, `cross_volume_move` and `insufficient_space`. `stale_destination` covers entries
    added, removed, renamed or resized since the preview, and a destination that is gone.
    Proving that no file was rewritten needs every byte, so the task does that once, in
    phase `validating`, with byte progress and cancellation, before it opens its journal or

@@ -116,7 +116,7 @@ Files that cannot be placed in the normal date structure are quarantined (never 
 | `_undated/` | No usable date could be established |
 | `_corrupted/` | The file could not be read, placed, or repaired |
 | `_junk/` | Thumbnail or cache debris |
-| `<keeper folder>/_copies/` | Another copy of the keeper in that folder |
+| `_copies/<folder of the kept file>/` | Another copy of the kept file, for example in `_copies/2024/03/` |
 
 An exact match already present in the destination is reported without another write.
 Legacy review-folder names remain recognised but new runs never create them.

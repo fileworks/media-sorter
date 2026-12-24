@@ -56,6 +56,7 @@ from app.services.extraction_service import DateExtractionService
 from app.services.junk_filter import classify_junk
 from app.services.mutation_planner import build_placement_action
 from app.services.verified_transfer import stream_sha256
+from app.utils.change_time import change_time_ns
 from app.utils.media_utils import is_image, is_media
 from app.utils.path_utils import canonicalize_target
 
@@ -1172,7 +1173,7 @@ def _hamming_distance(left: str, right: str) -> int:
 
 def _fingerprint(path: Path) -> str:
     observed = path.stat()
-    return f"{observed.st_size}:{observed.st_mtime_ns}:{observed.st_ino}"
+    return f"{observed.st_size}:{observed.st_mtime_ns}:{observed.st_ino}:{change_time_ns(path)}"
 
 
 def _finding_order(item: ReconciliationFinding) -> tuple[int, str, str]:

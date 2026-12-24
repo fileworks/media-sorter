@@ -126,6 +126,8 @@ def reserve_destination(
     Companions inherit their primary's final stem, so a name is only free when
     every companion's name beside it is free as well. The whole unit takes the
     same suffix; otherwise one of two equally named sidecars would be lost.
+    A file that will be converted first arrives in its own format, so that name
+    must be free too.
 
     The reservation set holds `path_identity_key` strings rather than `Path`
     objects (C-06). Keyed by `Path`, two spellings of one accented name — NFC
@@ -145,6 +147,8 @@ def reserve_destination(
             candidate,
             *(companion_destination(candidate, companion, source) for companion in companions),
         ]
+        if source is not None and candidate.suffix.casefold() != source.suffix.casefold():
+            names.append(initial_transfer_destination(candidate, source))
         keys = [reservation_key(name) for name in names]
         if not any(key in reserved or name.exists() for key, name in zip(keys, names, strict=True)):
             break

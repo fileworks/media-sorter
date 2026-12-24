@@ -15,7 +15,7 @@ in `backend/tests/test_integrity_baseline.py`.
 | `SortingService._process_file` | Image/video conversion | Creates another output, then unlinks the placed original | Conversion is post-placement and is not committed through a shared verified replacement protocol |
 | `SortingService._process_file` / `_apply_rename` | Planned/post-conversion rename | Calls `Path.rename` directly | Rename is outside a manifest/journal boundary |
 | `MetadataService.set_creation_date` | EXIF date override | Rewrites embedded EXIF through `piexif` | Refused unless a reviewed profile authorizes `embedded_metadata`; media bytes change when it is |
-| `MetadataService.write_keywords` | JPEG/TIFF and video tagging | Rewrites EXIF or remuxes to a temporary file and `os.replace`s the media | Embedded bytes change; replacement has no content/quality contract |
+| `MetadataService.write_keywords` | JPEG and video tagging | Rewrites EXIF or remuxes to a temporary file and `os.replace`s the media | Embedded bytes change; replacement has no content/quality contract |
 | `MetadataService.write_keywords` | PNG/HEIC/RAW tagging | Writes `<media-name>.xmp` | Sidecar is a separate filesystem mutation and is not journaled |
 | `SortingService._process_file` | Filesystem timestamp synchronization | Preserves the source atime/mtime; writes the extracted date only when `preserve_filesystem_timestamps` is off | Verified; requested and observed values are recorded per action |
 | `RepairService.repair_image` | In-place repair | Re-encodes to a temporary file and replaces the media | Refused unless a reviewed profile authorizes `repair`; content may still change when it is |

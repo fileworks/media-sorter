@@ -9,7 +9,7 @@ import shutil
 import sqlite3
 import tempfile
 import time
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import replace
 from datetime import date
 from pathlib import Path
@@ -175,8 +175,10 @@ class PreviewService:
         category_classifier_service: CategoryClassifierService | None = None,
         plan_store: PlanStore | None = None,
         ai_tagging_service: AITaggingService | None = None,
+        origin_of: Callable[[Path], str | None] = lambda _placement: None,
     ) -> None:
         self._fs = filesystem_service
+        self._origin_of = origin_of
         self._ai = ai_tagging_service
         self._extraction = extraction_service
         self._rules = rule_engine_service
@@ -533,6 +535,7 @@ class PreviewService:
                     ),
                     source_root=root_of.get(unit.primary, source_root),
                     destination_root=dest_root,
+                    origin_of=self._origin_of,
                 )
             for member in unit.companions:
                 destination: str | None = None
@@ -691,6 +694,10 @@ class PreviewService:
         # envelope avoids storing a potentially large library in localStorage
         # and lets a backend restart restore the same reviewed screen.
         self._plan_store.save(plan, preview_result=result)
+        try:
+            self._plan_store.purge_expired()
+        except OSError as exc:
+            logger.warning("Old plans could not be removed", error=str(exc))
         return result
 
     # ------------------------------------------------------------------ #
@@ -1048,6 +1055,7 @@ class PreviewService:
             "source": str(file_path),
             "destination": dest,
             "ai_tags": ai_tags,
+            "content_sha256": match.content_sha256,
             "extracted_date": str(extracted_date) if extracted_date else None,
             "metadata_source": source,
             "tags": tags,

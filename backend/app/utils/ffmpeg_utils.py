@@ -20,6 +20,7 @@ Error contract
 import io
 import json
 import subprocess
+from collections import Counter
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
@@ -142,3 +143,14 @@ def extract_frame(path: Path, t: float, timeout: int = 15) -> "Image | None":
         return PILImage.open(io.BytesIO(result.stdout)).convert("RGB")
     except Exception:
         return None
+
+
+def stream_inventory(path: Path) -> Counter[tuple[str, str]] | None:
+    """How many streams of each type and codec *path* holds, or None if unknown."""
+    data = run_ffprobe_json(path, "stream=codec_type,codec_name", timeout=30)
+    if data is None:
+        return None
+    return Counter(
+        (str(stream.get("codec_type")), str(stream.get("codec_name")))
+        for stream in data.get("streams", [])
+    )

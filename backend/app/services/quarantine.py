@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import tempfile
 import uuid
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import asdict, dataclass, field, replace
@@ -937,9 +938,9 @@ def preflight(
     if quarantine_root is not None:
         try:
             quarantine_root.mkdir(parents=True, exist_ok=True)
-            probe = quarantine_root / ".mediasort-write-test"
-            probe.write_bytes(b"")
-            probe.unlink()
+            # A new name every time: a fixed one could be somebody's file.
+            with tempfile.TemporaryFile(prefix=".mediasort-write-test-", dir=quarantine_root):
+                pass
         except OSError as exc:
             quarantine_ready = False
             blocked.append(f"quarantine is not writable: {exc}")

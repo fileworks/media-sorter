@@ -91,7 +91,7 @@ import {
   type OperationSummary,
   type PreflightInput,
 } from "@/lib/operationCenter";
-import { api } from "@/services/api";
+import { api, type PlanReviewState } from "@/services/api";
 import type { Config, ConfigIssue } from "@/types/api";
 
 const HistoryPanel = lazy(() =>
@@ -512,16 +512,16 @@ export default function MainPage({ onReady }: { onReady?: () => void }) {
   };
   // The same answer the run screen shows, so its button and this guard agree.
   const runCheck = preflight(preflightInput);
-  const runAllowed = runCheck.executable;
+  const decisionsSaved =
+    runDecisions.persistenceState === "saved" && preview.persistenceState === "saved";
+  const runAllowed = runCheck.executable && decisionsSaved;
 
   const startRun = useCallback(() => {
     if (
       !runImpact.isSuccess ||
       !runAllowed ||
       runDecisions.planId !== preview.result?.plan_id ||
-      runDecisions.outstandingSets !== 0 ||
-      runDecisions.persistenceState !== "saved" ||
-      preview.persistenceState !== "saved"
+      runDecisions.outstandingSets !== 0
     ) {
       return;
     }
@@ -539,7 +539,6 @@ export default function MainPage({ onReady }: { onReady?: () => void }) {
     runDecisions,
     runImpact.isSuccess,
     sorting,
-    preview.persistenceState,
   ]);
 
   /**
@@ -580,6 +579,19 @@ export default function MainPage({ onReady }: { onReady?: () => void }) {
     },
     [preview.result?.plan_id],
   );
+
+  /** Review was left while it saved. Only the very state it saved is settled. */
+  const settleReviewSave = useCallback((state: PlanReviewState, error: string | null) => {
+    setRunDecisions((current) =>
+      current.reviewState === state && current.persistenceState === "saving"
+        ? {
+            ...current,
+            persistenceState: error === null ? "saved" : "error",
+            persistenceError: error,
+          }
+        : current,
+    );
+  }, []);
 
   /** Open Configure and focus a named setting row once it has mounted. */
   const openSetting = useCallback((anchorId: string, nav: StageNav) => {
@@ -801,11 +813,13 @@ export default function MainPage({ onReady }: { onReady?: () => void }) {
                     ),
                     ok: runAllowed && !isSorting,
                     reason: t(
-                      runCheck.canExecute
-                        ? "preflight.needsAcknowledgement"
-                        : preflightInput.impactState === "loading"
-                          ? "preflight.blocking.impactLoading"
-                          : "preflight.seeAbove",
+                      !decisionsSaved
+                        ? "stage.gate.reviewPersistence"
+                        : runCheck.canExecute
+                          ? "preflight.needsAcknowledgement"
+                          : preflightInput.impactState === "loading"
+                            ? "preflight.blocking.impactLoading"
+                            : "preflight.seeAbove",
                     ),
                     onStart: startRun,
                   }
@@ -923,6 +937,8 @@ export default function MainPage({ onReady }: { onReady?: () => void }) {
                         setRunDecisions(EMPTY_RUN_DECISIONS);
                         void preview.generatePreview(excludedForRun);
                       }}
+                      impact={impact}
+                      onReviewSaved={settleReviewSave}
                       onDecisionsChange={publishRunDecisions}
                     />
                   </Suspense>
