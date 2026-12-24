@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 import pytest
 
 from app.core.exceptions import LibraryProfileError
 from app.core.library_validation import validate_configured_library
+from app.core.run_scope import apply_run_scope
 from app.services.dedup_index import DEFAULT_INDEX_FILENAME, DedupIndex, reference_index_path
 from app.services.duplicate_service import DuplicateService
 from tests.library_scenario import Library, copy, photo, statuses
@@ -39,15 +41,61 @@ def test_a_shared_destination_does_not_name_files_of_other_folders(tmp_path: Pat
         }
 
     assert b"medical-history" not in _names_in(index)
-    assert b"medical-history" in _names_in(reference_index_path())
+    assert b"medical-history" in _names_in(reference_index_path(reference))
 
 
-def test_an_index_elsewhere_keeps_the_files_of_another_destination(tmp_path: Path) -> None:
-    index = DedupIndex(tmp_path / "state" / "index.sqlite3")
-    photo(tmp_path / "first" / "a.jpg", 1)
-    index.refresh(tmp_path / "first", DuplicateService(), perceptual=False, sample_video=False)
-    index.forget_outside(tmp_path / "second")
-    assert len(index.load_registry().exact) == 1
+@pytest.mark.parametrize("change", ["no duplicate check", "index elsewhere"])
+def test_an_old_index_is_cleaned_whatever_the_run_uses(tmp_path: Path, change: str) -> None:
+    library = Library(tmp_path)
+    photo(library.source / "new.jpg", 1)
+    photo(tmp_path / "old-library" / "medical-history.jpg", 2)
+    index = library.destination / DEFAULT_INDEX_FILENAME
+    DedupIndex(index).refresh(
+        tmp_path / "old-library", DuplicateService(), perceptual=False, sample_video=False
+    )
+    settings = (
+        {"remove_duplicates": False}
+        if change == "no duplicate check"
+        else {"dedup_index_path": str(tmp_path / "elsewhere" / "index.sqlite3")}
+    )
+    with library.running(library.config(**settings)):
+        preview = library.preview()
+        assert b"medical-history" in _names_in(index)
+        library.run(preview)
+    assert b"medical-history" not in _names_in(index)
+
+
+def test_another_library_with_a_similar_name_covers_nothing(tmp_path: Path) -> None:
+    for name, expected in (("straße", "already_in_destination"), ("strasse", "sort")):
+        library = Library(tmp_path / name)
+        original = photo(library.source / "a.jpg", 1)
+        reference = tmp_path / "references" / name
+        reference.mkdir(parents=True)
+        if name == "straße":
+            copy(original, reference / "known.jpg")
+        with library.running(library.config(references=[reference])):
+            assert statuses(library.preview()) == {"a.jpg": expected}
+            library.run(library.preview())
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="needs a junction")
+def test_a_link_to_a_reference_is_not_read_as_the_destination(tmp_path: Path) -> None:
+    import _winapi
+
+    library = Library(tmp_path)
+    reference = tmp_path / "old-library"
+    copy(photo(library.source / "known.jpg", 9), reference / "medical-history.jpg")
+    _winapi.CreateJunction(str(reference), str(library.destination / "mount"))
+    index = library.destination / DEFAULT_INDEX_FILENAME
+    DedupIndex(index).refresh(
+        library.destination, DuplicateService(), perceptual=False, sample_video=False
+    )
+    assert b"medical-history" in _names_in(index)
+    with library.running(library.config(references=[reference])):
+        preview = library.preview()
+        assert [item["covered_by"] for item in preview["items"]] == ["reference"]
+        library.run(preview)
+    assert b"medical-history" not in _names_in(index)
 
 
 @pytest.mark.parametrize("folder", ["", "inside"])
@@ -60,6 +108,11 @@ def test_the_index_may_not_lie_in_a_reference(tmp_path: Path, folder: str) -> No
     with pytest.raises(LibraryProfileError, match="duplicate index"):
         validate_configured_library(config)
     assert [path.name for path in reference.iterdir()] == ["a.jpg"]
+
+    # Leaving the folder out of one run does not open it for writing.
+    for excluded in ([], ["reference-1"]):
+        with pytest.raises(LibraryProfileError, match="duplicate index"):
+            apply_run_scope(config, excluded)
 
     config = library.config(references=[reference], dedup_index_path=str(tmp_path / "i.sqlite3"))
     assert validate_configured_library(config).references

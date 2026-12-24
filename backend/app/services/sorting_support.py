@@ -52,6 +52,7 @@ from app.services.dedup_index import is_covered_by
 from app.services.destination import (
     build_dest_dir,
     companion_destination,
+    destination_beside,
     normalized_suffix,
     predicted_filename,
     quarantine_dir,
@@ -885,6 +886,7 @@ class SortingSupportMixin:
             route_suffix,
         )
         wanted = dest_dir / predicted_filename(file_path, extracted_date, config)
+        wanted = destination_beside(wanted, file_path, companions)
         if reserved_destinations is not None:
             final = reserve_destination(
                 wanted, reserved_destinations, source=file_path, companions=companions

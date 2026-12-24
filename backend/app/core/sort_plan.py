@@ -1565,7 +1565,7 @@ class FrozenPlanGuard:
             unit_id=unit_id,
             companion_role=companion_role,
         )
-        planned = self._remaining.get(candidate.identity)
+        planned = self._remaining.get(candidate.identity) or self._beside_unconverted(candidate)
         if planned is None:
             raise PlanAuthorizationError(
                 "The executable action differs from the reviewed plan; generate preview again.",
@@ -1585,8 +1585,32 @@ class FrozenPlanGuard:
                 reason="source_resized",
                 source_path=str(source),
             )
-        self._remaining.pop(candidate.identity)
+        self._remaining.pop(planned.identity)
         return planned
+
+    def _beside_unconverted(self, candidate: FrozenSortAction) -> FrozenSortAction | None:
+        """The action of a sidecar whose main file could not be converted.
+
+        `IMG.jpg.xmp` carries the format of its main file. That file may stay at
+        the authorized name it arrives with, so its sidecar may stay beside it.
+        """
+        planned = self._remaining.get(
+            self._by_file.get(
+                (candidate.source_path, candidate.unit_id, candidate.companion_role), ""
+            )
+        )
+        if planned is None or planned.unit_primary_path is None:
+            return None
+        primary = next(
+            action
+            for action in self.plan.actions
+            if action.source_path == planned.unit_primary_path and action.companion_role is None
+        )
+        beside = companion_destination(
+            Path(primary.destination_path), Path(candidate.source_path), Path(primary.source_path)
+        )
+        same = str(beside) == candidate.destination_path and planned.kind == candidate.kind
+        return planned if same and planned.source_effect == candidate.source_effect else None
 
     def verify_final_destination(
         self,

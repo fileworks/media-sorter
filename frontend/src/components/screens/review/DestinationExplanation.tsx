@@ -292,7 +292,7 @@ export function DestinationExplanation({ provenance, onOpenSetting }: Destinatio
             <p>{t(`review.detail.duplicate.${provenance.duplicate.status}`)}</p>
             {provenance.duplicate.match_kind !== null && (
               <p className="text-3xs">
-                {t("review.detail.duplicateKind", { kind: provenance.duplicate.match_kind })}
+                {t(`review.detail.duplicateKind.${provenance.duplicate.match_kind}`)}
               </p>
             )}
             {provenance.duplicate.matched_path !== null && (

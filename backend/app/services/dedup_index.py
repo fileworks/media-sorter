@@ -15,9 +15,11 @@ destination tree itself — only to its own database file.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import shutil
 import sqlite3
+import tempfile
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -70,15 +72,19 @@ def resolve_index_path(config: Config) -> Path:
     return Path(config.target_directory) / DEFAULT_INDEX_FILENAME
 
 
-def reference_index_path() -> Path:
-    """The index of "Compare only" folders, private to this computer.
+def reference_index_path(reference: Path) -> Path:
+    """The index of one "Compare only" folder, private to this computer.
 
-    Their file names have no business in the destination, which people share.
+    Its file names have no business in the destination, which people share. One
+    file per folder keeps libraries apart and costs nothing for unused ones.
     """
-    return resolve_app_paths().data_dir / "reference-index.sqlite3"
+    name = hashlib.sha256(str(reference).encode("utf-8", "surrogatepass")).hexdigest()[:32]
+    return resolve_app_paths().data_dir / "reference-index" / f"{name}.sqlite3"
 
 
-def remember_derived_result(config: Config, source_sha256: str | None, result: Path) -> None:
+def remember_derived_result(
+    config: Config, source_sha256: str | None, source: Path, result: Path
+) -> None:
     """Let later runs recognise an original whose library file was converted.
 
     Without this, running the same conversion again would add every photo a
@@ -88,9 +94,24 @@ def remember_derived_result(config: Config, source_sha256: str | None, result: P
     if source_sha256 is None:
         return
     try:
-        DedupIndex(resolve_index_path(config)).record_derived(source_sha256, result)
+        DedupIndex(resolve_index_path(config)).record_derived(
+            source_sha256, result, wanted=converted_suffix(source, config)
+        )
     except (OSError, sqlite3.Error) as exc:
         logger.warning("Converted file not remembered", path=str(result), error=str(exc))
+
+
+def forget_foreign_names(config: Config) -> None:
+    """Clear names of other folders from the index an earlier version left.
+
+    It lies in the destination even when this run uses another index or none.
+    """
+    index = Path(config.target_directory) / DEFAULT_INDEX_FILENAME
+    try:
+        if index.is_file():
+            DedupIndex(index).forget_outside(Path(config.target_directory).resolve())
+    except (OSError, sqlite3.Error) as exc:
+        logger.warning("Old library index not cleaned", path=str(index), error=str(exc))
 
 
 @dataclass(frozen=True)
@@ -101,20 +122,6 @@ class RefreshStats:
     partial: bool = False
     issue_count: int = 0
     cancelled: bool = False
-
-
-def _is_within(candidate: str, root: Path) -> bool:
-    """Whether an indexed path belongs to the root a refresh is authoritative for.
-
-    Compared on resolved paths so a symlinked or relative spelling of the same
-    root still matches, and tolerant of an unresolvable path: a row that cannot
-    be placed is left alone rather than pruned, because deleting it would be the
-    very over-pruning this scoping exists to prevent.
-    """
-    try:
-        return Path(candidate).resolve(strict=False).is_relative_to(root.resolve(strict=False))
-    except (OSError, ValueError):
-        return False
 
 
 def _scope_key(path: str | Path) -> str:
@@ -141,44 +148,43 @@ def is_covered_by(path: str, roots: Sequence[Path]) -> bool:
 
 
 def comparison_registry(
-    index: DedupIndex,
-    reference_index: Path,
+    config: Config,
     library: ValidatedLibraryProfile,
     duplicates: DuplicateService,
-    config: Config,
     *,
-    perceptual: bool,
-    sample_video: bool,
+    keep_index: bool,
     cancel_event: CancellationToken | None = None,
     task: Task | None = None,
 ) -> DuplicateRegistry:
     """Everything a file may already be covered by: the destination, then references.
 
     Preview and run both build it here. They once disagreed about references, so
-    Review promised copies that the run then did not make.
+    Review promised copies that the run then did not make. Without ``keep_index``
+    the stored indexes are only read and the work happens in temporary copies.
     """
     registry = DuplicateRegistry(result_suffix=lambda path: converted_suffix(path, config))
-    groups = [(index, [library.destination] if library.destination is not None else [])]
-    if library.references:
-        groups.append((DedupIndex(reference_index), list(library.references)))
+    protected = [item.canonical_path for item in library.references]
+    parts = [(item, reference_index_path(item.canonical_path)) for item in library.references]
     if library.destination is not None:
-        index.forget_outside(library.destination.canonical_path)
-    for part, item in [(part, item) for part, roots in groups for item in roots]:
-        part.refresh(
-            item.canonical_path,
-            duplicates,
-            perceptual=perceptual,
-            sample_video=sample_video,
-            cancel_event=cancel_event,
-            task=task,
-            exclusions=item.exclusions,
-        )
-    for part, roots in groups:
-        part.load_registry(
-            [item.canonical_path for item in roots],
-            exclusions=[path for item in roots for path in item.exclusions],
-            into=registry,
-        )
+        parts.insert(0, (library.destination, resolve_index_path(config)))
+    with tempfile.TemporaryDirectory(prefix="mediasort-preview-index-") as folder:
+        for number, (item, stored) in enumerate(parts):
+            if keep_index:
+                index = DedupIndex(stored)
+            else:
+                index = DedupIndex(Path(folder) / f"{number}.sqlite3")
+                index.seed_from(stored)
+            index.refresh(
+                item.canonical_path,
+                duplicates,
+                perceptual=config.duplicate_perceptual_enabled,
+                sample_video=True,
+                cancel_event=cancel_event,
+                task=task,
+                exclusions=item.exclusions,
+                protected=protected if item is library.destination else (),
+            )
+            index.load_registry([item.canonical_path], exclusions=item.exclusions, into=registry)
     return registry
 
 
@@ -200,6 +206,8 @@ class DedupIndex:
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA busy_timeout=5000")
+        # Removed names would otherwise stay readable in the freed pages.
+        conn.execute("PRAGMA secure_delete=ON")
         try:
             yield conn
             conn.commit()
@@ -226,10 +234,11 @@ class DedupIndex:
                     changed INTEGER
                 );
                 CREATE INDEX IF NOT EXISTS idx_files_sha256 ON files(sha256);
-                CREATE TABLE IF NOT EXISTS derived (
+                CREATE TABLE IF NOT EXISTS made_files (
                     source_sha256 TEXT NOT NULL,
                     path TEXT NOT NULL,
                     result_sha256 TEXT NOT NULL,
+                    wanted_suffix TEXT NOT NULL,
                     PRIMARY KEY (source_sha256, path)
                 );
                 """
@@ -258,17 +267,9 @@ class DedupIndex:
             self._init_schema()
 
     def forget_outside(self, destination: Path) -> None:
-        """Remove files of other folders from an index kept inside the destination.
-
-        Earlier versions also listed "Compare only" folders there. An index
-        elsewhere may serve several destinations and keeps its rows.
-        """
+        """Remove files of other folders, which earlier versions also listed."""
         root = [_scope_key(destination)]
-        if not _is_within(str(self._path), destination):
-            return
         with self._connect() as conn:
-            # Without this the names would stay readable in the freed pages.
-            conn.execute("PRAGMA secure_delete=ON")
             conn.executemany(
                 "DELETE FROM files WHERE path = ?",
                 [
@@ -278,16 +279,20 @@ class DedupIndex:
                 ],
             )
 
-    def record_derived(self, source_sha256: str, path: Path) -> None:
-        """Remember that ``path`` was made from this original content."""
+    def record_derived(self, source_sha256: str, path: Path, *, wanted: str) -> None:
+        """Remember that ``path`` was made from this original content.
+
+        ``wanted`` is the suffix the run was asked for. A failed conversion keeps
+        the old one, and asking for the same again would change nothing.
+        """
         result_sha256, _size = stream_sha256(path)
         if result_sha256 == source_sha256:
             return
         with self._connect() as conn:
             conn.execute(
-                "INSERT OR REPLACE INTO derived (source_sha256, path, result_sha256) "
-                "VALUES (?, ?, ?)",
-                (source_sha256, str(path), result_sha256),
+                "INSERT OR REPLACE INTO made_files "
+                "(source_sha256, path, result_sha256, wanted_suffix) VALUES (?, ?, ?, ?)",
+                (source_sha256, str(path), result_sha256, wanted.lower()),
             )
 
     # ------------------------------------------------------------------ #
@@ -304,6 +309,7 @@ class DedupIndex:
         cancel_event: CancellationToken | None = None,
         task: Task | None = None,
         exclusions: Sequence[Path] = (),
+        protected: Sequence[Path] = (),
     ) -> RefreshStats:
         """Bring the index in line with what is actually in the destination.
 
@@ -319,6 +325,7 @@ class DedupIndex:
             dest_root,
             cancel_event=cancel_event,
             exclusions=exclusions,
+            protected=protected,
         )
         if task is not None:
             task.update_progress(0, total=len(media))
@@ -481,13 +488,15 @@ class DedupIndex:
             # design; each is only authoritative about its own root.
             removed = 0
             if complete:
+                own_root = [_scope_key(dest_root)]
                 stale = [
                     (row["path"],)
                     for row in conn.execute(
                         "SELECT path FROM files WHERE NOT EXISTS "
                         "(SELECT 1 FROM seen_paths WHERE seen_paths.path = files.path)"
                     )
-                    if _is_within(row["path"], dest_root)
+                    # Rows are written from this spelling of the root.
+                    if _scope_rank(row["path"], own_root, ()) is not None
                 ]
                 conn.executemany("DELETE FROM files WHERE path = ?", stale)
                 removed = len(stale)
@@ -522,8 +531,13 @@ class DedupIndex:
         *,
         cancel_event: CancellationToken | None = None,
         exclusions: Sequence[Path] = (),
+        protected: Sequence[Path] = (),
     ) -> tuple[list[Path], list[TraversalIssue], bool]:
-        """All media files under the destination, minus quarantine outcomes."""
+        """All media files under the destination, minus quarantine outcomes.
+
+        A link into a ``protected`` folder is not followed: those files belong
+        to that folder and are compared there.
+        """
         if not dest_root.is_dir():
             return [], [], False
         results: list[Path] = []
@@ -535,10 +549,13 @@ class DedupIndex:
         visited: set[tuple[int, int]] = set()
         excluded = {_scope_key(path) for path in exclusions}
         while stack or links:
+            linked = () if stack else protected
             current, is_root = stack.pop() if stack else (links.pop(), False)
             if cancel_event is not None and cancel_event.is_set():
                 return results, issues, True
             try:
+                if any(current.resolve().is_relative_to(root) for root in linked):
+                    continue
                 marker = current.stat()
                 if (marker.st_dev, marker.st_ino) in visited:
                     continue
@@ -712,13 +729,13 @@ class DedupIndex:
             # Only while the made file still exists with the bytes the run wrote.
             # An edited or replaced file no longer stands for the original.
             for row in conn.execute(
-                "SELECT derived.source_sha256, derived.path, derived.result_sha256 "
-                "FROM derived JOIN files ON files.path = derived.path "
-                "AND files.sha256 = derived.result_sha256 ORDER BY derived.path"
+                "SELECT source_sha256, made_files.path, result_sha256, wanted_suffix "
+                "FROM made_files JOIN files ON files.path = made_files.path "
+                "AND files.sha256 = result_sha256 ORDER BY made_files.path"
             ):
                 if _scope_rank(row["path"], scope, excluded) is not None:
                     registry.derived.setdefault(row["source_sha256"], []).append(
-                        (row["path"], row["result_sha256"])
+                        (row["path"], row["result_sha256"], row["wanted_suffix"])
                     )
         return registry
 

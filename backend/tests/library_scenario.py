@@ -118,6 +118,14 @@ class Library:
         result: dict[str, Any] = status["result"]
         return result
 
+    def dry_run(self) -> dict[str, Any]:
+        started = self.client.post("/api/sorting/start", json={"dry_run": True})
+        assert started.status_code == 200, started.text
+        result: dict[str, Any] = self._finished(f"/api/sorting/{started.json()['task_id']}")[
+            "result"
+        ]
+        return result
+
     def records(self, result: dict[str, Any]) -> dict[str, dict[str, Any]]:
         """The stored report, keyed by path below the scenario folder."""
         report = self.client.get(f"/api/reports/{result['operation_id']}").json()

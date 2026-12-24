@@ -181,6 +181,22 @@ def initial_transfer_destination(reviewed_destination: Path, source: Path) -> Pa
     return reviewed_destination.with_suffix(source.suffix)
 
 
+def destination_beside(proposed: Path, source: Path, companions: Sequence[Path]) -> Path:
+    """The place of a main file whose companion already has the wanted format.
+
+    A camera that saves RAW and JPEG has done the conversion itself. Converting
+    the RAW as well would give two files of one unit the same name, so it keeps
+    its own format.
+    """
+    own = reservation_key(proposed)
+    if proposed.suffix.casefold() != source.suffix.casefold() and any(
+        reservation_key(companion_destination(proposed, companion, source)) == own
+        for companion in companions
+    ):
+        return initial_transfer_destination(proposed, source)
+    return proposed
+
+
 def companion_destination(
     primary_destination: Path, companion: Path, primary_source: Path | None = None
 ) -> Path:

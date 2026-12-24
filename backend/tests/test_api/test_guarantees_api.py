@@ -17,7 +17,6 @@ from PIL import Image
 from app.core.integrity import OptimizationProfile, PreservationProfile
 from app.core.paths import resolve_app_paths
 from app.core.rules import ExtensionCondition, RuleSet, TagRule
-from app.services.sorting_support import NOT_CONVERTED, NOT_REPAIRED
 from tests.library_scenario import Library, copy, photo, similar
 
 SETTINGS = (
@@ -34,6 +33,8 @@ SETTINGS = (
 )
 CAPTION = b"Grandma's wedding, May 1970"
 PRIVATE_NAME = "medical-history"
+PROBLEMS = {"failed", "cancelled", "incomplete_unit"}
+DAMAGED = ("source/20240310_120009.jpg", "source/IMG_6.jpg", "source/20240315_120000.dng")
 
 
 def _combination(row: int) -> frozenset[str]:
@@ -41,6 +42,16 @@ def _combination(row: int) -> frozenset[str]:
     return frozenset(
         name for number, name in enumerate(SETTINGS, start=1) if (row & number).bit_count() % 2
     )
+
+
+#: What the array cannot reach: in it a Move always comes with one of the first settings.
+ALONE = (
+    frozenset[str](),
+    frozenset({"move"}),
+    frozenset({"move", "convert"}),
+    frozenset({"move", "rename", "junk"}),
+    frozenset({"move", "convert", "embed"}),
+)
 
 
 def _digests(folder: Path) -> dict[Path, str]:
@@ -68,6 +79,10 @@ def _fill(library: Library, reference: Path) -> None:
     whole = photo(source / "IMG_6.jpg", 6).read_bytes()
     (source / "IMG_6.jpg").write_bytes(whole[: len(whole) // 2])
     (source / "20240310_120009.jpg").write_bytes(b"\xff\xd8\xff\xe0 not a picture")
+    (source / "20240310_120009.jpg.xmp").write_text("edits of a damaged photo", "utf8")
+    # A camera that saves every photo in two formats.
+    (source / "20240315_120000.dng").write_bytes(b"raw picture" * 50)
+    photo(source / "20240315_120000.jpg", 8)
     photo(source / "20240314_120000_thumb.jpg", 7)
     Image.new("RGB", (300, 300), "teal").save(source / "20240312_120000.png")
     # A different photo already has a name one of the new ones wants.
@@ -129,9 +144,13 @@ def _settings(chosen: frozenset[str]) -> dict[str, Any]:
 
 def _claims_are_true(items: Iterable[dict[str, Any]]) -> None:
     for item in items:
-        if item["status"] == "already_in_destination" and not item["made_from_source"]:
-            there = Path(item["duplicate_of"]).read_bytes()
-            assert there == Path(item["source"]).read_bytes(), item
+        if item["status"] == "already_in_destination":
+            same = Path(item["duplicate_of"]).read_bytes() == Path(item["source"]).read_bytes()
+            assert same == (item["duplicate_type"] == "exact"), item
+            assert same or (item["duplicate_type"], item["duplicate_similarity"]) == (
+                "derived",
+                None,
+            ), item
 
 
 def check(root: Path, chosen: frozenset[str]) -> None:
@@ -157,14 +176,17 @@ def check(root: Path, chosen: frozenset[str]) -> None:
             for entry in (item, *(item.get("companions") or []))
         }
         assert set(planned) == set(records)
+        places = [record["dest_path"] for record in records.values() if record["dest_path"]]
+        assert len(places) == len(set(places))
         for name, record in records.items():
-            assert record["status"] not in {"failed", "cancelled"}, record
+            assert record["status"] not in PROBLEMS, record
             if planned[name] is None:
                 assert record["dest_path"] is None, record
             else:
                 place = Path(planned[name])
-                if record["error_message"] in {NOT_CONVERTED, NOT_REPAIRED}:
-                    place = place.with_suffix(Path(name).suffix)
+                if name.startswith(DAMAGED):
+                    # It keeps its format when it cannot be converted, as does its sidecar.
+                    place = place.with_name(place.name.replace(".webp", Path(name).suffixes[0], 1))
                 assert record["dest_path"] == str(place), record
                 assert Path(record["dest_path"]).is_file(), record
 
@@ -191,8 +213,13 @@ def check(root: Path, chosen: frozenset[str]) -> None:
             assert exif[piexif.ImageIFD.ImageDescription] == CAPTION
             words = bytes(exif[piexif.ImageIFD.XPKeywords]).decode("utf-16le").rstrip("\x00")
             assert words.split(";")[:2] == ["family", "scans"]
+            embedded = "embed" in chosen and "convert" not in chosen
+            assert ("Beach" in words) == embedded
+        if "embed" in chosen:
             # Tags of a format without EXIF keywords go into a sidecar.
-            assert ("Beach" in words) == ("embed" in chosen and "convert" not in chosen)
+            lone = Path(records["source/20240311_120000.jpg"]["dest_path"])
+            if lone.suffix != ".jpg":
+                assert "Beach" in lone.with_name(f"{lone.name}.xmp").read_text("utf8")
 
         # No working files stay behind, and no private name travels along.
         for path in library.destination.rglob("*"):
@@ -218,7 +245,7 @@ def check(root: Path, chosen: frozenset[str]) -> None:
         preview = library.preview()
         _claims_are_true(preview["items"])
         for record in library.records(library.run(preview)).values():
-            assert record["status"] not in {"failed", "cancelled"}, record
+            assert record["status"] not in PROBLEMS, record
     after = _digests(library.destination)
     assert {path: after.get(path) for path in before if path.name[0] != "."} == {
         path: digest for path, digest in before.items() if path.name[0] != "."
@@ -227,6 +254,10 @@ def check(root: Path, chosen: frozenset[str]) -> None:
     assert _digests(reference) == compared
 
 
-@pytest.mark.parametrize("row", range(16))
-def test_the_promises_hold_whatever_is_switched_on(tmp_path: Path, row: int) -> None:
-    check(tmp_path, _combination(row))
+@pytest.mark.parametrize(
+    "chosen",
+    [*ALONE, *(_combination(row) for row in range(1, 16))],
+    ids=lambda chosen: "+".join(sorted(chosen)) or "defaults",
+)
+def test_the_promises_hold_whatever_is_switched_on(tmp_path: Path, chosen: frozenset[str]) -> None:
+    check(tmp_path, chosen)

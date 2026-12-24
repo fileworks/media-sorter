@@ -203,9 +203,14 @@ def test_a_converted_file_is_never_called_the_original(tmp_path: Path) -> None:
         library.run(library.preview())
         again = library.preview()
         (item,) = again["items"]
-        assert (item["status"], item["made_from_source"]) == ("already_in_destination", True)
+        assert item["status"] == "already_in_destination"
+        assert (item["duplicate_type"], item["duplicate_similarity"]) == ("derived", None)
+        assert item["provenance"]["duplicate"]["match_kind"] == "derived"
         (record,) = library.records(library.run(again)).values()
         assert record["error_message"] == MADE_FROM_SOURCE
+        assert (record["duplicate_type"], record["duplicate_similarity"]) == ("derived", None)
+        tried = library.dry_run()
+        assert (tried["sorted"], tried["already_in_destination"]) == (0, 1)
     # Without the conversion the original is wanted, and the library does not have it.
     with library.running(library.config()):
         preview = library.preview()
@@ -214,7 +219,8 @@ def test_a_converted_file_is_never_called_the_original(tmp_path: Path) -> None:
         kept = [library.destination / name for name in _library_files(library)]
         assert original.read_bytes() in [path.read_bytes() for path in kept]
         (item,) = library.preview()["items"]
-        assert (item["status"], item["made_from_source"]) == ("already_in_destination", False)
+        assert item["status"] == "already_in_destination"
+        assert (item["duplicate_type"], item["duplicate_similarity"]) == ("exact", 100)
 
 
 @pytest.mark.parametrize("first", ["png", "webp"])
@@ -229,3 +235,53 @@ def test_every_format_made_from_a_photo_is_remembered(tmp_path: Path, first: str
             assert set(statuses(preview).values()) == {expected or "already_in_destination"}
             library.run(preview)
     assert {Path(name).suffix for name in _library_files(library)} == {".png", ".webp"}
+
+
+def test_a_changed_copy_does_not_stand_for_a_wanted_conversion(tmp_path: Path) -> None:
+    library = Library(tmp_path)
+    photo(library.source / "20240310_120000.jpg", 1, date="1902:01:01 00:00:00")
+    profile = PreservationProfile(
+        mode="explicit_mutation",
+        allow_embedded_metadata_edits=True,
+        authorization_origin="run_override",
+        acknowledged_at=datetime.now(timezone.utc),
+    )
+    corrected = library.config(override_metadata=True, preservation_profile=profile)
+    with library.running(corrected):
+        library.run(library.preview())
+        (item,) = library.preview()["items"]
+        assert item["duplicate_type"] == "derived"
+    with library.running(library.config(**_converting())):
+        library.run(library.preview())
+    assert {Path(name).suffix for name in _library_files(library)} == {".jpg", ".webp"}
+
+
+def test_a_photo_the_camera_saved_twice_keeps_both_files(tmp_path: Path) -> None:
+    """RAW beside a JPEG: converting the first would take the second one's name."""
+    library = Library(tmp_path)
+    whole = library.source / "20240310_120000.dng"
+    whole.write_bytes(b"raw picture" * 50)
+    beside = photo(library.source / "20240310_120000.jpg", 1)
+    wanted = {**_converting(), "image_format": "jpeg", "copy_instead_of_move": False}
+    contents = {whole.name: whole.read_bytes(), beside.name: beside.read_bytes()}
+    with library.running(library.config(**wanted)):
+        preview = library.preview()
+        records = library.records(library.run(preview))
+    assert {record["status"] for record in records.values()} == {"success"}
+    assert {path.name: path.read_bytes() for path in library.destination.glob("2024/*")} == contents
+    assert not list(library.source.iterdir())
+
+
+def test_a_sidecar_stays_with_a_photo_that_cannot_be_converted(tmp_path: Path) -> None:
+    library = Library(tmp_path)
+    broken = library.source / "20240310_120000.jpg"
+    broken.write_bytes(b"\xff\xd8\xff\xe0 cut off")
+    broken.with_name(f"{broken.name}.xmp").write_text("edits", "utf8")
+    with library.running(library.config(**_converting(), copy_instead_of_move=False)):
+        records = library.records(library.run(library.preview()))
+    assert {record["status"] for record in records.values()} == {"success"}
+    assert _library_files(library) == {
+        "2024/20240310_120000.jpg",
+        "2024/20240310_120000.jpg.xmp",
+    }
+    assert not list(library.source.iterdir())

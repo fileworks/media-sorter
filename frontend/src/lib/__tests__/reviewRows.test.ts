@@ -231,7 +231,7 @@ describe("toReviewRows", () => {
           status: "already_in_destination",
           destination: null,
           covered_by: "destination",
-          made_from_source: true,
+          duplicate_type: "derived",
         }),
       ),
     );

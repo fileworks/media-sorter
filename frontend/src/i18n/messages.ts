@@ -1596,7 +1596,9 @@ export const en = {
   "review.detail.duplicate.duplicate": "The duplicate check found a match.",
   "review.detail.duplicate.unknown": "The duplicate check could not decide this file.",
   "review.detail.duplicate.not_evaluated": "Duplicate detection was disabled for this plan.",
-  "review.detail.duplicateKind": "Match kind: {kind}.",
+  "review.detail.duplicateKind.exact": "The content is identical.",
+  "review.detail.duplicateKind.perceptual": "The two only look alike.",
+  "review.detail.duplicateKind.derived": "That file was made from this one, for example converted.",
   "review.detail.duplicateMatch": "Matched: {path}",
   "review.detail.duplicateDistance": "Perceptual distance: {distance}.",
   "review.detail.mediaUnit": "Role in the media unit: {role}.",
@@ -3403,7 +3405,10 @@ export const de: Record<MessageKey, string> = {
   "review.detail.duplicate.unknown": "Die Duplikatprüfung konnte diese Datei nicht entscheiden.",
   "review.detail.duplicate.not_evaluated":
     "Die Duplikaterkennung war für diesen Plan ausgeschaltet.",
-  "review.detail.duplicateKind": "Art der Übereinstimmung: {kind}.",
+  "review.detail.duplicateKind.exact": "Der Inhalt ist identisch.",
+  "review.detail.duplicateKind.perceptual": "Die beiden sehen sich nur ähnlich.",
+  "review.detail.duplicateKind.derived":
+    "Die andere Datei wurde aus dieser erstellt, zum Beispiel umgewandelt.",
   "review.detail.duplicateMatch": "Übereinstimmung mit: {path}",
   "review.detail.duplicateDistance": "Wahrnehmungsabstand: {distance}.",
   "review.detail.mediaUnit": "Zusammenhang mit dem Foto/Video: {role}.",

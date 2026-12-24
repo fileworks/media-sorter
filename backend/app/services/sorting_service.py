@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import os
-import tempfile
 import time
 import uuid
 from collections import Counter
@@ -48,11 +47,9 @@ from app.services.conversion_service import (
     predicted_video_suffix,
 )
 from app.services.dedup_index import (
-    DedupIndex,
     comparison_registry,
-    reference_index_path,
+    forget_foreign_names,
     remember_derived_result,
-    resolve_index_path,
 )
 from app.services.destination import (
     build_dest_dir,
@@ -407,32 +404,19 @@ class SortingService(SortingSupportMixin):
         # read-only registry. The refresh is incremental (stat-only for
         # unchanged files) and reports its own "indexing" phase so the bar
         # never sits frozen.
+        if not dry_run:
+            await asyncio.to_thread(forget_foreign_names, config)
         dest_registry: DuplicateRegistry | None = None
         if config.remove_duplicates and not cancel_signal.is_set():
-            temporary_index: tempfile.TemporaryDirectory[str] | None = None
-            try:
-                if dry_run:
-                    temporary_index = tempfile.TemporaryDirectory(prefix="mediasort-preview-index-")
-                    index_path = Path(temporary_index.name) / "dedup.sqlite3"
-                else:
-                    index_path = resolve_index_path(config)
-                index = DedupIndex(index_path)
-                # References are only read here, never themselves organized.
-                dest_registry = await asyncio.to_thread(
-                    comparison_registry,
-                    index,
-                    index_path.with_name("refs.sqlite3") if dry_run else reference_index_path(),
-                    library,
-                    self._duplicates,
-                    config,
-                    perceptual=config.duplicate_perceptual_enabled,
-                    sample_video=True,
-                    cancel_event=cancel_signal,
-                    task=rich_task,
-                )
-            finally:
-                if temporary_index is not None:
-                    temporary_index.cleanup()
+            dest_registry = await asyncio.to_thread(
+                comparison_registry,
+                config,
+                library,
+                self._duplicates,
+                keep_index=not dry_run,
+                cancel_event=cancel_signal,
+                task=rich_task,
+            )
 
         if cancel_signal.is_set():
             logger.info(
@@ -963,7 +947,7 @@ class SortingService(SortingSupportMixin):
             # acting on it destroyed originals that were merely similar. The
             # match keeps its evidence fields above and the file sorts normally,
             # so nothing new enters the frozen-plan status vocabulary.
-            if match.is_duplicate and match.match_type != "exact":
+            if match.is_duplicate and match.match_type == "perceptual":
                 logger.info(
                     "Perceptual match recorded as evidence, not as placement",
                     path=str(file_path),
@@ -1082,7 +1066,9 @@ class SortingService(SortingSupportMixin):
                         # the skip, but do not manufacture another copy of it.
                         record.update(
                             status="already_in_destination",
-                            error_message=MADE_FROM_SOURCE if match.made_from_source else None,
+                            error_message=(
+                                MADE_FROM_SOURCE if match.match_type == "derived" else None
+                            ),
                             dest_path=None,
                             provenance=provenance.model_dump(mode="json"),
                         )
@@ -1403,7 +1389,9 @@ class SortingService(SortingSupportMixin):
                 # Apply image conversion if configured. Conversion replaces media
                 # bytes, so it may only run against a reviewed profile — the
                 # policy guard, never a bare config boolean, is the boundary.
-                if config.convert_images and is_image(dest):
+                # The plan keeps the format when the camera's own JPEG lies beside it.
+                converts = dest.suffix.casefold() != planned_final.suffix.casefold()
+                if converts and config.convert_images and is_image(dest):
                     authorization.require("conversion")
                     dest, publication = self._publish_conversion(
                         dest,
@@ -1425,7 +1413,7 @@ class SortingService(SortingSupportMixin):
                         note = NOT_CONVERTED
 
                 # Apply video conversion if configured
-                if config.convert_videos and is_video(dest):
+                if converts and config.convert_videos and is_video(dest):
                     authorization.require("conversion")
                     dest, publication = self._publish_conversion(
                         dest,
@@ -1525,7 +1513,7 @@ class SortingService(SortingSupportMixin):
             # requested date correction that was not possible is still said.
             record.update(status="success", dest_path=str(dest), error_message=note)
             if authorization.requested and config.remove_duplicates and not dry_run:
-                remember_derived_result(config, original_sha256, dest)
+                remember_derived_result(config, original_sha256, file_path, dest)
 
         except (DuplicateCheckCancelled, InferenceCancelled):
             record["status"] = "cancelled"

@@ -725,13 +725,12 @@ export interface PreviewItem {
   file_modified?: string | null;
   /** Why the junk filter quarantined this file (junk status only). */
   quarantine_reason?: string | null;
-  duplicate_type?: "exact" | "perceptual" | null;
+  /** "derived": that file was made from this one, so the two are not identical. */
+  duplicate_type?: "exact" | "perceptual" | "derived" | null;
   duplicate_similarity?: number | null;
   duplicate_of?: string | null;
   /** Where the identical file is; absent on previews saved before this existed. */
   covered_by?: "reference" | "destination" | null;
-  /** That file was made from this one, for example converted, so it is not identical. */
-  made_from_source?: boolean;
   duplicate_evaluation?: "known" | "unknown";
   duplicate_unknown_reason?: "video_perceptual_not_computed" | null;
   /** Input root this item came from, retained for contextual-copy audit. */
@@ -1086,7 +1085,8 @@ export interface FileOperationRecord {
   camera_model?: string | null;
   /** True when the EXIF sanity check flagged the date as bogus (e.g. camera clock reset). */
   suspicious?: boolean;
-  duplicate_type?: "exact" | "perceptual" | null;
+  /** "derived": that file was made from this one, so the two are not identical. */
+  duplicate_type?: "exact" | "perceptual" | "derived" | null;
   duplicate_similarity?: number | null;
   duplicate_of?: string | null;
   source_root?: string | null;

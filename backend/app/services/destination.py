@@ -18,6 +18,7 @@ from app.core.destination_paths import (
     QUARANTINE_FOLDERS,
     companion_destination,
     copy_destination,
+    destination_beside,
     reserve_destination,
 )
 from app.core.rules import append_contained_route
@@ -196,6 +197,7 @@ __all__ = [
     "companion_destination",
     "converted_suffix",
     "copy_destination",
+    "destination_beside",
     "normalized_suffix",
     "predicted_filename",
     "quarantine_dir",

@@ -43,16 +43,14 @@ from app.services.companion_coverage import (
     existing_placement,
 )
 from app.services.dedup_index import (
-    DedupIndex,
     comparison_registry,
     is_covered_by,
-    reference_index_path,
-    resolve_index_path,
 )
 from app.services.destination import (
     build_dest_dir,
     companion_destination,
     copy_destination,
+    destination_beside,
     predicted_filename,
     quarantine_dir,
     reserve_destination,
@@ -365,26 +363,15 @@ class PreviewService:
             and self._dups is not None
             and not (task is not None and task.cancel_token.is_set())
         ):
-            with tempfile.TemporaryDirectory(prefix="mediasort-preview-index-") as index_dir:
-                index = DedupIndex(Path(index_dir) / "dedup.sqlite3")
-                await asyncio.to_thread(index.seed_from, resolve_index_path(config))
-                references_path = Path(index_dir) / "references.sqlite3"
-                if library.references:
-                    await asyncio.to_thread(
-                        DedupIndex(references_path).seed_from, reference_index_path()
-                    )
-                dest_registry = await asyncio.to_thread(
-                    comparison_registry,
-                    index,
-                    references_path,
-                    library,
-                    self._dups,
-                    config,
-                    perceptual=config.duplicate_perceptual_enabled,
-                    sample_video=True,
-                    cancel_event=task.cancel_event if task is not None else None,
-                    task=task,
-                )
+            dest_registry = await asyncio.to_thread(
+                comparison_registry,
+                config,
+                library,
+                self._dups,
+                keep_index=False,
+                cancel_event=task.cancel_event if task is not None else None,
+                task=task,
+            )
 
         if task is not None and task.cancel_token.is_set():
             return {
@@ -487,16 +474,26 @@ class PreviewService:
                     if isinstance(item.get("provenance"), dict):
                         item["provenance"]["path"] = []
             if item.get("destination"):
+                following = (
+                    [member.path for member in units[idx].companions]
+                    if config.companion_handling == "keep_with_primary"
+                    else []
+                )
+                if following and item["would_be_destination"]:
+                    beside = destination_beside(
+                        Path(item["would_be_destination"]), units[idx].primary, following
+                    )
+                    if item["status"] == "sort" and str(beside) != item["destination"]:
+                        item["destination"] = str(beside)
+                        for segment in (item.get("provenance") or {}).get("path", [])[-1:]:
+                            segment["segment"] = beside.name
+                    item["would_be_destination"] = str(beside)
                 proposed = Path(item["destination"])
                 reserved = reserve_destination(
                     proposed,
                     reserved_destinations,
                     source=units[idx].primary,
-                    companions=(
-                        [member.path for member in units[idx].companions]
-                        if config.companion_handling == "keep_with_primary"
-                        else ()
-                    ),
+                    companions=following,
                 )
                 item["destination"] = str(reserved)
                 if reserved != proposed:
@@ -893,7 +890,7 @@ class PreviewService:
         # means, or the reviewed plan would authorise a placement the run then
         # declines to make (or worse, the other way round). The evidence fields
         # are kept; the placement authority is not.
-        if match.is_duplicate and match.match_type != "exact":
+        if match.is_duplicate and match.match_type == "perceptual":
             dup_type = match.match_type
             dup_similarity = match.similarity
             dup_of = match.original_path
@@ -1099,7 +1096,6 @@ class PreviewService:
             "duplicate_type": dup_type,
             "duplicate_similarity": dup_similarity,
             "duplicate_of": dup_of,
-            "made_from_source": match.made_from_source,
             "duplicate_evaluation": dup_evaluation,
             "duplicate_unknown_reason": dup_unknown_reason,
             "source_root": str(source_root),

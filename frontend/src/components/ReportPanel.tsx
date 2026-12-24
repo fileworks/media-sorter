@@ -474,7 +474,7 @@ function FileTable({
                     <td className="px-3 py-1">
                       <div className="flex min-w-0 flex-wrap items-center gap-1">
                         <FileStatusBadge status={f.status} />
-                        {f.duplicate_type && f.duplicate_type !== "exact" && (
+                        {f.duplicate_type === "perceptual" && (
                           <span className="tabular-nums text-muted-foreground">
                             {t("report.similarity", { percent: f.duplicate_similarity ?? 0 })}
                           </span>

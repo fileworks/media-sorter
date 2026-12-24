@@ -53,7 +53,8 @@ class DuplicateMatch:
     """Result returned by check_duplicate."""
 
     is_duplicate: bool
-    match_type: str | None = None  # "exact" | "perceptual"
+    # "exact" | "perceptual" | "derived": made from this file, so never identical
+    match_type: str | None = None
     similarity: int | None = None  # 0-100 (100 for exact)
     original_path: str | None = None  # the first-seen file this matched
     # Where the match came from: "run" (another source file this run) or
@@ -68,8 +69,6 @@ class DuplicateMatch:
     # What the matched destination file must hash to when it is not a byte copy
     # but the file an earlier run made from this content, such as a conversion.
     keeper_sha256: str | None = None
-    # The library file was made from this one, so its bytes differ.
-    made_from_source: bool = False
 
 
 @dataclass
@@ -148,21 +147,15 @@ class DuplicateRegistry:
     #: which is the difference between a large library working and not.
     exact_lookup: Callable[[str], str | None] | None = field(default=None, repr=False)
     #: Original content -> the library files earlier runs made from it, each
-    #: with its own checksum.
-    derived: dict[str, list[tuple[str, str]]] = field(default_factory=dict)
-    #: The suffix this run would give a file. A library file of another format
-    #: is not what the run would make, so it does not stand for the original.
+    #: with its own checksum and the suffix that run was asked for.
+    derived: dict[str, list[tuple[str, str, str]]] = field(default_factory=dict)
+    #: The suffix this run would give a file. What an earlier run made for
+    #: another wish does not stand for the original.
     result_suffix: Callable[[Path], str] | None = field(default=None, repr=False)
 
-    def makes_again(self, source: Path, result: Path) -> bool:
-        """Whether ``result`` has the format this run would give ``source``.
-
-        Its own format counts as well: that is what a failed conversion keeps.
-        """
-        if self.result_suffix is None:
-            return True
-        formats = {self.result_suffix(source).lower(), source.suffix.lower()}
-        return result.suffix.lower() in formats
+    def wants(self, source: Path, suffix: str) -> bool:
+        """Whether this run would be asked for ``suffix`` as well."""
+        return self.result_suffix is None or self.result_suffix(source).lower() == suffix
 
     def find_exact(self, sha256: str) -> str | None:
         """First-seen path for this content, from memory or from the catalog."""
@@ -280,20 +273,19 @@ class DuplicateService:
                     return DuplicateMatch(
                         True, "exact", 100, already_there, scope="destination", content_sha256=h
                     )
-                for path, keeper_sha256 in destination_registry.derived.get(h, []):
-                    if not destination_registry.makes_again(
-                        file_path, Path(path)
-                    ) or not self._still_holds(path, keeper_sha256, cancel_token):
+                for path, keeper_sha256, wanted in destination_registry.derived.get(h, []):
+                    if not destination_registry.wants(file_path, wanted) or not self._still_holds(
+                        path, keeper_sha256, cancel_token
+                    ):
                         continue
                     return DuplicateMatch(
                         True,
-                        "exact",
-                        100,
+                        "derived",
+                        None,
                         path,
                         scope="destination",
                         content_sha256=h,
                         keeper_sha256=keeper_sha256,
-                        made_from_source=True,
                     )
             seen_this_run = registry.find_exact(h)
             # A file is never a duplicate of itself. In an ordinary run the
