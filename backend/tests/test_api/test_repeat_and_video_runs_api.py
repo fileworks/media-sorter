@@ -513,3 +513,66 @@ def test_a_renamed_destination_keeps_what_it_knows(tmp_path: Path) -> None:
         names = [row[0] for row in connection.execute("SELECT path FROM files")]
     assert len(names) == 2
     assert all(Path(name).is_file() for name in names)
+
+
+@pytest.mark.parametrize(
+    "change", ["taken name", "no record", "second album", "same picture", "moved"]
+)
+def test_edits_added_later_find_their_converted_photo(tmp_path: Path, change: str) -> None:
+    library = Library(tmp_path)
+    main = photo(library.source / "b.jpg", 1)
+    year = library.destination / "2024"
+    if change in {"taken name", "no record"}:
+        photo(year / "b.jpg", 9)
+    if change == "same picture":
+        # Another comment in the file, but the same pixels.
+        other = library.source / "a.jpg"
+        other.write_bytes(main.read_bytes()[:2] + b"\xff\xfe\x00\x06note" + main.read_bytes()[2:])
+        other.with_name("a.jpg.xmp").write_text("edits of a", "utf8")
+    edits = library.source / "b.jpg.xmp"
+    with library.running(library.config(**_converting())):
+        result = library.run(library.preview())
+        placed = Path(library.records(result)["source/b.jpg"]["dest_path"])
+        assert placed.suffix == ".webp"
+        if change == "no record":
+            # As after a power cut: the history is only written at the end of a run.
+            with closing(sqlite3.connect(resolve_app_paths().db_path)) as connection:
+                assert connection.execute("DELETE FROM file_operations").rowcount
+                connection.commit()
+        if change == "second album":
+            copy(placed, library.destination / "000" / "other.webp")
+        if change == "moved":
+            (library.destination / "Trip").mkdir()
+            placed.rename(library.destination / "Trip" / placed.name)
+        edits.write_text("edits of b", "utf8")
+        preview = library.preview()
+        tried = library.dry_run()
+        result = library.run(preview)
+        records = library.records(result)
+        again = library.run(library.preview())
+    record = records["source/b.jpg.xmp"]
+    if change == "moved":
+        # Nobody can tell whose photo it is now, so nothing is guessed or claimed.
+        assert record["status"] == "companion_left_in_place"
+        assert "nothing shows that it came from here" in record["error_message"]
+    else:
+        assert record["status"] == "success", records
+        assert (tried["uncovered_companions"], result["uncovered_companions"]) == (0, 0)
+        assert again["uncovered_companions"] == 0
+        assert placed.with_name(f"{placed.name}.xmp").read_text("utf8") == "edits of b"
+
+
+def test_nothing_is_planned_into_a_compared_folder(tmp_path: Path) -> None:
+    """Two folder names that only differ in how a letter is written."""
+    library = Library(tmp_path)
+    library.destination = tmp_path / "strasse"
+    reference = tmp_path / "stra\u00dfe"
+    library.destination.mkdir()
+    main = photo(library.source / "a.jpg", 1)
+    copy(main, reference / "2024" / "a.jpg")
+    (library.source / "a.jpg.xmp").write_text("edits", "utf8")
+    with library.running(library.config(references=[reference])):
+        preview = library.preview()
+        records = library.records(library.run(preview))
+    assert preview["items"][0]["companions"][0]["destination"] is None
+    assert records["source/a.jpg.xmp"]["status"] == "companion_left_in_place"

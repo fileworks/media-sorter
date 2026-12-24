@@ -52,8 +52,8 @@ class CompanionCoverage:
                 "this companion stays in the source."
             )
         return (
-            "The main file is already in the library, but not from this folder; "
-            "this companion stays in the source."
+            "The main file is already in the library, but nothing shows that it came from "
+            "here; this companion stays in the source."
         )
 
 
@@ -66,29 +66,46 @@ def companion_coverage(
     source_root: Path,
     destination_root: Path,
     origin_of: Callable[[Path], str | None] = lambda _placement: None,
+    placement_of: Callable[[Path], str | None] = lambda _source: None,
 ) -> dict[Path, CompanionCoverage]:
     """Compare ``companions`` with the library copy ``found`` of their primary.
 
-    ``origin_of`` names the file a recorded run put at a place in the library. Two
-    folders can hold the same photo under the same name, and the notes of one do not
-    belong to the other. Without a record the name alone decides, and the preview
-    says so before anything is added.
+    ``origin_of`` names the file a recorded run put at a place in the library, and
+    ``placement_of`` the place where it put a file. Two folders can hold the same
+    photo under the same name, and the notes of one do not belong to the other.
+    Without a record the name alone decides, and the preview says so before anything
+    is added.
     """
+    if not is_within(destination_root, found):
+        # A "Compare only" folder is never completed.
+        return _compare(primary, companions, found, own=False)
+
+    def from_here(placement: Path) -> bool | None:
+        origin = origin_of(placement)
+        return None if origin is None else _is_same_place(Path(origin), primary)
 
     def from_elsewhere(placement: Path) -> bool:
-        origin = origin_of(placement)
-        return origin is not None and not _is_same_place(Path(origin), primary)
+        return from_here(placement) is False
 
-    if would_be is not None and found != would_be and same_content(primary, would_be):
-        # Several identical files exist; this unit's own name is the better witness.
-        found = would_be
-    if is_within(destination_root / CONTEXTUAL_COPY_FOLDER, found) or is_own_placement(
+    # Several files can hold what ``found`` holds. Where a run put this very file is
+    # the best witness, and this unit's own name the second best.
+    recorded = placement_of(primary)
+    for better in (Path(recorded) if recorded else None, would_be):
+        if better == found:
+            break
+        if (
+            better is not None
+            and is_within(destination_root, better)
+            and same_content(found, better)
+        ):
+            found = better
+            break
+    if (
         # The index never offers a set-aside copy. A match among them was looked
         # up under this unit's own name.
-        primary,
-        companions,
-        found,
-        would_be,
+        is_within(destination_root / CONTEXTUAL_COPY_FOLDER, found)
+        or from_here(found)
+        or is_own_placement(primary, companions, found, would_be)
     ):
         compared = _compare(primary, companions, found, own=True)
         if any(item.state == "missing" for item in compared.values()) and from_elsewhere(found):
@@ -256,7 +273,8 @@ def is_own_placement(
     return any(
         place.exists()
         or any(companion_destination(place, each, primary).exists() for each in companions)
-        for place in {would_be, wanted}
+        # Before it was converted, the file lay there under its own suffix.
+        for place in {would_be, wanted, wanted.with_suffix(primary.suffix)}
     )
 
 

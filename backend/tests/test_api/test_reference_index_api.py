@@ -315,15 +315,18 @@ def test_an_interrupted_renewal_continues(tmp_path: Path, steps: int) -> None:
     assert DedupIndex(index).load_registry().exact == {}
 
 
-@pytest.mark.parametrize("sign", ["edits TEXT", "user_version = 9", "application_id = 1346916180"])
+@pytest.mark.parametrize(
+    "sign", ["edits TEXT", "changed TEXT", "user_version = 9", "application_id = 1346916180"]
+)
 def test_a_database_that_only_resembles_an_index_is_left_alone(tmp_path: Path, sign: str) -> None:
     other = tmp_path / "photos.db"
-    columns = "size, mtime, sha256, phash, mean_rgb, video_frames, kind, indexed_at"
-    extra = f", {sign}" if sign.startswith("edits") else ""
+    DedupIndex(other)
     with closing(sqlite3.connect(other)) as connection:
-        connection.execute(f"CREATE TABLE files (path TEXT PRIMARY KEY, {columns}{extra})")
-        connection.execute("INSERT INTO files (path) VALUES ('2021/family.jpg')")
-        if not extra:
+        connection.execute("INSERT INTO files VALUES ('a.jpg', 1, 1, '', '', '', '', '', '', 1)")
+        if sign.endswith("TEXT"):
+            connection.execute("ALTER TABLE files DROP COLUMN changed")
+            connection.execute(f"ALTER TABLE files ADD COLUMN {sign}")
+        else:
             connection.execute(f"PRAGMA {sign}")
         connection.execute("PRAGMA journal_mode=WAL")
         connection.commit()

@@ -36,7 +36,7 @@ from app.core.exceptions import LibraryProfileError
 from app.core.logging_config import get_logger
 from app.core.media_units import JPEG_EXTENSIONS
 from app.core.paths import path_identity_key, resolve_app_paths
-from app.core.root_guard import leads_into
+from app.core.root_guard import is_within, leads_into
 from app.services.destination import (
     CONTEXTUAL_COPY_FOLDER,
     RECOGNIZED_SET_ASIDE_FOLDERS,
@@ -69,8 +69,19 @@ DEFAULT_INDEX_FILENAME = ".mediasort-dedup-index.sqlite3"
 # Earlier indexes also list files of other folders. They are built anew.
 _INDEX_VERSION = 4
 _OWN_TABLES = {"files", "derived", "made_files", "sqlite_stat1"}
-_OWN_COLUMNS = {"path", "size", "mtime", "sha256", "phash", "video_frames", "kind", "indexed_at"}
-_LATER_COLUMNS = {"mean_rgb", "changed"}
+# Name, type and whether a value is required, as every release has created them.
+_OWN_COLUMNS = {
+    ("path", "TEXT", 0),
+    ("size", "INTEGER", 1),
+    ("mtime", "REAL", 1),
+    ("sha256", "TEXT", 1),
+    ("phash", "TEXT", 0),
+    ("mean_rgb", "TEXT", 0),
+    ("video_frames", "TEXT", 0),
+    ("kind", "TEXT", 1),
+    ("indexed_at", "TEXT", 1),
+}
+_LATER_COLUMN = ("changed", "INTEGER", 0)
 
 # Top-level quarantine folders are *outcomes* of previous runs, not library
 # content — indexing them would make e.g. an already-quarantined duplicate
@@ -275,15 +286,15 @@ class DedupIndex:
             uri = f"file://{'' if place.startswith('/') else '/'}{place}?mode={mode}"
             with closing(sqlite3.connect(uri, uri=True)) as conn:
                 present = set(conn.execute("SELECT type, name FROM sqlite_master"))
-                columns = {row[1] for row in conn.execute("PRAGMA table_info(files)")}
+                columns = {tuple(row[1:4]) for row in conn.execute("PRAGMA table_info(files)")}
                 version = conn.execute("PRAGMA user_version").fetchone()[0]
                 program = conn.execute("PRAGMA application_id").fetchone()[0]
             tables = {name for kind, name in present if kind == "table"}
-            own = not present or (
-                tables <= _OWN_TABLES
-                and _OWN_COLUMNS <= columns <= _OWN_COLUMNS | _LATER_COLUMNS
-                and 0 <= version <= _INDEX_VERSION
+            own = (
+                0 <= version <= _INDEX_VERSION
                 and program == 0
+                and tables <= _OWN_TABLES
+                and (not present or columns - {_LATER_COLUMN} == _OWN_COLUMNS)
             )
         except sqlite3.DatabaseError as exc:
             if isinstance(exc, sqlite3.OperationalError):
@@ -574,7 +585,7 @@ class DedupIndex:
             # An index inside the root describes that root alone. Rows of another
             # place are left from before the folder or its drive got a new name.
             own_root = [_scope_key(dest_root)]
-            inside = _scope_rank(str(self._path.resolve()), own_root, ()) is not None
+            inside = is_within(dest_root, self._path)
             stale = [
                 (row["path"],)
                 for row in conn.execute(

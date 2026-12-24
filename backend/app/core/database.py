@@ -138,6 +138,10 @@ FILE_ORIGIN_INDEX = """
 CREATE INDEX IF NOT EXISTS idx_file_operations_destination
 ON file_operations (dest_path)
 """
+FILE_PLACEMENT_INDEX = """
+CREATE INDEX IF NOT EXISTS idx_file_operations_source
+ON file_operations (source_path)
+"""
 
 
 class DatabaseMigrationError(RuntimeError):
@@ -192,6 +196,7 @@ class DatabaseManager:
                     conn.execute(FILE_OPERATIONS_TABLE)
                     conn.execute(FILE_OPERATIONS_INDEX)
                     conn.execute(FILE_ORIGIN_INDEX)
+                    conn.execute(FILE_PLACEMENT_INDEX)
                     conn.execute(f"PRAGMA user_version = {CURRENT_DATABASE_SCHEMA}")
                 conn.execute("PRAGMA journal_mode=WAL")
                 return
@@ -203,6 +208,7 @@ class DatabaseManager:
                 with conn:
                     conn.execute(FILE_OPERATIONS_INDEX)
                     conn.execute(FILE_ORIGIN_INDEX)
+                    conn.execute(FILE_PLACEMENT_INDEX)
                 conn.execute("PRAGMA journal_mode=WAL")
                 return
 
@@ -213,6 +219,7 @@ class DatabaseManager:
                 with conn:
                     conn.execute(FILE_OPERATIONS_INDEX)
                     conn.execute(FILE_ORIGIN_INDEX)
+                    conn.execute(FILE_PLACEMENT_INDEX)
                 self._verify_database(conn)
                 conn.execute("PRAGMA journal_mode=WAL")
             except Exception as exc:
@@ -226,13 +233,24 @@ class DatabaseManager:
 
     def origin_of(self, placement: Path) -> str | None:
         """The source file the last recorded run put at *placement*, if one did."""
+        return self._last_recorded(
+            "SELECT source_path FROM file_operations "
+            "WHERE dest_path = ? ORDER BY timestamp DESC, rowid DESC LIMIT 1",
+            placement,
+        )
+
+    def placement_of(self, source: Path) -> str | None:
+        """Where the last recorded run that placed *source* put it, if one did."""
+        return self._last_recorded(
+            "SELECT dest_path FROM file_operations WHERE source_path = ? "
+            "AND dest_path IS NOT NULL ORDER BY timestamp DESC, rowid DESC LIMIT 1",
+            source,
+        )
+
+    def _last_recorded(self, query: str, path: Path) -> str | None:
         try:
             with self._connect() as conn:
-                row = conn.execute(
-                    "SELECT source_path FROM file_operations "
-                    "WHERE dest_path = ? ORDER BY timestamp DESC, rowid DESC LIMIT 1",
-                    (str(placement),),
-                ).fetchone()
+                row = conn.execute(query, (str(path),)).fetchone()
         except sqlite3.Error:
             return None
         return None if row is None else str(row[0])
