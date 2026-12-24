@@ -91,6 +91,23 @@ def test_an_animation_is_not_reduced_to_its_first_picture(
     assert list(tmp_path.iterdir()) == [source]
 
 
+@pytest.mark.parametrize("comment", [b"left eye", b"hdrgm:Version=1.0"])
+def test_only_a_helper_picture_of_a_phone_photo_may_go(
+    svc: ConversionService, tmp_path: Path, comment: bytes
+) -> None:
+    """Two pictures of a 3D camera have the same form as a photo with a brightness map."""
+    source = tmp_path / "a.jpg"
+    photo, second = (Image.new("RGB", (32, 32), color) for color in ("red", "blue"))
+    second.info["comment"] = comment
+    photo.save(source, format="MPO", save_all=True, append_images=[second])
+    if comment == b"left eye":
+        with pytest.raises(RuntimeError, match="more than one picture"):
+            svc.convert_image(source, "png")
+        assert list(tmp_path.iterdir()) == [source]
+    else:
+        assert svc.convert_image(source, "png").exists()
+
+
 def test_convert_jpeg_to_jpeg_same_format_noop(svc: ConversionService, jpeg_source: Path) -> None:
     """JPEG → jpeg is a no-op: returns source path unchanged, no new file created."""
     result = svc.convert_image(jpeg_source, target_format="jpeg")

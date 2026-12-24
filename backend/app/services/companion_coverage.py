@@ -22,10 +22,10 @@ from app.core.destination_paths import (
     copy_destination,
     reservation_key,
 )
-from app.core.paths import path_identity_key
+from app.core.paths import path_identity_key, paths_refer_to_same_file
 from app.core.root_guard import is_within
 from app.services.verified_transfer import stream_sha256
-from app.utils.change_time import change_time_ns
+from app.utils.change_time import change_time_ns, is_settled
 
 CoverageState = Literal["covered", "missing", "conflict", "unrelated"]
 
@@ -71,12 +71,13 @@ def companion_coverage(
 
     ``origin_of`` names the file a recorded run put at a place in the library. Two
     folders can hold the same photo under the same name, and the notes of one do not
-    belong to the other. Without a record the name alone decides.
+    belong to the other. Without a record the name alone decides, and the preview
+    says so before anything is added.
     """
 
     def from_elsewhere(placement: Path) -> bool:
         origin = origin_of(placement)
-        return origin is not None and path_identity_key(origin) != path_identity_key(str(primary))
+        return origin is not None and not _is_same_place(Path(origin), primary)
 
     if would_be is not None and found != would_be and same_content(primary, would_be):
         # Several identical files exist; this unit's own name is the better witness.
@@ -101,6 +102,18 @@ def companion_coverage(
     if len(set_aside) == 1 and not from_elsewhere(set_aside[0]):
         return _compare(primary, companions, set_aside[0], own=True)
     return _compare(primary, companions, found, own=False)
+
+
+def _is_same_place(recorded: Path, current: Path) -> bool:
+    """Whether a recorded source is this one, however its folder is written.
+
+    The folders are compared on the disk: ``straße`` and ``strasse`` are two, a drive
+    letter and the share behind it are one. Two names for one content are two files.
+    """
+    names = (path_identity_key(path.name, case_sensitive=True) for path in (recorded, current))
+    return len({os.path.normcase(name) for name in names}) == 1 and paths_refer_to_same_file(
+        recorded.parent, current.parent
+    )
 
 
 def existing_placement(
@@ -128,19 +141,27 @@ def existing_placement(
         return planned
     # A deleted file leaves a gap, so the names are listed instead of counted.
     try:
-        numbered = _numbered_names(planned.parent, planned.parent.stat().st_mtime_ns)
+        numbered = _numbered_names_of(planned.parent)
     except OSError:
         return None
     names = numbered.get(planned.name.casefold(), ())
     return next((path for name in names if holds(path := planned.with_name(name))), None)
 
 
-@lru_cache(maxsize=64)
-def _numbered_names(folder: Path, _changed: int) -> dict[str, list[str]]:
+def _numbered_names_of(folder: Path) -> dict[str, list[str]]:
     """The names like ``photo_002.jpg`` in a folder, by the name without the number.
 
-    A review folder can hold thousands of files, and every one of them asks.
+    A review folder can hold thousands of files, and every one of them asks. The
+    list is kept only while every further change of the folder would show.
     """
+    changed = change_time_ns(folder)
+    if not is_settled(changed):
+        return _numbered_names.__wrapped__(folder, changed)
+    return _numbered_names(folder, changed)
+
+
+@lru_cache(maxsize=64)
+def _numbered_names(folder: Path, _changed: int) -> dict[str, list[str]]:
     numbered: dict[str, list[str]] = {}
     with os.scandir(folder) as entries:
         for entry in entries:
@@ -172,7 +193,7 @@ def _same_remembered(left: Path, right: Path) -> bool:
 
 def _digest(path: Path) -> str:
     changed = change_time_ns(path)
-    if changed == 0:
+    if not is_settled(changed):
         return stream_sha256(path)[0]
     stat = path.stat()
     return _remembered_digest(path, stat.st_size, stat.st_mtime_ns, changed)

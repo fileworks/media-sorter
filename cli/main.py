@@ -18,6 +18,7 @@ from cli.utils.formatters import (
     format_preview,
     format_progress,
     format_report,
+    left_behind,
 )
 
 #: How this program is started from the repository; it installs no command of its own.
@@ -594,6 +595,7 @@ def _is_complete(report: dict[str, Any]) -> bool:
         report.get("outcome") not in ("partial", "failed", "cancelled")
         and not report.get("failed")
         and not report.get("incomplete_units")
+        and not left_behind(report)
         and not report.get("partial")
     )
 

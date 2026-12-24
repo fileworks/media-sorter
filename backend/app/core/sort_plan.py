@@ -36,7 +36,7 @@ from app.core.integrity import MutationActionKind, SourceEffect
 from app.core.media_units import primary_rank
 from app.core.paths import path_identity_key
 from app.core.provenance import OutcomeProvenance
-from app.utils.change_time import change_time_ns
+from app.utils.change_time import change_time_ns, is_settled
 from app.utils.path_utils import is_windows_system_directory
 
 PlannedDisposition = Literal[
@@ -117,12 +117,31 @@ def _changes_are_visible(fingerprint: str) -> bool:
     return not fingerprint.endswith(":0")
 
 
-def _reviewed_content(path: Path, fingerprint: str, known: object) -> str | None:
-    """The digest to bind a file to: always there when nothing else shows a change."""
-    if isinstance(known, str) or _changes_are_visible(fingerprint):
-        return known if isinstance(known, str) else None
-    with path.open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
+def reviewed_identity(path: Path, *, digest: bool = True) -> dict[str, object]:
+    """What a preview has to note about a file before it draws conclusions from it.
+
+    The plan is bound to these facts, so a file that changes while the preview still
+    runs is refused later like one that changes afterwards. The content is read only
+    where its next change might not show in the change time; without *digest* the
+    caller reads it anyway.
+    """
+    fingerprint, size = measured_identity(path)
+    content: str | None = None
+    if digest and not is_settled(int(fingerprint.rpartition(":")[2])):
+        with path.open("rb") as stream:
+            content = hashlib.file_digest(stream, "sha256").hexdigest()
+    return {"source_version": fingerprint, "source_size": size, "content_sha256": content}
+
+
+def _identity_of(item: dict[str, Any], path: Path) -> tuple[str, int, str | None]:
+    """The facts noted by the preview, or those of now where it noted none."""
+    noted = item if isinstance(item.get("source_version"), str) else reviewed_identity(path)
+    content = item.get("content_sha256") or noted["content_sha256"]
+    return (
+        str(noted["source_version"]),
+        int(str(noted["source_size"])),
+        content if isinstance(content, str) else None,
+    )
 
 
 #: Tokens of a destination that does not exist, for contents and for shape.
@@ -1329,10 +1348,7 @@ def build_frozen_sort_plan(
                 else ("copy" if config.copy_instead_of_move else "move")
             )
             provenance = item.get("provenance")
-            planned_fingerprint, measured_size = measured_identity(source_path)
-            content_sha256 = _reviewed_content(
-                source_path, planned_fingerprint, item.get("content_sha256")
-            )
+            planned_fingerprint, measured_size, content_sha256 = _identity_of(item, source_path)
             actions.append(
                 FrozenSortAction(
                     source_path=str(source_path),
@@ -1343,10 +1359,9 @@ def build_frozen_sort_plan(
                     source_effect=(
                         "retained" if config.copy_instead_of_move else "remove_after_verification"
                     ),
-                    # Measured here, not carried over from the preview record:
-                    # the stat above already succeeded, so there is no reason to
-                    # trust a number taken minutes ago that may have been a
-                    # fallback `0` for a file the preview could not read.
+                    # From the same moment as the fingerprint, never the size
+                    # shown in the preview: that one is empty for a file whose
+                    # size could not be read.
                     expected_size_bytes=measured_size,
                     disposition="quarantine" if status in quarantine_statuses else "sort",
                     unit_id=item.get("unit_id"),
@@ -1404,8 +1419,9 @@ def build_frozen_sort_plan(
                 continue
             source_path = Path(str(companion_source))
             try:
-                companion_fingerprint, companion_size = measured_identity(source_path)
-                companion_content = _reviewed_content(source_path, companion_fingerprint, None)
+                companion_fingerprint, companion_size, companion_content = _identity_of(
+                    companion, source_path
+                )
             except OSError:
                 # A scan and a preview are not the same instant. A sidecar that
                 # went in between is one companion the run cannot place, not a
@@ -1497,8 +1513,7 @@ def _planned_no_action(item: dict[str, Any], status: str) -> PlannedNoAction:
     source = Path(str(item["source"]))
     fingerprint = content = None
     with contextlib.suppress(OSError):
-        fingerprint = source_fingerprint(source)
-        content = _reviewed_content(source, fingerprint, item.get("content_sha256"))
+        fingerprint, _size, content = _identity_of(item, source)
     return PlannedNoAction(
         source_path=str(source),
         reason=reason,

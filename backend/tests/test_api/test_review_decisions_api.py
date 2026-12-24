@@ -143,6 +143,8 @@ def test_review_reads_the_copies_of_an_earlier_run_once(
             return stream_sha256(path)
 
         monkeypatch.setattr(companion_coverage, "stream_sha256", counted)
+        # As if nobody had written to the library for a few seconds.
+        monkeypatch.setattr(companion_coverage, "is_settled", lambda _changed: True)
         first = _placements(library, preview, decision)
         once = len(read)
         assert _placements(library, preview, decision) == first

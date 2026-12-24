@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import filecmp
 import os
 import secrets
 import shutil
+import stat
 import tempfile
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -14,8 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from app.core.logging_config import get_logger
-from app.services.verified_transfer import _rename_no_replace
-from app.utils.change_time import change_time_ns
+from app.services.verified_transfer import _rename_no_replace, stream_sha256
 
 logger = get_logger(__name__)
 
@@ -33,30 +34,28 @@ class Rewrite:
 
     path: Path
     candidate: Path
-    _size_and_date: tuple[int, int]
-    _changed: int
+    _previous: Path
+    _sha256: str
 
     def publish(self) -> None:
         """Put the finished candidate in the place of the file it was made from.
 
         Encoding a video takes minutes in which another program can save the same
-        photo. The file is therefore moved aside first and looked at there: a newer
-        one goes back, and at no point are bytes replaced that nobody checked.
+        photo. The file is therefore moved aside first and read there: anything but
+        the content the new version was made from goes back.
         """
         with self.candidate.open("rb+") as handle:
             os.fsync(handle.fileno())
-        shutil.copystat(self.path, self.candidate)
-        if change_time_ns(self.path) != self._changed:
-            raise OSError(f"{self.path} changed while it was being rewritten")
-        previous = self.candidate.with_name(f"previous{self.path.suffix}")
-        os.rename(self.path, previous)
+        os.rename(self.path, self._previous)
         try:
-            if _size_and_date(previous) != self._size_and_date:
+            if stream_sha256(self._previous)[0] != self._sha256:
                 raise OSError(f"{self.path} changed while it was being rewritten")
+            shutil.copystat(self._previous, self.candidate)
             _move_to_free_name(self.candidate, self.path)
         except BaseException:
-            _put_back(previous, self.path)
+            _put_back(self._previous, self.path)
             raise
+        _discard(self._previous)
 
 
 @contextmanager
@@ -64,13 +63,30 @@ def rewrite(path: Path) -> Iterator[Rewrite]:
     """Prepare a new version of *path*, alone in a new hidden folder beside it.
 
     A fixed name such as ``clip.repair.tmp.mp4`` can belong to somebody else's
-    file, which an encoder would replace and the cleanup would delete.
+    file, which an encoder would replace and the cleanup would delete. Everything
+    the new version is made from has to be read inside this block.
     """
-    size_and_date, changed = _size_and_date(path), change_time_ns(path)
-    with tempfile.TemporaryDirectory(
-        prefix=".mediasort-rewrite-", dir=path.parent, ignore_cleanup_errors=True
-    ) as stage:
-        yield Rewrite(path, Path(stage) / path.name, size_and_date, changed)
+    digest = stream_sha256(path)[0]
+    stage = Path(tempfile.mkdtemp(prefix=".mediasort-rewrite-", dir=path.parent))
+    previous = stage / f"previous{path.suffix}"
+    try:
+        yield Rewrite(path, stage / f"new{path.suffix}", previous, digest)
+    finally:
+        _discard(stage / f"new{path.suffix}")
+        # Still there only when it could not go back to any name, or when the new
+        # version is in place and Windows did not let go of the old one yet.
+        if os.path.lexists(previous):
+            logger.error("The file from before a rewrite was kept", path=str(previous))
+        else:
+            shutil.rmtree(stage, ignore_errors=True)
+
+
+def _discard(file: Path) -> None:
+    """Delete a file of the private folder, also a write-protected one on Windows."""
+    with contextlib.suppress(OSError):
+        if os.name == "nt":
+            file.chmod(stat.S_IWRITE)
+        file.unlink()
 
 
 def detach(path: Path) -> None:
@@ -86,11 +102,6 @@ def detach(path: Path) -> None:
         if not filecmp.cmp(path, new.candidate, shallow=False):
             raise OSError(f"The independent copy of {path} differs from it")
         new.publish()
-
-
-def _size_and_date(path: Path) -> tuple[int, int]:
-    observed = path.stat()
-    return observed.st_size, observed.st_mtime_ns
 
 
 def _move_to_free_name(source: Path, target: Path) -> None:
@@ -118,10 +129,16 @@ def _move_to_free_name(source: Path, target: Path) -> None:
 
 
 def _put_back(previous: Path, path: Path) -> None:
-    """Return the file moved aside; beside a newer one when that took its name."""
-    try:
-        _move_to_free_name(previous, path)
-    except OSError:
-        kept = path.with_name(f"{path.stem} (kept {secrets.token_hex(4)}){path.suffix}")
-        _move_to_free_name(previous, kept)
-        logger.warning("Two versions of a file were kept", path=str(path), other=str(kept))
+    """Return the file moved aside; beside a newer one when that took its name.
+
+    The second name is short, so that it fits wherever the first one did. Without
+    either the file stays where it is, and ``rewrite`` does not clear that folder.
+    """
+    for name in (path.name, f"kept-{secrets.token_hex(4)}{path.suffix}"):
+        try:
+            _move_to_free_name(previous, path.with_name(name))
+        except OSError:
+            continue
+        if name != path.name:
+            logger.warning("Two versions of a file were kept", path=str(path), other=name)
+        return

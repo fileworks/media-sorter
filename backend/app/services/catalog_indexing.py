@@ -315,7 +315,8 @@ def _derive_root_facts(
                     stats.cancelled = True
                     break
                 path = root_path / record.relative_path
-                want_hash = catalog.hash_for(record) is None
+                # Without a change time an edit in the middle of a file would not show.
+                want_hash = record.ctime_ns is None or catalog.hash_for(record) is None
                 want_signature = catalog.media_facts_for(record) is None
                 examined += 1
                 if on_progress is not None:

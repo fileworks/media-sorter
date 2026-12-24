@@ -37,6 +37,14 @@ def format_progress(progress: Dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def left_behind(report: Dict[str, Any]) -> int:
+    """Companions such as sidecars that did not get to their main file."""
+    return sum(
+        int(report.get(name) or 0)
+        for name in ("uncovered_companions", "unmatched_companions")
+    )
+
+
 def format_report(report: Dict[str, Any]) -> str:
     """Format a sort result dict as a human-readable summary."""
     if not report:
@@ -54,6 +62,7 @@ def format_report(report: Dict[str, Any]) -> str:
         f"  Corrupted:      {report.get('corrupted', 0)}",
         f"  Failed:         {report.get('failed', 0)}",
         f"  Incomplete:     {report.get('incomplete_units', 0)}",
+        f"  Left behind:    {left_behind(report)} (companions that stayed in the source)",
         "=" * 50,
     ]
 
@@ -64,11 +73,30 @@ def format_report(report: Dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _companion_lines(companion: Dict[str, Any], *, moves: bool) -> list[str]:
+    """What happens to one sidecar, motion part or audio note."""
+    target = companion.get("destination")
+    lines = [f"      with {companion.get('source', '?')}"]
+    if not target:
+        lines.append("      → stays where it is")
+    elif companion.get("repair"):
+        # The main file is there already, so this one is always copied.
+        lines.append(f"      → {target}  (added to the library, copy)")
+    else:
+        lines.append(f"      → {target}  ({'move' if moves else 'copy'})")
+    if not target and companion.get("warning"):
+        lines.append(f"        {companion['warning']}")
+    return lines
+
+
 def format_preview(preview: Dict[str, Any], limit: int | None = 20) -> str:
     """Format a preview result dict as a human-readable summary."""
     stats = preview.get("stats", {})
     items = preview.get("items", [])
     impact = preview.get("impact", {})
+    copies = bool(impact.get("copy_count")) or not impact.get("source_mutations")
+    companions = [entry for item in items for entry in item.get("companions") or []]
+    placed = [entry for entry in companions if entry.get("destination")]
     originals = (
         "are removed once their copy is verified"
         if impact.get("source_mutations")
@@ -82,6 +110,8 @@ def format_preview(preview: Dict[str, Any], limit: int | None = 20) -> str:
         f"  Total files:   {stats.get('total', 0)}",
         f"  Will sort:     {stats.get('will_sort', 0)}",
         f"  Extra copies:  {stats.get('will_skip_duplicate', 0)} (set aside in _copies)",
+        f"  Companions:    {len(placed)} placed beside their main file, "
+        f"{len(companions) - len(placed)} stay where they are",
         f"  Will fail:     {stats.get('will_fail', 0)}",
         f"  Originals:     {originals}",
         "=" * 50,
@@ -100,6 +130,8 @@ def format_preview(preview: Dict[str, Any], limit: int | None = 20) -> str:
             lines.append(f"    → {dst}  ({date_str}){tag_str}")
             if item.get("status") == "duplicate":
                 lines.append(f"      as a copy of {item.get('duplicate_of')}")
+            for companion in item.get("companions") or []:
+                lines.extend(_companion_lines(companion, moves=not copies))
         if limit is not None and len(items) > limit:
             hidden = len(items) - limit
             lines.append(f"    ... and {hidden} more (preview --all lists them)")

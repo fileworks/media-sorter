@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Annotated, Any
 
 from fastapi import APIRouter, HTTPException, Query
-from pydantic import AfterValidator, BaseModel, Field
+from pydantic import AfterValidator, BaseModel, Field, field_validator
 
 from app.api.deps import MEDIA_CHANGE_GUARD, ConfigDep, ContainerDep
 from app.core.config import Config
@@ -520,13 +520,20 @@ class PolicyRequest(BaseModel):
     scope: BulkScopeId = "selected_groups"
     filter_key: str = ""
 
+    @field_validator("group_ids")
+    @classmethod
+    def _each_once(cls, value: list[str]) -> list[str]:
+        return list(dict.fromkeys(value))
 
-def _policy_request_key(body: PolicyRequest, settings: PolicySettings) -> str:
+
+def _policy_request_key(body: PolicyRequest, settings: PolicySettings, transfer_mode: str) -> str:
     """What exactly was asked for, so that only the same request can be applied."""
     return json.dumps(
         [
+            body.plan_id,
+            transfer_mode,
             body.scope,
-            sorted(set(body.group_ids)),
+            sorted(body.group_ids),
             settings.policy_id,
             list(settings.preferred_roots),
             body.filter_key,
@@ -541,24 +548,26 @@ def _policy_settings(body: PolicyRequest, container: ContainerDep) -> PolicySett
     )
 
 
+def _policy_impact(plan: ReviewPlan, body: PolicyRequest, settings: PolicySettings) -> BulkImpact:
+    def propose(group: DuplicateGroup) -> tuple[Decision, ...] | None:
+        result = apply_policy(group, settings)
+        return result.decisions if result.decided else None
+
+    return plan.preview_bulk(
+        body.scope,
+        propose,
+        group_ids=body.group_ids,
+        filter_key=_policy_request_key(body, settings, plan.transfer_mode),
+    )
+
+
 @router.post("/review/policy/preview", response_model=dict)
 async def preview_policy(body: PolicyRequest, container: ContainerDep) -> dict[str, Any]:
     """What a bulk policy would touch, frozen against the current scope."""
     plan = await _active_plan(body.plan_id, container, transfer_mode=_transfer_mode(container))
     await _ensure_groups(plan, container)
-    settings = _policy_settings(body, container)
-
-    def propose(group: DuplicateGroup) -> tuple[Decision, ...] | None:
-        result = apply_policy(group, settings)
-        return result.decisions if result.decided else None
-
     try:
-        impact = plan.preview_bulk(
-            body.scope,
-            propose,
-            group_ids=body.group_ids,
-            filter_key=_policy_request_key(body, settings),
-        )
+        impact = _policy_impact(plan, body, _policy_settings(body, container))
     except PlanError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     return impact.model_dump(mode="json")
@@ -583,11 +592,16 @@ async def apply_policy_route(body: ApplyPolicyRequest, container: ContainerDep) 
         return True
 
     try:
+        shown = BulkImpact.model_validate({**body.impact, "scope": body.scope})
+        # Worked out again, so that what was agreed to is what happens now.
+        now = _policy_impact(plan, body, settings)
+        if now.model_copy(update={"computed_at": shown.computed_at}) != shown:
+            raise PlanError("the effect changed since this preview; review the impact again")
         applied = plan.apply_bulk(
-            BulkImpact.model_validate({**body.impact, "scope": body.scope}),
+            shown,
             applier,
             group_ids=body.group_ids,
-            filter_key=_policy_request_key(body, settings),
+            filter_key=_policy_request_key(body, settings, plan.transfer_mode),
         )
     except PlanError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc

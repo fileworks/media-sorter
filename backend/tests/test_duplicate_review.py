@@ -1062,11 +1062,15 @@ def test_a_bulk_rule_applies_only_as_it_was_previewed(
         {"policy_id": "newest"},
         {"preferred_roots": ["archive"]},
         {"scope": "all_unresolved_exact"},
+        {"plan_id": "beta"},
     ):
         refused = client.post("/api/review/policy/apply", json={**asked, **other, "impact": impact})
         assert refused.status_code == 409, other
-    applied = client.post("/api/review/policy/apply", json={**asked, "impact": impact})
-    assert applied.json() == {"applied_groups": 1}
+    invented = {**impact, "quarantine_bytes": 0, "matched_members": 0}
+    refused = client.post("/api/review/policy/apply", json={**asked, "impact": invented})
+    assert refused.status_code == 409
+    twice = {**asked, "group_ids": ["one", "one"], "impact": impact}
+    assert client.post("/api/review/policy/apply", json=twice).json() == {"applied_groups": 1}
 
 
 class TestPolicyPreviewFailures:

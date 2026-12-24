@@ -54,11 +54,12 @@ variables use `$env:MEDIASORT_API_URL` and `$env:MEDIASORT_API_CAPABILITY`.
 `preview` ends with the ID of its plan. After checking the output, run exactly that plan
 with `sort start --plan PLAN_ID --watch`, then read `sort report TASK_ID`. The preview shows
 the first 20 files and `preview --all` shows every one, with the file each extra copy
-belongs to. The command line has no Review: starting a plan accepts its proposals, so extra
+belongs to and with every companion (sidecar, motion part, audio note). The command line has no Review: starting a plan accepts its proposals, so extra
 copies are set aside in `_copies/`. Use the desktop app to decide each set yourself. Files added since
 the preview stay where they are and are listed as failed. Without `--plan`, `sort start` calculates and shows a
 new plan and asks before running it; `--yes` answers for unattended use. With `--watch` the
-exit code is 0 only when every file was handled, and 130 when you leave the live view while
+exit code is 0 only when every file was handled and no companion was left behind, and 130 when you leave the live view while
 the sort continues. `report export -o FILE` does not replace an existing file without
-`--force`. Retain independent backups; do not remove named volumes
+`--force`. The command line connects directly and ignores proxy settings of the environment.
+Retain independent backups; do not remove named volumes
 as a troubleshooting step. See [state/recovery](state-and-recovery.md).

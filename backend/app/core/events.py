@@ -210,11 +210,16 @@ def _tokenize_value(value: Any, tokenizer: PathTokenizer) -> Any:
     return _scalarize(value, tokenizer)
 
 
+#: Warnings of the form ``code:name of a file``, also in reports from earlier versions.
+_CODE_WITH_NAME = re.compile(r"(leftover_stage):(.+)", flags=re.DOTALL)
+
+
 def _scalarize(value: Any, tokenizer: PathTokenizer) -> Any:
     if isinstance(value, (bool, int, float)) or value is None:
         return value
     if isinstance(value, str):
-        return value
+        named = _CODE_WITH_NAME.fullmatch(value)
+        return f"{named[1]}:{tokenizer.token(named[2])}" if named else value
     if isinstance(value, Path):
         return tokenizer.token(value)
     if isinstance(value, bytes):

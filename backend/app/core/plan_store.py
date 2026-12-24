@@ -342,11 +342,15 @@ class PlanStore:
                 # The date of the file saves reading hundreds of megabytes; only a
                 # plan close to its end is opened for the exact time.
                 age = moment.timestamp() - modified
-                if position < MAX_STORED_PLANS and (
-                    age < (lifetime - timedelta(days=1)).total_seconds()
-                    or not self._past_retention(path, moment)
-                ):
-                    continue
+                if position < MAX_STORED_PLANS:
+                    if age < (lifetime - timedelta(days=1)).total_seconds():
+                        continue
+                    try:
+                        if not self._past_retention(path, moment):
+                            continue
+                    except (KeyError, TypeError, ValueError, InvalidPlanStoreError) as exc:
+                        self._quarantine(path, type(exc).__name__)
+                        continue
                 plan_id = path.name[: -len(PLAN_SUFFIX)]
                 path.unlink(missing_ok=True)
                 self.review_path_for(plan_id).unlink(missing_ok=True)
@@ -360,15 +364,14 @@ class PlanStore:
 
     @staticmethod
     def _past_retention(path: Path, moment: datetime) -> bool:
+        """Whether nobody needs the plan any more; raises for what is not a plan."""
         try:
             envelope = json.loads(path.read_text(encoding="utf-8"))
-            expires_at = _parse_timestamp(envelope["expires_at"], "expires_at")
-            return moment >= expires_at + DIAGNOSTIC_RETENTION
         except OSError:
             return False
-        except (KeyError, TypeError, ValueError, InvalidPlanStoreError):
-            # Not a plan of this app. The date of the file already says it is old.
-            return True
+        expires_at = _parse_timestamp(envelope["expires_at"], "expires_at")
+        # Subtracted here, because a date near the end of the calendar has no later one.
+        return moment - DIAGNOSTIC_RETENTION >= expires_at
 
     def _quarantine(self, path: Path, reason: str) -> None:
         """Move an unreadable plan aside. It is evidence, not litter."""

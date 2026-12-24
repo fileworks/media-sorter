@@ -93,6 +93,7 @@ def _state(tmp_path: Path) -> Path:
                         source_path=str(tmp_path / "Private Archive" / _PRIVATE_NAME),
                         result_path=str(tmp_path / "sorted" / _PRIVATE_NAME),
                         keeper_path=str(tmp_path / "sorted" / _PRIVATE_NAME),
+                        warnings=(f"leftover_stage:.{_PRIVATE_NAME}.ms-stage-1",),
                     ).model_dump(mode="json")
                 ],
             }

@@ -107,6 +107,37 @@ _LAYOUT_TAGS = frozenset(
 )
 
 
+#: How a phone marks a brightness, depth or cut-out map inside its photo.
+_AUXILIARY_MARKS = (
+    b"HDRGainMap",
+    b"hdrgm:",
+    b"urn:iso:std:iso:ts:21496",
+    b"AuxiliaryImageType",
+)
+
+
+def _only_auxiliary_frames(path: Path, image: Any) -> bool:
+    """Whether everything behind the first picture of a phone photo (MPO) is a helper.
+
+    A brightness or depth map and an embedded preview are not worth keeping without
+    the photo. Anything else, such as the second half of a 3D photo, is a picture.
+    """
+    entries = getattr(image, "mpinfo", {}).get(0xB002)
+    if image.format != "MPO" or not entries or len(entries) != image.n_frames:
+        return False
+    with path.open("rb") as stream:
+        # Offsets count from the start of the block that lists the pictures.
+        base = stream.read(1024 * 1024).find(b"MPF\x00") + 4
+        for entry in entries[1:]:
+            if str(entry["Attribute"]["MPType"]).startswith("Large Thumbnail"):
+                continue
+            stream.seek(base + entry["DataOffset"])
+            head = stream.read(min(entry["Size"], 256 * 1024))
+            if not any(mark in head for mark in _AUXILIARY_MARKS):
+                return False
+    return True
+
+
 def _portable_exif(exif: dict[str, Any]) -> "Exif | None":
     """Return *exif* as a Pillow object without the source's pixel layout."""
     import piexif
@@ -179,9 +210,7 @@ class ConversionService:
         with open_image(source) as img:
             if img is None:
                 raise RuntimeError(f"Cannot open image: {source}")
-            # The second picture of a phone photo (MPO) is only its depth or
-            # brightness map; every other one would be lost without a word.
-            if getattr(img, "n_frames", 1) > 1 and img.format != "MPO":
+            if getattr(img, "n_frames", 1) > 1 and not _only_auxiliary_frames(source, img):
                 raise RuntimeError(f"Not converted: {source} holds more than one picture")
 
             # For WebP: carry the raw EXIF bytes via Pillow's native exif= kwarg.

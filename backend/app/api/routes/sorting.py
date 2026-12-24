@@ -4,6 +4,7 @@ import asyncio
 import contextlib
 import sys
 from collections.abc import Iterator, Sequence
+from functools import lru_cache
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
@@ -50,6 +51,7 @@ from app.services.catalog_location import live_catalog_generation
 from app.services.companion_coverage import known_placement
 from app.services.quarantine import PreflightResult, preflight, store_for_state_root
 from app.services.sorting_support import require_destination_not_vanished
+from app.services.verified_transfer import stream_sha256
 
 logger = get_logger(__name__)
 router = APIRouter()
@@ -137,7 +139,9 @@ def _refuse_unsafe_moves(target_directory: str, plan: FrozenSortPlan) -> None:
         for item in plan.actions
         if item.disposition == "sort" and item.destination_path != item.reviewed_destination_path
     ]
-    if converted and _nearest_volume(store) != _nearest_volume(Path(target_directory)):
+    # A folder inside the destination can be a drive of its own, so every one counts.
+    volume_of = lru_cache(maxsize=None)(_nearest_volume)
+    if any(volume_of(Path(item.destination_path).parent) != volume_of(store) for item in converted):
         raise ConflictError(
             "On this system files can only be converted when the destination is on the "
             "drive of MediaSorter's own data; turn conversion off and generate the "
@@ -151,8 +155,12 @@ def _refuse_unsafe_moves(target_directory: str, plan: FrozenSortPlan) -> None:
             },
         )
     moved = [item for item in plan.actions if item.source_effect == "remove_after_verification"]
-    same_volume = _folders_on_volume_of(Path(target_directory), moved)
-    crossing = [item for item in moved if Path(item.source_path).parent not in same_volume]
+    crossing = [
+        item
+        for item in moved
+        if (source := volume_of(Path(item.source_path).parent)) is None
+        or source != volume_of(Path(item.destination_path).parent)
+    ]
     if crossing:
         raise ConflictError(
             "Files can only be moved safely within one drive on this system; "
@@ -401,7 +409,12 @@ def _recover_plan(container: Any, plan_id: str) -> PlanRecoveryResponse:
                 "The reviewed plan is stale because a source is unavailable.",
                 details={"reason": "stale_recovery", "plan_id": plan_id},
             ) from exc
-        if not may_transfer(action, current):
+        # Starting the plan reads the content again. Here only a file that was touched
+        # is read, so that a changed one is not offered as still reviewed.
+        if not may_transfer(action, current) or (
+            current != action.source_fingerprint
+            and stream_sha256(Path(action.source_path))[0] != action.content_sha256
+        ):
             raise ConflictError(
                 "The reviewed plan is stale because a source changed.",
                 details={"reason": "stale_recovery", "plan_id": plan_id},

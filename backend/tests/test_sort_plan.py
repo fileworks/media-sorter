@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from app.core import sort_plan
 from app.core.config import Config
 from app.core.config_fingerprint import config_fingerprint
 from app.core.integrity_policy import authorize_config_mutations
@@ -13,6 +14,9 @@ from app.core.sort_plan import (
     FrozenPlanGuard,
     FrozenSortPlan,
     build_frozen_sort_plan,
+    may_transfer,
+    reviewed_identity,
+    source_fingerprint,
 )
 from app.services.operation_execution import OperationExecution
 
@@ -346,3 +350,39 @@ def test_a_companion_that_vanished_before_freezing_does_not_break_the_plan(
 
     assert [action.source_path for action in plan.actions] == [str(jpeg)]
     assert plan.impact.actionable_groups == 1
+
+
+def test_a_file_changed_while_the_preview_ran_stays_bound_to_what_was_seen(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = _config(tmp_path)
+    source = Path(config.source_directory) / "a.jpg"
+    source.parent.mkdir(parents=True, exist_ok=True)
+    source.write_bytes(b"seen")
+    fresh = reviewed_identity(source)
+    # Saved a moment ago: the next change could carry the same time.
+    assert fresh["content_sha256"] == hashlib.sha256(b"seen").hexdigest()
+    monkeypatch.setattr(sort_plan, "is_settled", lambda _changed: True)
+    settled = reviewed_identity(source)
+    assert settled["content_sha256"] is None
+
+    source.write_bytes(b"another photo")
+    sidecar = source.with_suffix(".xmp")
+    sidecar.write_bytes(b"edits")
+    item = {
+        "source": str(source),
+        "destination": str(Path(config.target_directory) / "2024" / "a.jpg"),
+        "status": "sort",
+        **settled,
+        "companions": [
+            {
+                **reviewed_identity(sidecar),
+                "source": str(sidecar),
+                "destination": str(Path(config.target_directory) / "2024" / "a.xmp"),
+                "status": "attached",
+            }
+        ],
+    }
+    sidecar.write_bytes(b"other edits")
+    for action in build_frozen_sort_plan([item], config).actions:
+        assert not may_transfer(action, source_fingerprint(Path(action.source_path)))

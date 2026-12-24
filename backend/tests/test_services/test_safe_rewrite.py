@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import errno
 import os
-import time
 from pathlib import Path
 
+import piexif
 import pytest
+from PIL import Image
 
 from app.services import safe_rewrite
+from app.services.metadata_service import MetadataService
 from app.services.safe_rewrite import rewrite
 
 
@@ -39,7 +41,6 @@ def test_a_photo_saved_meanwhile_stays(tmp_path: Path, keeps_date: bool) -> None
         rewrite(path) as new,
     ):
         new.candidate.write_bytes(b"new version")
-        time.sleep(0.05)  # longer than one tick of the clock that dates the change
         path.write_bytes(b"0riginal" if keeps_date else b"edited by another program")
         if keeps_date:
             os.utime(path, (1_600_000_000, 1_600_000_000))
@@ -79,7 +80,7 @@ def test_both_stay_when_the_name_is_taken_in_between(
     move = safe_rewrite._move_to_free_name
 
     def take_the_name(source: Path, target: Path) -> None:
-        if source.name == path.name:
+        if source.name == "new.jpg":
             path.write_bytes(b"from another program")
         move(source, target)
 
@@ -110,3 +111,64 @@ def test_a_simple_file_system_is_enough(
 
     assert path.read_bytes() == b"new version"
     assert list(tmp_path.iterdir()) == [path]
+
+
+def test_a_file_that_can_go_nowhere_is_not_deleted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = _photo(tmp_path)
+
+    def refuse(_source: Path, _target: Path) -> None:
+        raise PermissionError("no new names here")
+
+    monkeypatch.setattr(safe_rewrite, "_move_to_free_name", refuse)
+    with pytest.raises(PermissionError), rewrite(path) as new:
+        new.candidate.write_bytes(b"new version")
+        new.publish()
+
+    assert [entry.read_bytes() for entry in tmp_path.rglob("previous.jpg")] == [b"original"]
+
+
+def test_a_long_name_and_the_name_of_the_backup_are_no_problem(tmp_path: Path) -> None:
+    for name in ("previous.jpg", "new.jpg", f"{'n' * 150}.jpg"):
+        path = _photo(tmp_path).rename(tmp_path / name)
+        with rewrite(path) as new:
+            new.candidate.write_bytes(b"new version")
+            new.publish()
+        assert path.read_bytes() == b"new version"
+        path.unlink()
+    assert not list(tmp_path.iterdir())
+
+
+def test_a_write_protected_photo_leaves_nothing_behind(tmp_path: Path) -> None:
+    path = _photo(tmp_path)
+    path.chmod(0o444)
+    with rewrite(path) as new:
+        new.candidate.write_bytes(b"new version")
+        new.publish()
+    assert path.read_bytes() == b"new version"
+    assert not os.access(path, os.W_OK) or os.name != "nt"
+
+    with rewrite(path) as new:
+        new.candidate.write_bytes(b"not wanted after all")
+    assert path.read_bytes() == b"new version"
+    assert list(tmp_path.iterdir()) == [path]
+
+
+def test_a_change_before_the_details_are_read_is_kept(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The keywords go into the version of the photo that they were read from."""
+    path = tmp_path / "a.jpg"
+    Image.new("RGB", (8, 8)).save(path)
+    load = piexif.load
+
+    def edit_after_reading(name: str) -> dict[str, dict[int, bytes]]:
+        found: dict[str, dict[int, bytes]] = load(name)
+        piexif.insert(piexif.dump({"0th": {piexif.ImageIFD.Artist: b"new artist"}}), str(path))
+        return found
+
+    monkeypatch.setattr(piexif, "load", edit_after_reading)
+    assert MetadataService().write_keywords(path, ["beach"]) == ""
+    monkeypatch.undo()
+    assert piexif.load(str(path))["0th"] == {piexif.ImageIFD.Artist: b"new artist"}

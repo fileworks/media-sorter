@@ -13,7 +13,7 @@ in `backend/tests/test_integrity_baseline.py`.
 | `SortingService._process_file` | Normal organization | Authorizes a byte-identical manifest action, journals it, then executes the verified transfer | Verified; the manifest and journal are readable by reconciliation |
 | `SortingService._quarantine*` | Unknown date, future date, junk, duplicate, corrupted | Routes through the same authorized executor with `kind: quarantine` | Verified; quarantine still has no durable restore relation |
 | `SortingService._process_file` | Image/video conversion | Encodes a private candidate, retains the placed original in the quarantine, then publishes the candidate without replacing | The original is retained and recorded before the converted file appears |
-| `SortingService._process_file` / `_apply_rename` | Planned/post-conversion rename | Calls `Path.rename` directly | Rename is outside a manifest/journal boundary |
+| `SortingService._process_file` / `_apply_rename` | Planned/post-conversion rename | Gives the file its new name only where nothing else has it | Rename is outside a manifest/journal boundary |
 | `MetadataService.set_creation_date` | EXIF date override | Writes a private copy with new EXIF, which then takes the place of the file | Refused unless a reviewed profile authorizes `embedded_metadata`; media bytes change when it is |
 | `MetadataService.write_keywords` | JPEG and video tagging | Writes a private copy with the keywords, which then takes the place of the file; the previous file is moved aside first and checked | Embedded bytes change; replacement has no content/quality contract |
 | `MetadataService.write_keywords` | PNG/HEIC/RAW tagging | Writes `<media-name>.xmp` | Sidecar is a separate filesystem mutation and is not journaled |

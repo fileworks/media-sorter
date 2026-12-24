@@ -4,6 +4,7 @@ import contextlib
 import os
 import subprocess
 import tempfile
+from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -26,11 +27,18 @@ _EXIF_EXTENSIONS = {".jpg", ".jpeg", ".jpe", ".jfif"}
 _MOV_LIKE_EXTENSIONS = {".mp4", ".mov", ".m4v", ".m4a"}
 
 
-def _insert_exif(path: Path, exif: bytes) -> None:
+def _change_exif(path: Path, change: Callable[[dict[str, Any]], None]) -> None:
+    """Apply *change* to the EXIF data of a JPEG, read from the version it replaces."""
     import piexif
 
     with rewrite(path) as new:
-        piexif.insert(exif, str(path), str(new.candidate))
+        exif_dict: dict[str, Any] = {}
+        with contextlib.suppress(Exception):
+            exif_dict = piexif.load(str(path))
+        for section in ("0th", "Exif"):
+            exif_dict.setdefault(section, {})
+        change(exif_dict)
+        piexif.insert(piexif.dump(exif_dict), str(path), str(new.candidate))
         new.publish()
 
 
@@ -53,16 +61,13 @@ class MetadataService:
             import piexif
 
             date_str = dt.strftime("%Y:%m:%d %H:%M:%S").encode()
-            exif_dict: dict[str, Any] = {"Exif": {}, "0th": {}}
 
-            with contextlib.suppress(Exception):
-                exif_dict = piexif.load(str(path))
+            def change(exif_dict: dict[str, Any]) -> None:
+                exif_dict["Exif"][piexif.ExifIFD.DateTimeOriginal] = date_str
+                exif_dict["Exif"][piexif.ExifIFD.DateTimeDigitized] = date_str
+                exif_dict["0th"][piexif.ImageIFD.DateTime] = date_str
 
-            exif_dict.setdefault("Exif", {})[piexif.ExifIFD.DateTimeOriginal] = date_str
-            exif_dict.setdefault("Exif", {})[piexif.ExifIFD.DateTimeDigitized] = date_str
-            exif_dict.setdefault("0th", {})[piexif.ImageIFD.DateTime] = date_str
-
-            _insert_exif(path, piexif.dump(exif_dict))
+            _change_exif(path, change)
             logger.debug("Set creation date", path=str(path), date=dt.isoformat())
             return True
 
@@ -114,19 +119,17 @@ class MetadataService:
         try:
             import piexif
 
-            exif_dict: dict[str, Any] = {"0th": {}, "Exif": {}}
-            with contextlib.suppress(Exception):
-                exif_dict = piexif.load(str(path))
-
             # XPKeywords: UCS-2 (UTF-16LE), semicolon-separated, NUL-terminated —
             # this is the field Windows Explorer surfaces as "Tags".
             xp = ";".join(keywords).encode("utf-16le") + b"\x00\x00"
-            exif_dict.setdefault("0th", {})[piexif.ImageIFD.XPKeywords] = xp
             # ImageDescription is ASCII-typed; keep it broadly readable.
             desc = ", ".join(keywords).encode("ascii", "ignore")
-            exif_dict.setdefault("0th", {})[piexif.ImageIFD.ImageDescription] = desc
 
-            _insert_exif(path, piexif.dump(exif_dict))
+            def change(exif_dict: dict[str, Any]) -> None:
+                exif_dict["0th"][piexif.ImageIFD.XPKeywords] = xp
+                exif_dict["0th"][piexif.ImageIFD.ImageDescription] = desc
+
+            _change_exif(path, change)
             logger.debug("Embedded keywords in EXIF", path=str(path), count=len(keywords))
             return True
         except Exception as exc:
@@ -218,9 +221,12 @@ class MetadataService:
         Returns True on success. Only works for JPEG.
         """
         try:
-            import piexif
 
-            _insert_exif(path, piexif.dump(exif_dict))
+            def change(current: dict[str, Any]) -> None:
+                current.clear()
+                current.update(exif_dict)
+
+            _change_exif(path, change)
             logger.debug("Wrote EXIF", path=str(path))
             return True
         except Exception as exc:

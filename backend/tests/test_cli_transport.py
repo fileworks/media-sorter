@@ -334,6 +334,8 @@ class TestLiveSortHandshake(_FakeBackend):
         [
             {"failed": 0, "outcome": "partial", "incomplete_units": 1},
             {"failed": 0, "outcome": "completed_with_warnings", "partial": True},
+            {"failed": 0, "outcome": "completed_with_warnings", "uncovered_companions": 1},
+            {"failed": 0, "outcome": "completed_with_warnings", "unmatched_companions": 1},
         ],
     )
     def test_a_run_that_left_something_behind_is_not_a_success(
@@ -388,6 +390,26 @@ class TestSmallCommands(_FakeBackend):
         assert "/in/24.jpg" not in short
         assert "/in/24.jpg" in self._invoke(client, "preview", "--all").output
 
+    @pytest.mark.parametrize("move", [False, True])
+    def test_the_preview_names_every_companion(self, move: bool) -> None:
+        companions = [
+            {"source": "/in/a.xmp", "destination": "/out/a.xmp"},
+            {"source": "/in/a.aae", "destination": "/out/a.aae", "repair": True},
+            {"source": "/in/a.wav", "destination": None, "warning": "Another one is there."},
+        ]
+        item = {"source": "/in/a.jpg", "destination": "/out/a.jpg", "companions": companions}
+        client = self._client(
+            result={"items": [item], "impact": {"source_mutations": 2 if move else 0}}
+        )
+
+        output = self._invoke(client, "preview", "--all").output
+
+        assert "2 placed beside their main file, 1 stay" in output
+        assert f"/out/a.xmp  ({'move' if move else 'copy'})" in output
+        assert "/out/a.aae  (added to the library, copy)" in output
+        assert "with /in/a.wav" in output
+        assert "Another one is there." in output
+
     def test_an_export_does_not_replace_a_file(self, tmp_path: Path) -> None:
         client = self._client()
         client.export_report.return_value = b"{}"
@@ -417,24 +439,17 @@ class TestSmallCommands(_FakeBackend):
 
 
 @pytest.mark.parametrize(
-    ("url", "proxied"),
-    [
-        ("http://localhost:8000", False),
-        ("http://127.0.0.1:8000", False),
-        ("http://[::1]:8000", False),
-        ("https://nas.example:8443", True),
-    ],
+    "url",
+    ["http://localhost:8000", "http://localhost.:8000", "http://127.1", "https://nas.example:8443"],
 )
-def test_a_local_server_is_never_reached_through_a_proxy(
-    monkeypatch: pytest.MonkeyPatch, url: str, proxied: bool
+def test_the_server_is_never_reached_through_a_proxy(
+    monkeypatch: pytest.MonkeyPatch, url: str
 ) -> None:
     for name in ("HTTP_PROXY", "HTTPS_PROXY"):
         monkeypatch.setenv(name, "http://proxy.example:3128")
     monkeypatch.setenv("NO_PROXY", "")
     client = APIClient(url)
-    assert (client._http._transport_for_url(httpx.URL(url)) is not client._http._transport) == (
-        proxied
-    )
+    assert client._http._transport_for_url(httpx.URL(url)) is client._http._transport
 
 
 def _client_with(handler: Any) -> APIClient:

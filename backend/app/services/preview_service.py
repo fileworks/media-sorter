@@ -31,6 +31,7 @@ from app.core.sort_plan import (
     PLANNED_QUARANTINE_STATUSES,
     FrozenSortPlan,
     build_frozen_sort_plan,
+    reviewed_identity,
 )
 from app.services.ai.ai_tagging_service import AITaggingService
 from app.services.ai.category_classifier_service import CategoryClassifierService, CategoryResult
@@ -520,6 +521,12 @@ class PreviewService:
                     "after conversion."
                 )
                 stats["conversion_companion_warnings"] += 1
+            companion_identity: dict[Path, dict[str, Any]] = {}
+            for member in unit.companions:
+                with contextlib.suppress(OSError):
+                    companion_identity[member.path] = await asyncio.to_thread(
+                        reviewed_identity, member.path
+                    )
             coverage: dict[Path, CompanionCoverage] = {}
             if (
                 item["status"] == "already_in_destination"
@@ -574,6 +581,7 @@ class PreviewService:
                     )
                 companions.append(
                     {
+                        **companion_identity.get(member.path, {}),
                         "source": str(member.path),
                         "destination": destination,
                         "role": member.companion_role,
@@ -759,6 +767,14 @@ class PreviewService:
             # exactly why it must not invent one.
             file_size = None
             file_modified = None
+        # Noted before anything is read from the file. An exact check reads the
+        # whole content itself and brings the digest along.
+        identity: dict[str, Any] = {}
+        with contextlib.suppress(OSError):
+            identity = reviewed_identity(
+                file_path,
+                digest=not (config.remove_duplicates and config.duplicate_exact_enabled),
+            )
 
         # Classify cheaply up front, but defer the outcome until after duplicate
         # identity. A junk/thumbnail file may be the kept member of a set; its
@@ -858,6 +874,10 @@ class PreviewService:
                 destination_registry=dest_registry,
                 cancel_token=cancel_token,
             )
+            if identity and match.content_sha256 is None and identity["content_sha256"] is None:
+                # The exact check could not say what it read.
+                with contextlib.suppress(OSError):
+                    identity["content_sha256"] = reviewed_identity(file_path)["content_sha256"]
         dup_evaluation = match.evaluation
         dup_unknown_reason = match.unknown_reason
 
@@ -1056,7 +1076,8 @@ class PreviewService:
             "source": str(file_path),
             "destination": dest,
             "ai_tags": ai_tags,
-            "content_sha256": match.content_sha256,
+            **identity,
+            "content_sha256": match.content_sha256 or identity.get("content_sha256"),
             "extracted_date": str(extracted_date) if extracted_date else None,
             "metadata_source": source,
             "tags": tags,

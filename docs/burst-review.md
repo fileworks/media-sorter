@@ -45,11 +45,11 @@ it appears in Review's Resolve queue, one group at a time, with every frame side
 number key. "These are not duplicates" keeps every frame and places each on its own, which
 is the right answer for a continuous-shooting sequence somebody wants whole.
 
-A keep rule suggests a frame for a burst as for any look-alike set, by picture size and not
-by sharpness. The suggestion decides nothing until somebody accepts it, one set at a time or
+The keep rule chosen in Review suggests a frame for a burst as for any look-alike set. Smart
+goes by picture size and not by sharpness; the other rules go by age, file size or folder.
+The suggestion decides nothing until somebody accepts it, one set at a time or
 for several at once. Non-selected whole units are proposed for the ordinary quarantine path
 and are never deleted.
 
-Until a group is decided the run leaves it alone — every frame stays where it is — and
-Browse lists it under *Stays where it is → Sets with no decision* so that outcome is
-visible before the run rather than reported after it.
+The app starts no run while a group is undecided; the button names how many are left. The
+command line has no Review: it leaves every frame of an undecided burst in its normal place.

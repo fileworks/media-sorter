@@ -222,8 +222,20 @@ class TestExpiry:
         assert store.purge_expired() == ()
         os.utime(foreign, (1e9, 1e9))
 
-        assert store.purge_expired() == ("foreign",)
+        assert store.purge_expired() == ()
+        assert not foreign.exists()
+        assert (store.quarantine_root / foreign.name).read_text("utf8") == content
         assert store.load(plan.plan_id).plan == plan
+
+    def test_a_plan_that_never_expires_does_not_stop_the_clean_up(
+        self, store: PlanStore, tmp_path: Path
+    ) -> None:
+        endless = store.path_for("endless")
+        store.save(_plan(tmp_path))
+        endless.write_text('{"expires_at": "9999-12-31T23:59:59+00:00"}', "utf8")
+        os.utime(endless, (1e9, 1e9))
+        assert store.purge_expired() == ()
+        assert endless.exists()
 
     def test_an_interrupted_write_does_not_stay_forever(
         self, store: PlanStore, tmp_path: Path

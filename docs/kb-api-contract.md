@@ -207,7 +207,7 @@ files and therefore go to connected windows only, never into the log file.
 
 ## CORS & WebSocket Origins
 - One exact list of origins (bootstrap.py) for HTTP and WebSocket: the three Tauri origins (`tauri://localhost`, `https://tauri.localhost`, `http://tauri.localhost`) and the Vite server on port 1420 at `localhost` and `127.0.0.1`. `MEDIASORT_DEV_ORIGINS` replaces the last two
-- Browsers do **not** apply CORS to WebSocket handshakes → `/api/logs` does its own anchored origin check (`^http://(localhost|127\.0\.0\.1)(:\d+)?$` — a bare `startswith` would accept `localhost.attacker.com`)
+- Browsers do **not** apply CORS to WebSocket handshakes → `/api/logs` checks the origin itself, against the same exact list
 
 ## File Downloads
 Report export returns `StreamingResponse` with `Content-Disposition: attachment` and

@@ -268,6 +268,24 @@ class TestWhatARunWrites:
             )
         assert refused.value.details["reason"] == "conversion_across_volumes"
 
+    def test_a_folder_of_the_destination_can_be_another_drive(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        nested = tmp_path / "destination" / "2024"
+        nested.mkdir(parents=True)
+        copied, _ = self._actions(tmp_path, move=False)
+        converted = copied.model_copy(
+            update={
+                "destination_path": str(nested / "0.jpg"),
+                "reviewed_destination_path": str(nested / "0.webp"),
+            }
+        )
+        monkeypatch.setattr("sys.platform", "linux")
+        monkeypatch.setattr(sorting, "_volume_of", lambda path: 2 if path == nested else 1)
+        plan = FrozenSortPlan.model_construct(plan_id="p", actions=(converted,))
+        with pytest.raises(ConflictError):
+            _refuse_unsafe_moves(str(nested.parent), plan)
+
 
 class TestTheStartRouteRefusesARunThatCannotFit:
     """The acceptance criterion: 409 before any file moves."""
