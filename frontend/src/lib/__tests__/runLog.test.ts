@@ -102,6 +102,11 @@ describe("what the backend writes about a file", () => {
     expect(note("resolution 60x40 below floor (64px shorter side)")).toBe(
       "report.note.junkResolution|60x40|64",
     );
+    expect(
+      note(
+        "The library already has a a.xmp that is different or cannot be read; this companion stays in the source.",
+      ),
+    ).toBe("report.note.companionOther|a.xmp");
     expect(note("filename matches junk pattern 'thumb*'")).toBe("report.note.junkName|thumb*");
     expect(note("[Errno 28] No space left on device")).toBe("[Errno 28] No space left on device");
   });

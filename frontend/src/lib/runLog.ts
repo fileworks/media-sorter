@@ -149,6 +149,10 @@ const MEASURED: readonly (readonly [RegExp, string])[] = [
     "report.note.junkResolution",
   ],
   [/^filename matches junk pattern '(?<pattern>.*)'$/, "report.note.junkName"],
+  [
+    /^The library already has a (?<name>.+) that is different or cannot be read; this companion stays in the source\.$/,
+    "report.note.companionOther",
+  ],
   [/^inside junk directory '(?<folder>.*)'$/, "report.note.junkFolder"],
 ];
 

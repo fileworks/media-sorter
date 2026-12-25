@@ -94,7 +94,7 @@ def _csv_text(value: Any) -> Any:
     return value
 
 
-#: Outcomes that leave no confirmed place.
+#: Outcomes that confirm neither a place nor a match.
 _NOT_PLACED = frozenset({"failed", "incomplete_unit", "blocked", "cancelled"})
 
 
@@ -160,10 +160,12 @@ class ReportService:
         largest_files = []
 
         for f in files:
-            if f.get("dest_path") and f.get("status") in _NOT_PLACED:
-                # Version 2 noted the place such a file was meant for as its place.
-                f["would_be_destination"] = f.get("would_be_destination") or f["dest_path"]
-                f["dest_path"] = None
+            if f.get("status") in _NOT_PLACED:
+                # Version 2 noted the place such a file was meant for as its place,
+                # and kept a match that the refused transfer had disproved.
+                f["would_be_destination"] = f.get("would_be_destination") or f.get("dest_path")
+                f.update(dest_path=None, duplicate_type=None)
+                f.update(duplicate_similarity=None, duplicate_of=None)
 
             # files_per_year
             ed = f.get("extracted_date")

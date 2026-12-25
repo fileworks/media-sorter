@@ -91,6 +91,8 @@ from app.services.sorting_support import (
     count_outcome,
     keeper_unavailable,
     merge_tags,
+    note_match,
+    note_unread,
     operation_outcome,
     path_digest,
     planned_category,
@@ -421,6 +423,7 @@ class SortingService(SortingSupportMixin):
                 cancel_event=cancel_signal,
                 task=rich_task,
             )
+            note_unread(stats, dest_registry)
 
         if cancel_signal.is_set():
             logger.info(
@@ -942,9 +945,7 @@ class SortingService(SortingSupportMixin):
                 # Evidence is recorded either way — the relationship is real and
                 # the report shows it. What changes is whether it may *place* a
                 # file (DEC-01).
-                record["duplicate_type"] = match.match_type
-                record["duplicate_similarity"] = match.similarity
-                record["duplicate_of"] = match.original_path
+                note_match(record, match)
 
             # DEC-01: only exact byte-identity may move a file out of its
             # ordinary destination. A perceptual match is a *suggestion* — it
@@ -985,11 +986,7 @@ class SortingService(SortingSupportMixin):
             if planned_keepers and str(file_path) in planned_keepers:
                 match = as_reviewed(match, planned_keepers[str(file_path)])
                 if match.is_duplicate:
-                    record.update(
-                        duplicate_type=match.match_type,
-                        duplicate_similarity=match.similarity,
-                        duplicate_of=match.original_path,
-                    )
+                    note_match(record, match)
 
             if match.is_duplicate:
                 duplicate_category_result = CategoryResult(None, 0.0, 0.0)

@@ -576,6 +576,8 @@ export const en = {
   "report.note.sourceNotRemoved":
     "The copy is complete and checked, but the original could not be deleted and is still in its place.",
   "report.note.companionLeft": "This companion file stays in its folder, as configured.",
+  "report.note.companionOther":
+    "The library already has a {name} that is different or cannot be read. This companion file stays in its folder.",
   "report.note.companionNew":
     "The main file is already in the library, this companion file is not. It stays in its folder.",
   "report.note.companionWithoutPrimary":
@@ -645,7 +647,7 @@ export const en = {
   "report.outcome.completed_with_warnings.detail":
     "{changed} items changed. {noted} files have a note, see the list below.",
   "report.outcome.completed_with_warnings.unread.detail":
-    "{changed} items changed. Part of the input could not be read, so files may be missing.",
+    "{changed} items changed. Some files or folders could not be read, so files may be missing or be there twice.",
   "report.outcome.partial": "Partially completed",
   "report.outcome.partial.detail":
     "{changed} items changed, {attention} need attention, and {remaining} remain unprocessed.",
@@ -950,7 +952,7 @@ export const en = {
   "plan.unscanned.title.one": "1 path was not scanned",
   "plan.unscanned.title": "{count} paths were not scanned",
   "plan.unscanned.detail":
-    "Files in these places are not part of this plan and stay where they are.",
+    "Files in these places are not part of this plan and stay where they are. If one of them belongs to your library, a photo that lies there may be sorted a second time.",
   "plan.unscanned.hidden": "Hidden folder",
   "plan.unscanned.windowsSystem": "Windows system folder",
   "plan.unscanned.configuredFolder": "Link into another folder of this library",
@@ -2362,6 +2364,8 @@ export const de: Record<MessageKey, string> = {
   "report.note.sourceNotRemoved":
     "Die Kopie ist vollständig und geprüft, aber das Original ließ sich nicht löschen und liegt noch an seinem Platz.",
   "report.note.companionLeft": "Diese Begleitdatei bleibt in ihrem Ordner, wie es eingestellt ist.",
+  "report.note.companionOther":
+    "Die Bibliothek hat schon eine {name}, die anders ist oder nicht gelesen werden kann. Diese Begleitdatei bleibt in ihrem Ordner.",
   "report.note.companionNew":
     "Die Hauptdatei ist schon in der Bibliothek, diese Begleitdatei nicht. Sie bleibt in ihrem Ordner.",
   "report.note.companionWithoutPrimary":
@@ -2431,7 +2435,7 @@ export const de: Record<MessageKey, string> = {
   "report.outcome.completed_with_warnings.detail":
     "{changed} Elemente geändert. {noted} Dateien haben einen Hinweis, siehe Liste unten.",
   "report.outcome.completed_with_warnings.unread.detail":
-    "{changed} Elemente geändert. Ein Teil der Quelle war nicht lesbar, es können Dateien fehlen.",
+    "{changed} Elemente geändert. Einige Dateien oder Ordner waren nicht lesbar. Es können Dateien fehlen oder doppelt vorhanden sein.",
   "report.outcome.partial": "Teilweise abgeschlossen",
   "report.outcome.partial.detail":
     "{changed} Elemente geändert, {attention} benötigen Aufmerksamkeit und {remaining} wurden nicht verarbeitet.",
@@ -2744,7 +2748,7 @@ export const de: Record<MessageKey, string> = {
   "plan.unscanned.title.one": "1 Pfad wurde nicht gescannt",
   "plan.unscanned.title": "{count} Pfade wurden nicht gescannt",
   "plan.unscanned.detail":
-    "Dateien an diesen Orten gehören nicht zu diesem Plan und bleiben, wo sie sind.",
+    "Dateien an diesen Orten gehören nicht zu diesem Plan und bleiben, wo sie sind. Gehört einer davon zu deiner Bibliothek, kann ein Foto von dort ein zweites Mal einsortiert werden.",
   "plan.unscanned.hidden": "Versteckter Ordner",
   "plan.unscanned.windowsSystem": "Windows-Systemordner",
   "plan.unscanned.configuredFolder": "Verknüpfung in einen anderen Ordner dieser Bibliothek",

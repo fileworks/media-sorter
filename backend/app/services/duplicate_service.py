@@ -154,6 +154,8 @@ class DuplicateRegistry:
     result_suffix: Callable[[Path], str] | None = field(default=None, repr=False)
     #: Whether a path lies in a "Compare only" folder.
     in_reference: Callable[[str], bool] = field(default=lambda _path: False, repr=False)
+    #: Files and folders of the library that could not be compared.
+    unread: list[dict[str, Any]] = field(default_factory=list, repr=False)
 
     def wants(self, source: Path, suffix: str) -> bool:
         """Whether this run would be asked for ``suffix`` as well."""

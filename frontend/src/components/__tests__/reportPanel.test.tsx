@@ -235,7 +235,7 @@ describe("filtering a report", () => {
     );
     expect(screen.getAllByText(translate("en", "report.status.inReference"))).toHaveLength(1);
     expect(screen.getAllByText(translate("en", "report.status.inDestination"))).toHaveLength(1);
-    expect(screen.getByText(/Part of the input could not be read/)).toBeTruthy();
+    expect(screen.getByText(/Some files or folders could not be read/)).toBeTruthy();
   });
 
   it("does not call a photo safe elsewhere because another one looks like it", () => {

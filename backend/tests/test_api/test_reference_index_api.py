@@ -277,8 +277,13 @@ def test_one_file_in_use_does_not_keep_the_others_from_being_sorted(
         with _in_use(held):
             preview = library.preview()
             assert statuses(preview) == {"new.jpg": "sort", "twin.jpg": "already_in_destination"}
+            assert [issue["path"] for issue in preview["issues"]] == [str(held)]
+            assert (preview["partial"], preview["stats"]["issue_count"]) == (True, 1)
             result = library.run(preview)
         assert (result["sorted"], result["failed"]) == (1, 0)
+        # Something may lie in the library that this run could not see.
+        assert result["outcome"] == "completed_with_warnings"
+        assert [issue["path"] for issue in result["issues"]] == [str(held)]
         assert library.placed() - {"held.jpg"} == {"2024/new.jpg"}
         # It counts again as soon as it can be read.
         copy(held, library.source / "again.jpg")

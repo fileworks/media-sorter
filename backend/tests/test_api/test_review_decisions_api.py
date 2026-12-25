@@ -14,7 +14,7 @@ from app.api.routes import sorting
 from app.core import sort_plan
 from app.services import companion_coverage
 from app.services.companion_coverage import known_placement
-from app.services.verified_transfer import stream_sha256
+from app.services.verified_transfer import execute_transfer, stream_sha256
 from tests.library_scenario import Library, copy, photo, similar, statuses
 
 
@@ -111,6 +111,28 @@ def test_a_kept_photo_that_changed_is_not_named_as_the_same_picture(
             photo(kept, 2)
         record = library.records(library.run(preview))["source/b.jpg"]
     assert record["status"] == "blocked"
+    assert twin.exists()
+    assert (record["duplicate_type"], record["duplicate_similarity"]) == (None, None)
+    assert record["duplicate_of"] is None
+
+
+def test_a_copy_that_changes_during_its_transfer_is_not_named_as_the_same_picture(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library = Library(tmp_path)
+    twin = copy(photo(library.source / "a.jpg", 1), library.source / "b.jpg")
+    real = execute_transfer
+
+    def changing(action: Any, *args: Any, **kwargs: Any) -> Any:
+        if Path(action.source.observed_path) == twin:
+            photo(twin, 2)
+        return real(action, *args, **kwargs)
+
+    monkeypatch.setattr("app.services.operation_execution.execute_transfer", changing)
+    with library.running(library.config()):
+        records = library.records(library.run(library.preview()))
+    record = records["source/b.jpg"]
+    assert (records["source/a.jpg"]["status"], record["status"]) == ("success", "blocked")
     assert twin.exists()
     assert (record["duplicate_type"], record["duplicate_similarity"]) == (None, None)
     assert record["duplicate_of"] is None

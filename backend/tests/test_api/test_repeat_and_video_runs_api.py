@@ -310,6 +310,10 @@ def test_the_report_plans_every_raw_beside_its_jpeg_in_its_own_format(tmp_path: 
                 ),
             ]
             assert [Path(path).suffix for path in planned] == [".dng"] * 4
+            for item in preview["items"]:
+                for key in ("provenance", "would_be_provenance"):
+                    steps = (item.get(key) or {}).get("path", [])
+                    assert "conversion" not in {step["decision"] for step in steps}
 
 
 def test_a_sidecar_stays_with_a_photo_that_cannot_be_converted(tmp_path: Path) -> None:

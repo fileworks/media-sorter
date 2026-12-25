@@ -45,7 +45,7 @@ class CompanionCoverage:
             return None
         if self.state == "conflict":
             return (
-                f"The library already has a different {self.path.name}; "
+                f"The library already has a {self.path.name} that is different or cannot be read; "
                 "this companion stays in the source."
             )
         return COMPANION_NOT_THERE

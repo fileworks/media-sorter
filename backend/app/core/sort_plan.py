@@ -249,7 +249,8 @@ def destination_still_as_planned(planned: str, live: str) -> bool:
 def stale_destination_error(plan_id: str) -> ConflictError:
     """The one refusal for destination drift, at the start route and in the task."""
     return ConflictError(
-        "The destination changed after preview; generate and review a new plan.",
+        "The destination changed after preview, or a file in it was in use; "
+        "generate and review a new plan.",
         details={"reason": "stale_destination", "plan_id": plan_id},
     )
 

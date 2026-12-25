@@ -319,6 +319,7 @@ class PreviewService:
         if task is not None:
             task.update_progress(0, total=total)
 
+        issues = [issue.to_dict() for issue in traversal.issues]
         stats: dict[str, Any] = {
             "total": total,
             "eligible_media": total,
@@ -373,6 +374,8 @@ class PreviewService:
                 cancel_event=task.cancel_event if task is not None else None,
                 task=task,
             )
+            issues += dest_registry.unread
+            stats.update(partial=bool(issues), issue_count=len(issues))
 
         if task is not None and task.cancel_token.is_set():
             return {
@@ -483,10 +486,18 @@ class PreviewService:
                 beside = destination_beside(
                     Path(item["would_be_destination"]), units[idx].primary, following
                 )
-                if item["status"] == "sort" and str(beside) != item["destination"]:
-                    item["destination"] = str(beside)
-                    for segment in (item.get("provenance") or {}).get("path", [])[-1:]:
-                        segment["segment"] = beside.name
+                if str(beside) != item["would_be_destination"]:
+                    planned = "would_be_provenance"
+                    if item["status"] == "sort":
+                        item["destination"] = str(beside)
+                        planned = "provenance"
+                    # Nothing is converted, so the explanation must not say so.
+                    explained = item.get(planned) or {"path": []}
+                    explained["path"] = [
+                        step for step in explained["path"] if step["decision"] != "conversion"
+                    ]
+                    for step in explained["path"][-1:]:
+                        step["segment"] = beside.name
                 item["would_be_destination"] = str(beside)
             if item.get("destination"):
                 proposed = Path(item["destination"])
@@ -678,8 +689,8 @@ class PreviewService:
             "impact": plan.impact.model_dump(mode="json"),
             "items": items,
             "stats": stats,
-            "partial": traversal.partial,
-            "issues": [issue.to_dict() for issue in traversal.issues],
+            "partial": stats["partial"],
+            "issues": issues,
             "skipped_directories": [item.to_dict() for item in traversal.skipped_directories],
             "unmatched_companions": [
                 {

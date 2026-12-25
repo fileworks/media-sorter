@@ -58,7 +58,7 @@ from app.services.destination import (
     rename_stem,
     reserve_destination,
 )
-from app.services.duplicate_service import DuplicateMatch
+from app.services.duplicate_service import DuplicateMatch, DuplicateRegistry
 from app.services.extraction_service import DateExtractionService
 from app.services.junk_filter import classify_junk
 from app.services.operation_execution import OperationExecution
@@ -232,6 +232,19 @@ def as_reviewed(match: DuplicateMatch, keeper: str | None) -> DuplicateMatch:
         original_path=keeper if keeper is not None else match.original_path,
         scope="run" if keeper is not None else None,
     )
+
+
+def note_match(record: dict[str, Any], match: DuplicateMatch) -> None:
+    record["duplicate_type"] = match.match_type
+    record["duplicate_similarity"] = match.similarity
+    record["duplicate_of"] = match.original_path
+
+
+def note_unread(stats: dict[str, Any], registry: DuplicateRegistry) -> None:
+    """A comparison that missed a file may have placed another copy of it."""
+    if registry.unread:
+        stats["partial"] = True
+        stats["issues"] += registry.unread
 
 
 #: Outcomes after which the kept file is safely somewhere a person can find it.

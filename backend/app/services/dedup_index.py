@@ -172,6 +172,8 @@ class RefreshStats:
     cancelled: bool = False
     #: Every file this refresh really found.
     seen: frozenset[str] = frozenset()
+    #: What this refresh could not read.
+    issues: tuple[TraversalIssue, ...] = ()
 
 
 def _scope_key(path: str | Path) -> str:
@@ -256,6 +258,7 @@ def comparison_registry(
             if stats.cancelled:
                 break
             index.load_registry(only=stats.seen, into=registry)
+            registry.unread += [issue.to_dict() for issue in stats.issues]
     return registry
 
 
@@ -647,6 +650,7 @@ class DedupIndex:
             issue_count=len(issues),
             cancelled=cancellation_observed,
             seen=frozenset(seen),
+            issues=tuple(issues),
         )
         logger.info(
             "Destination index refreshed",
