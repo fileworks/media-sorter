@@ -72,7 +72,7 @@ describe("what the backend writes about a file", () => {
     ],
     ["Companion intentionally left in source; unit split.", "report.note.companionLeft"],
     [
-      "The main file is already in the library but this companion is not; preview again to add it.",
+      "The main file is already in the library, but this companion is not; it stays in the source.",
       "report.note.companionNew",
     ],
     [

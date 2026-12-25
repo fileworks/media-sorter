@@ -59,32 +59,30 @@ def test_a_decision_moves_the_whole_unit_to_a_free_name(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("move", [False, True])
-def test_a_missing_companion_is_planned_and_added_by_copy(tmp_path: Path, move: bool) -> None:
+def test_a_companion_is_never_added_later(tmp_path: Path, move: bool) -> None:
     library = Library(tmp_path)
     original = photo(library.source / "a.jpg", 1)
     with library.running(library.config()):
         library.run(library.preview())
     sidecar = library.source / "a.xmp"
     sidecar.write_text("edits")
+    before = library.placed()
     with library.running(library.config(copy_instead_of_move=not move)):
         preview = library.preview()
         assert statuses(preview) == {"a.jpg": "already_in_destination"}
-        assert preview["impact"]["actionable_groups"] == 1
+        assert preview["impact"]["actionable_groups"] == 0
+        assert preview["impact"]["companions_left_in_place"] == 1
         planned = _companions(preview, "a.jpg")[0]
-        assert planned["repair"] is True
-        assert planned["destination"] == str(library.destination / "2024" / "a.xmp")
-        result = library.run(preview)
-        assert result["outcome"] == "completed"
-        # The next preview has nothing left to do and says so.
-        assert library.preview()["impact"]["actionable_groups"] == 0
+        assert (planned["status"], planned["destination"]) == ("left_in_place", None)
+        library.run(preview)
 
-    assert (library.destination / "2024" / "a.xmp").read_text() == "edits"
+    assert library.placed() == before
     assert original.exists() and sidecar.exists()
 
 
 @pytest.mark.parametrize("found", ["2024/a.jpg", "elsewhere/a.jpg", "2024/a.jpg alone"])
 def test_a_companion_is_never_forced_onto_the_wrong_file(tmp_path: Path, found: str) -> None:
-    """Different edits are not overwritten; a twin nobody recorded gets no sidecar."""
+    """Different edits are not overwritten, and an identical photo gets no sidecar."""
     library = Library(tmp_path)
     original = photo(library.source / "a.jpg", 1)
     existing = copy(original, library.destination / found.removesuffix(" alone"))

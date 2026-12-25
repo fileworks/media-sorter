@@ -576,7 +576,7 @@ export const en = {
     "The copy is complete and checked, but the original could not be deleted and is still in its place.",
   "report.note.companionLeft": "This companion file stays in its folder, as configured.",
   "report.note.companionNew":
-    "The main file is already in the library, this companion file is not. A new preview adds it.",
+    "The main file is already in the library, this companion file is not. It stays in its folder.",
   "report.note.companionWithoutPrimary":
     "The main file could not be placed, so its companion file stays with it.",
   "report.note.oddYear": "The date inside the file is implausible: {year}.",
@@ -2356,7 +2356,7 @@ export const de: Record<MessageKey, string> = {
     "Die Kopie ist vollständig und geprüft, aber das Original ließ sich nicht löschen und liegt noch an seinem Platz.",
   "report.note.companionLeft": "Diese Begleitdatei bleibt in ihrem Ordner, wie es eingestellt ist.",
   "report.note.companionNew":
-    "Die Hauptdatei ist schon in der Bibliothek, diese Begleitdatei noch nicht. Eine neue Vorschau ergänzt sie.",
+    "Die Hauptdatei ist schon in der Bibliothek, diese Begleitdatei nicht. Sie bleibt in ihrem Ordner.",
   "report.note.companionWithoutPrimary":
     "Die Hauptdatei konnte nicht einsortiert werden, deshalb bleibt die Begleitdatei bei ihr.",
   "report.note.oddYear": "Das Datum in der Datei ist unglaubwürdig: {year}.",

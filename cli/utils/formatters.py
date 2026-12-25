@@ -79,9 +79,6 @@ def _companion_lines(companion: Dict[str, Any], *, moves: bool) -> list[str]:
     lines = [f"      with {companion.get('source', '?')}"]
     if not target:
         lines.append("      → stays where it is")
-    elif companion.get("repair"):
-        # The main file is there already, so this one is always copied.
-        lines.append(f"      → {target}  (added to the library, copy)")
     else:
         lines.append(f"      → {target}  ({'move' if moves else 'copy'})")
     if not target and companion.get("warning"):
@@ -142,15 +139,6 @@ def format_preview(preview: Dict[str, Any], limit: int | None = 20) -> str:
         if limit is not None and len(items) > limit:
             hidden = len(items) - limit
             lines.append(f"    ... and {hidden} more (preview --all lists them)")
-            # These go to files that are in the library already, so nobody expects them.
-            added = [
-                companion
-                for item in items[limit:]
-                for companion in item.get("companions") or []
-                if companion.get("repair") and companion.get("destination")
-            ]
-            for companion in added:
-                lines.extend(_companion_lines(companion, moves=moves))
     if unmatched:
         lines.append("")
         lines.append("  Companions without a main file stay where they are:")

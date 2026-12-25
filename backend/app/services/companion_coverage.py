@@ -2,8 +2,8 @@
 
 Finding a primary's bytes in the destination says nothing about its sidecar,
 motion part or audio note. This compares every companion by content with the
-place it would have beside that primary, and tells apart what may be completed
-and what must be left alone.
+place it would have beside that primary. It only looks: a companion that is not
+there stays in the source and is reported.
 """
 
 from __future__ import annotations
@@ -11,7 +11,7 @@ from __future__ import annotations
 import os
 import re
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
@@ -21,18 +21,21 @@ from app.core.destination_paths import (
     copy_destination,
     reservation_key,
 )
-from app.core.paths import path_identity_key, paths_refer_to_same_file
+from app.core.paths import path_identity_key
 from app.core.root_guard import is_within
 from app.services.verified_transfer import stream_sha256
 from app.utils.change_time import change_time_ns, is_settled
 
-CoverageState = Literal["covered", "missing", "conflict", "unrelated"]
+CoverageState = Literal["covered", "missing", "conflict"]
+
+#: The interface translates this sentence, see ``runLog.ts``.
+COMPANION_NOT_THERE = (
+    "The main file is already in the library, but this companion is not; it stays in the source."
+)
 
 
 @dataclass(frozen=True)
 class CompanionCoverage:
-    #: ``missing`` is the only state that may be repaired: the primary is this
-    #: unit's own earlier placement and the companion's name is still free.
     state: CoverageState
     path: Path
 
@@ -40,20 +43,12 @@ class CompanionCoverage:
     def explanation(self) -> str | None:
         if self.state == "covered":
             return None
-        if self.state == "missing":
-            return (
-                "The main file is already in the library but this companion is not; "
-                "it is added beside it."
-            )
         if self.state == "conflict":
             return (
                 f"The library already has a different {self.path.name}; "
                 "this companion stays in the source."
             )
-        return (
-            "The main file is already in the library, but nothing shows that it came from "
-            "here; this companion stays in the source."
-        )
+        return COMPANION_NOT_THERE
 
 
 def companion_coverage(
@@ -64,79 +59,40 @@ def companion_coverage(
     would_be: Path | None,
     source_root: Path,
     destination_root: Path,
-    origin_of: Callable[[Path], str | None] = lambda _placement: None,
-    placements_of: Callable[[Path], Sequence[str]] = lambda _source: (),
 ) -> dict[Path, CompanionCoverage]:
     """Compare ``companions`` with the library copy ``found`` of their primary.
 
-    Identical photos can lie in several places, each with its own notes. So:
-
-    1. A companion that lies beside any verified place of this photo is there.
-    2. One is added only where the history shows that a run put this very file.
-    3. Otherwise it stays in the source, and the preview says so. Names are no
-       proof: another folder can hold the same photo under the same name.
-
-    ``origin_of`` names the file a recorded run put at a place in the library, and
-    ``placements_of`` the places where runs put a file, the latest first.
+    Identical photos can lie in several places, each with its own notes. A companion
+    that lies beside any of them is there. One that lies beside none is never added:
+    nothing proves which of them it belongs to.
     """
-    inside = is_within(destination_root, found)
-    recorded = [
-        place
-        for place in map(Path, placements_of(primary))
-        if is_within(destination_root, place)
-        and (same_content(place, primary) or same_content(place, found))
-    ]
-    places = [found, *recorded]
-    if inside:
+    places = [found]
+    if is_within(destination_root, found):
         places += _earlier_copies(primary, found, source_root, destination_root)
         if would_be is not None:
             places += [place for place in _numbered(would_be) if same_content(place, found)]
     seen = [_compare(primary, companions, place) for place in dict.fromkeys(places)]
-
-    own = next(
-        (
-            place
-            for place in recorded
-            if (origin := origin_of(place)) is not None and _is_same_place(Path(origin), primary)
-        ),
-        None,
-    )
-    compared = _compare(primary, companions, own or found)
     result: dict[Path, CompanionCoverage] = {}
-    # ``a.jpg.xmp`` belongs to ``a.jpg``. It counts only beside that very file, and
-    # is added only where that file lies or arrives as well.
-    hosts = {
-        companion: next((each for each in companions if _names(companion, each)), None)
-        for companion in companions
-    }
-    for companion in sorted(companions, key=lambda each: hosts[each] is not None):
-        host = hosts[companion]
-        there = next(
+    for companion in companions:
+        # ``a.jpg.xmp`` belongs to ``a.jpg`` and counts only beside that very file.
+        host = next((each for each in companions if _names(companion, each)), None)
+        result[companion] = next(
             (
                 each[companion]
                 for each in seen
                 if each[companion].state == "covered"
                 and (host is None or each[host].state == "covered")
             ),
-            None,
+            # Beside another file of that name, equal edits are not these edits.
+            CompanionCoverage("missing", seen[0][companion].path)
+            if seen[0][companion].state == "covered"
+            else seen[0][companion],
         )
-        if there is not None:
-            result[companion] = there
-        elif compared[companion].state != "conflict" and (
-            own is None
-            or (
-                host is not None
-                and (result[host] != compared[host] or result[host].state == "conflict")
-            )
-        ):
-            result[companion] = replace(compared[companion], state="unrelated")
-        else:
-            result[companion] = compared[companion]
     return result
 
 
 def _names(sidecar: Path, media: Path) -> bool:
-    return sidecar != media and sidecar.name.casefold().startswith(f"{media.name.casefold()}.")
+    return path_identity_key(sidecar.name).startswith(f"{path_identity_key(media.name)}.")
 
 
 def _numbered(planned: Path) -> list[Path]:
@@ -146,18 +102,6 @@ def _numbered(planned: Path) -> list[Path]:
     except OSError:
         return []
     return [planned, *(planned.with_name(name) for name in names)]
-
-
-def _is_same_place(recorded: Path, current: Path) -> bool:
-    """Whether a recorded source is this one, however its folder is written.
-
-    The folders are compared on the disk: ``straße`` and ``strasse`` are two, a drive
-    letter and the share behind it are one. Two names for one content are two files.
-    """
-    names = (path_identity_key(path.name, case_sensitive=True) for path in (recorded, current))
-    return len({os.path.normcase(name) for name in names}) == 1 and paths_refer_to_same_file(
-        recorded.parent, current.parent
-    )
 
 
 def existing_placement(

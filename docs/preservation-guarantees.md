@@ -41,11 +41,10 @@ taken, the complete unit gets the same `_001` suffix, so two equally named sidec
 arrive.
 
 When a later run finds the main file already in the library, it compares each companion
-by content. One that lies beside any copy of the photo it knows of counts as there. A missing
-companion is added by copy, also in Move mode, only where History shows that a run placed
-this very file. Otherwise it stays in the source and is reported, for example after History
-was cleared, after a power cut during the run, or for photos copied by hand: an identical
-photo can have other edits. A different file under that name is never overwritten.
+by content. One that lies beside a copy of its photo counts as there. Any other companion
+stays in the source and is reported, for example edits made after the first run, or a file
+a power cut left behind. It is never added later, because an identical photo can have other
+edits. Copy it there yourself if it belongs there.
 
 Repeating a copy run adds nothing to the review folders either. A file whose identical
 content is already at its place in `_undated`, `_junk`, `_corrupted` or `_copies`, plain

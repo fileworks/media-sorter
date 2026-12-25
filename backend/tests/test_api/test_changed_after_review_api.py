@@ -102,15 +102,16 @@ def test_the_notes_of_another_folder_are_not_added_to_an_identical_photo(tmp_pat
     assert library.placed() == {"2024/A.jpg"}
 
 
-def test_the_missing_notes_of_the_same_photo_are_still_added(tmp_path: Path) -> None:
+def test_notes_written_later_are_not_added(tmp_path: Path) -> None:
     library = Library(tmp_path)
     first = photo(library.source / "A.jpg", 1)
     with library.running(library.config()):
         library.run(library.preview())
         first.with_suffix(".xmp").write_text("written later")
-        library.run(library.preview())
+        result = library.run(library.preview())
 
-    assert library.placed() == {"2024/A.jpg", "2024/A.xmp"}
+    assert library.placed() == {"2024/A.jpg"}
+    assert result["uncovered_companions"] == 1
 
 
 def test_a_photo_replaced_in_the_library_is_recognised_by_its_new_content(tmp_path: Path) -> None:

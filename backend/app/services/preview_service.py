@@ -9,7 +9,7 @@ import shutil
 import sqlite3
 import tempfile
 import time
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import replace
 from datetime import date
 from pathlib import Path
@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING, Any
 
 from app.core.config import Config
 from app.core.config_fingerprint import config_fingerprint
-from app.core.destination_paths import contextualize_copy, reservation_key
+from app.core.destination_paths import contextualize_copy
 from app.core.exceptions import ConfigError
 from app.core.integrity_policy import authorize_config_mutations
 from app.core.library_validation import validate_configured_library
@@ -175,12 +175,8 @@ class PreviewService:
         category_classifier_service: CategoryClassifierService | None = None,
         plan_store: PlanStore | None = None,
         ai_tagging_service: AITaggingService | None = None,
-        origin_of: Callable[[Path], str | None] = lambda _placement: None,
-        placements_of: Callable[[Path], Sequence[str]] = lambda _source: (),
     ) -> None:
         self._fs = filesystem_service
-        self._origin_of = origin_of
-        self._placements_of = placements_of
         self._ai = ai_tagging_service
         self._extraction = extraction_service
         self._rules = rule_engine_service
@@ -551,12 +547,9 @@ class PreviewService:
                     ),
                     source_root=root_of.get(unit.primary, source_root),
                     destination_root=dest_root,
-                    origin_of=self._origin_of,
-                    placements_of=self._placements_of,
                 )
             for member in unit.companions:
                 destination: str | None = None
-                repair = False
                 status = "attached"
                 warning: str | None = None
                 if config.companion_handling == "leave_in_place":
@@ -571,15 +564,8 @@ class PreviewService:
                     )
                 elif member.path in coverage:
                     covered = coverage[member.path]
-                    key = reservation_key(covered.path)
-                    if covered.state == "missing" and key in reserved_destinations:
-                        covered = replace(covered, state="conflict")
                     warning = covered.explanation
-                    if covered.state == "missing":
-                        repair = True
-                        destination = str(covered.path)
-                        reserved_destinations.add(key)
-                    elif covered.state != "covered":
+                    if covered.state != "covered":
                         status = "left_in_place"
                         stats["companion_split_warnings"] += 1
                 member_date: str | None = None
@@ -597,7 +583,6 @@ class PreviewService:
                         "file_version": _file_version(member.path),
                         "status": status,
                         "warning": warning,
-                        "repair": repair,
                         "extracted_date": member_date,
                         "placement_date_source": str(unit.primary),
                     }

@@ -707,7 +707,6 @@ class SortingService(SortingSupportMixin):
             return self._unresolved_unit_records(unit, operation_id, config, source_root)
         if planned_destinations is None:
             planned_destinations = {}
-        primary_was_planned = str(unit.primary) in planned_destinations
         primary = self._process_file(
             file_path=unit.primary,
             source_root=source_root,
@@ -759,7 +758,6 @@ class SortingService(SortingSupportMixin):
                 operation_id=operation_id,
                 planned_destinations=planned_destinations,
                 reserved_destinations=reserved_destinations,
-                primary_was_planned=primary_was_planned,
                 cancel_signal=cancel_signal,
                 execution=execution,
             ),

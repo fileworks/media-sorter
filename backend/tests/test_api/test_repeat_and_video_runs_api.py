@@ -15,6 +15,7 @@ from PIL import Image
 from app.core.integrity import OptimizationProfile, PreservationProfile
 from app.core.paths import resolve_app_paths
 from app.core.rules import ExtensionCondition, RuleSet, TagRule
+from app.services.companion_coverage import COMPANION_NOT_THERE
 from app.services.dedup_index import DEFAULT_INDEX_FILENAME, DedupIndex, resolve_index_path
 from app.services.filesystem_service import TraversalIssue
 from app.services.sorting_support import (
@@ -180,7 +181,13 @@ def test_a_new_preview_removes_plans_nobody_needs(
 
 def test_the_interface_translates_every_note_on_a_sorted_file() -> None:
     known = (Path(__file__).parents[3] / "frontend/src/lib/runLog.ts").read_text("utf8")
-    for note in (DATE_NOT_CORRECTED, MADE_FROM_SOURCE, NOT_CONVERTED, NOT_REPAIRED):
+    for note in (
+        COMPANION_NOT_THERE,
+        DATE_NOT_CORRECTED,
+        MADE_FROM_SOURCE,
+        NOT_CONVERTED,
+        NOT_REPAIRED,
+    ):
         assert f'"{note}"' in known
 
 
@@ -314,18 +321,21 @@ def test_a_failed_conversion_does_not_meet_the_edits_of_another_photo(tmp_path: 
     )
 
 
-def test_a_later_sidecar_is_added_as_preview_and_dry_run_say(tmp_path: Path) -> None:
+def test_a_later_sidecar_stays_as_preview_and_dry_run_say(tmp_path: Path) -> None:
     library = Library(tmp_path)
     original = photo(library.source / "a.jpg", 1)
     with library.running(library.config(**_converting())):
         library.run(library.preview())
+        before = library.placed()
         original.with_name("a.xmp").write_text("edits", "utf8")
         preview = library.preview()
         tried = library.dry_run()
         done = library.run(preview)
     (companion,) = preview["items"][0]["companions"]
-    assert [result["uncovered_companions"] for result in (tried, done)] == [0, 0]
-    assert Path(companion["destination"]).read_text("utf8") == "edits"
+    assert (companion["destination"], companion["warning"]) == (None, COMPANION_NOT_THERE)
+    assert [result["uncovered_companions"] for result in (tried, done)] == [1, 1]
+    assert library.records(done)["source/a.xmp"]["error_message"] == COMPANION_NOT_THERE
+    assert library.placed() == before
 
 
 def test_a_companion_of_a_converted_photo_is_not_told_about_an_identical_one(
@@ -372,8 +382,9 @@ def test_the_plan_counts_only_files_it_changes(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("wanted", ["jpeg", "webp"])
-def test_a_companion_follows_a_photo_that_kept_its_format(tmp_path: Path, wanted: str) -> None:
-    """The first run ended after the main file, or could not convert it."""
+def test_a_companion_is_known_beside_a_photo_that_kept_its_format(
+    tmp_path: Path, wanted: str
+) -> None:
     library = Library(tmp_path)
     if wanted == "jpeg":
         main = library.source / "20240310_120000.dng"
@@ -384,25 +395,14 @@ def test_a_companion_follows_a_photo_that_kept_its_format(tmp_path: Path, wanted
         main.write_bytes(b"\xff\xd8\xff\xe0 cut off")
         companions = [main.with_name(f"{main.name}.xmp")]
         companions[0].write_text("edits", "utf8")
-    held = [companion.rename(tmp_path / companion.name) for companion in companions]
-    if wanted == "jpeg":
-        with library.running(library.config()):
-            library.run(library.preview())
-    config = library.config(**{**_converting(), "image_format": wanted})
-    with library.running(config):
-        if wanted == "webp":
-            library.run(library.preview())
-        for path in held:
-            path.rename(library.source / path.name)
-        preview = library.preview()
-        tried = library.dry_run()
-        result = library.run(preview)
-        records = library.records(result)
-    (record,) = [entry for name, entry in records.items() if name != f"source/{main.name}"]
-    assert record["status"] == "success", record
+    with library.running(library.config(**{**_converting(), "image_format": wanted})):
+        library.run(library.preview())
+        beside = library.destination / "2024" / companions[0].name
+        assert beside.read_bytes() == companions[0].read_bytes()
+        placed = library.placed()
+        tried, result = library.dry_run(), library.run(library.preview())
     assert (tried["uncovered_companions"], result["uncovered_companions"]) == (0, 0)
-    beside = library.destination / "2024" / companions[0].name
-    assert beside.read_bytes() == companions[0].read_bytes()
+    assert library.placed() == placed
 
 
 def test_the_plan_warns_about_tags_in_a_photo_that_may_stay_a_jpeg(tmp_path: Path) -> None:
@@ -486,11 +486,9 @@ def test_edits_follow_an_unconverted_photo_whose_name_was_taken(
     else:
         taken.write_text("of another photo", "utf8")
     with library.running(library.config(**_converting())):
-        # As after a run that ended between the photo and its edits.
         library.run(library.preview())
-        (taken.parent / "20240310_120000_001.jpg.xmp").unlink()
-        records = library.records(library.run(library.preview()))
-    assert records[f"source/{main.name}.xmp"]["status"] == "success", records
+        again = library.run(library.preview())
+    assert again["uncovered_companions"] == 0
     assert (taken.parent / "20240310_120000_001.jpg.xmp").read_text("utf8") == "edits"
 
 
@@ -520,7 +518,7 @@ def test_a_renamed_destination_keeps_what_it_knows(tmp_path: Path) -> None:
     "change",
     ["taken name", "no record", "second album", "same picture", "moved", "name used again"],
 )
-def test_edits_added_later_find_their_converted_photo(tmp_path: Path, change: str) -> None:
+def test_edits_beside_a_converted_photo_are_known_later(tmp_path: Path, change: str) -> None:
     library = Library(tmp_path)
     main = photo(library.source / "b.jpg", 1)
     year = library.destination / "2024"
@@ -532,6 +530,7 @@ def test_edits_added_later_find_their_converted_photo(tmp_path: Path, change: st
         other.write_bytes(main.read_bytes()[:2] + b"\xff\xfe\x00\x06note" + main.read_bytes()[2:])
         other.with_name("a.jpg.xmp").write_text("edits of a", "utf8")
     edits = library.source / "b.jpg.xmp"
+    edits.write_text("edits of b", "utf8")
     with library.running(library.config(**_converting())):
         result = library.run(library.preview())
         placed = Path(library.records(result)["source/b.jpg"]["dest_path"])
@@ -544,30 +543,26 @@ def test_edits_added_later_find_their_converted_photo(tmp_path: Path, change: st
         if change == "name used again":
             # The camera starts counting anew: another photo has the name for a while.
             first = main.read_bytes()
+            edits.unlink()
             photo(main, 5)
             library.run(library.preview())
             main.write_bytes(first)
+            edits.write_text("edits of b", "utf8")
         if change in {"second album", "name used again"}:
             copy(placed, library.destination / "000" / "other.webp")
         if change == "moved":
             (library.destination / "Trip").mkdir()
             placed.rename(library.destination / "Trip" / placed.name)
-        edits.write_text("edits of b", "utf8")
-        preview = library.preview()
+        before = library.placed()
         tried = library.dry_run()
-        result = library.run(preview)
+        result = library.run(library.preview())
         records = library.records(result)
-        again = library.run(library.preview())
     record = records["source/b.jpg.xmp"]
-    if change in {"moved", "no record"}:
-        # Nothing proves whose photo it is, so nothing is guessed or claimed.
-        assert record["status"] == "companion_left_in_place"
-        assert "nothing shows that it came from here" in record["error_message"]
-    else:
-        assert record["status"] == "success", records
-        assert (tried["uncovered_companions"], result["uncovered_companions"]) == (0, 0)
-        assert again["uncovered_companions"] == 0
-        assert placed.with_name(f"{placed.name}.xmp").read_text("utf8") == "edits of b"
+    # Edits left behind by a photo that somebody moved are not beside it any more.
+    there = change != "moved"
+    assert record["status"] == ("kept_in_place" if there else "companion_left_in_place")
+    assert [each["uncovered_companions"] for each in (tried, result)] == [int(not there)] * 2
+    assert library.placed() == before
 
 
 def test_nothing_is_planned_into_a_compared_folder(tmp_path: Path) -> None:
@@ -587,10 +582,7 @@ def test_nothing_is_planned_into_a_compared_folder(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("convert", [True, False])
-@pytest.mark.parametrize("cleared", [False, True])
-def test_two_identical_photos_keep_their_own_edits(
-    tmp_path: Path, convert: bool, cleared: bool
-) -> None:
+def test_two_identical_photos_keep_their_own_edits(tmp_path: Path, convert: bool) -> None:
     library = Library(tmp_path)
     second = library.root / "second"
     first = photo(library.source / "a.jpg", 1)
@@ -602,33 +594,9 @@ def test_two_identical_photos_keep_their_own_edits(
         library.run(library.preview())
         placed = library.placed()
         assert len(placed) == 4
-        if cleared:
-            assert library.client.delete("/api/reports").status_code == 200
         tried, result = library.dry_run(), library.run(library.preview())
     assert (tried["uncovered_companions"], result["uncovered_companions"]) == (0, 0)
     assert library.placed() == placed
-
-
-@pytest.mark.parametrize("cleared", [False, True])
-def test_later_edits_go_to_their_own_copy_or_nowhere(tmp_path: Path, cleared: bool) -> None:
-    library = Library(tmp_path)
-    second = library.root / "second"
-    copy(photo(library.source / "a.jpg", 1), second / "a.jpg")
-    with library.running(library.config(inputs=[second], **_converting())):
-        library.run(library.preview())
-        if cleared:
-            assert library.client.delete("/api/reports").status_code == 200
-        (second / "a.xmp").write_text("edits of the second", "utf8")
-        preview = library.preview()
-        records = library.records(library.run(preview))
-    written = list(library.destination.rglob("*.xmp"))
-    (record,) = [entry for name, entry in records.items() if name.endswith(".xmp")]
-    if cleared:
-        assert (record["status"], written) == ("companion_left_in_place", [])
-    else:
-        (edits,) = written
-        assert edits.parent == library.destination / "_copies" / "2024"
-        assert edits.with_suffix(".jpg").is_file()
 
 
 def test_a_later_compared_folder_does_not_hide_what_is_there(tmp_path: Path) -> None:
@@ -648,7 +616,6 @@ def test_a_later_compared_folder_does_not_hide_what_is_there(tmp_path: Path) -> 
 
 @pytest.mark.parametrize("place", ["beside the first", "beside its own", "nowhere"])
 def test_edits_of_numbered_copies_are_not_mixed_up(tmp_path: Path, place: str) -> None:
-    """Without a history nothing tells which of two identical photos is meant."""
     library = Library(tmp_path)
     second = library.root / "second"
     copy(photo(library.source / "a.jpg", 1), second / "a.jpg")
@@ -661,7 +628,6 @@ def test_edits_of_numbered_copies_are_not_mixed_up(tmp_path: Path, place: str) -
         (library.destination / "2024" / name).write_text("edits", "utf8")
     before = library.placed()
     with library.running(library.config(inputs=[second])):
-        assert library.client.delete("/api/reports").status_code == 200
         result = library.run(library.preview())
     assert library.placed() == before
     assert result["uncovered_companions"] == int(place == "nowhere")
@@ -678,8 +644,9 @@ def test_edits_of_an_earlier_photo_do_not_count_for_the_next(tmp_path: Path) -> 
         photo(main, 2)
         library.run(library.preview())
         preset.write_text("the same preset", "utf8")
-        library.run(library.preview())
-    assert (library.destination / "2024" / "a_001.xmp").read_text("utf8") == "the same preset"
+        result = library.run(library.preview())
+    assert result["uncovered_companions"] == 1
+    assert library.placed() == {"2024/a.jpg", "2024/a.xmp", "2024/a_001.jpg"}
 
 
 def test_edits_of_another_camera_jpeg_stay_with_it(tmp_path: Path) -> None:
@@ -716,9 +683,7 @@ def test_edits_beside_another_camera_jpeg_do_not_count(tmp_path: Path) -> None:
         edits.write_text("a preset", "utf8")
         records = library.records(library.run(library.preview()))
     (record,) = [entry for entry in records.values() if entry["source_path"] == str(edits)]
-    assert record["status"] == "success", record
-    placed = Path(record["dest_path"])
-    assert placed.with_suffix("").read_bytes() == second.read_bytes()
+    assert record["status"] == "companion_left_in_place", record
 
 
 def test_edits_never_arrive_without_their_jpeg(tmp_path: Path) -> None:
@@ -730,6 +695,20 @@ def test_edits_never_arrive_without_their_jpeg(tmp_path: Path) -> None:
     copy(second, first)
     first.with_name(f"{first.name}.xmp").write_text("edits", "utf8")
     with library.running(library.config(inputs=[second.parent])):
+        result = library.run(library.preview())
+    assert result["uncovered_companions"] == 1
+    assert not list(library.destination.rglob("*.xmp"))
+
+
+def test_later_edits_do_not_reach_another_export_with_the_same_name(tmp_path: Path) -> None:
+    """The RAW is in the library, and two exports of it compete for one name."""
+    library = Library(tmp_path)
+    first, second = _same_raw_in_two_folders(library)
+    first.with_suffix(".dng").unlink()
+    with library.running(library.config(inputs=[second.parent])):
         library.run(library.preview())
-    for edits in library.destination.rglob("*.jpg.xmp"):
-        assert edits.with_suffix("").is_file(), edits
+        photo(first, 1)
+        photo(second, 2).with_name(f"{second.name}.xmp").write_text("edits", "utf8")
+        result = library.run(library.preview())
+    assert not list(library.destination.rglob("*.xmp"))
+    assert result["uncovered_companions"] == 2

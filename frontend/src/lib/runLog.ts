@@ -127,7 +127,7 @@ const NOTES: Readonly<Record<string, string>> = {
   "The destination is verified but the source could not be removed. The source was retained; review the unresolved integrity action.":
     "report.note.sourceNotRemoved",
   "Companion intentionally left in source; unit split.": "report.note.companionLeft",
-  "The main file is already in the library but this companion is not; preview again to add it.":
+  "The main file is already in the library, but this companion is not; it stays in the source.":
     "report.note.companionNew",
   "The primary or an earlier unit member did not commit.": "report.note.companionWithoutPrimary",
 };

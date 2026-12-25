@@ -15,7 +15,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from app.core.config import Config
-from app.core.destination_paths import reservation_key
 from app.core.exceptions import ConflictError, MutationPolicyError, PlanAuthorizationError
 from app.core.integrity import (
     MutationActionKind,
@@ -390,12 +389,6 @@ class SortingSupportMixin:
     _db: DatabaseManager | None
     _collisions_planned: int
 
-    def _origin_of(self, placement: Path) -> str | None:
-        return None if self._db is None else self._db.origin_of(placement)
-
-    def _placements_of(self, source: Path) -> list[str]:
-        return [] if self._db is None else self._db.placements_of(source)
-
     def _new_companion_record(
         self,
         path: Path,
@@ -474,7 +467,6 @@ class SortingSupportMixin:
         operation_id: str,
         planned_destinations: Mapping[str, Path],
         reserved_destinations: set[str],
-        primary_was_planned: bool,
         cancel_signal: Any,
         execution: OperationExecution | None,
     ) -> list[dict[str, Any]]:
@@ -500,8 +492,6 @@ class SortingSupportMixin:
                 would_be=Path(str(would_be)) if would_be else None,
                 source_root=source_root,
                 destination_root=dest_root,
-                origin_of=self._origin_of,
-                placements_of=self._placements_of,
             )
         for member in unit.companions:
             companion = self._new_companion_record(
@@ -513,32 +503,12 @@ class SortingSupportMixin:
                 source_root,
             )
             records.append(companion)
-            repair = (
-                planned_destinations.get(str(member.path))
-                if coverage and not primary_was_planned
-                else None
-            )
-            missing = coverage.get(member.path)
-            if dry_run and repair is None and missing is not None and missing.state == "missing":
-                # Without a plan this is the first to decide it, just like the preview.
-                key = reservation_key(missing.path)
-                if key in reserved_destinations:
-                    coverage[member.path] = replace(missing, state="conflict")
-                else:
-                    reserved_destinations.add(key)
-                    repair = missing.path
-            if repair is None and primary["status"] in {"already_in_destination", "kept_in_place"}:
+            if primary["status"] in {"already_in_destination", "kept_in_place"}:
                 covered = coverage.get(member.path)
                 companion["status"] = "kept_in_place"
                 if covered is not None and covered.state != "covered":
                     companion.update(
-                        status="companion_left_in_place",
-                        error_message=(
-                            "The main file is already in the library but this companion is "
-                            "not; preview again to add it."
-                            if covered.state == "missing"
-                            else covered.explanation
-                        ),
+                        status="companion_left_in_place", error_message=covered.explanation
                     )
                 continue
             if config.companion_handling == "leave_in_place":
@@ -547,7 +517,7 @@ class SortingSupportMixin:
                     error_message="Companion intentionally left in source; unit split.",
                 )
                 continue
-            if (not can_place and repair is None) or cancel_signal.is_set():
+            if not can_place or cancel_signal.is_set():
                 companion.update(
                     status="incomplete_unit",
                     error_message=(
@@ -559,11 +529,9 @@ class SortingSupportMixin:
                 can_place = False
                 continue
 
-            destination = repair or companion_destination(
+            destination = companion_destination(
                 Path(str(primary_destination)), member.path, unit.primary
             )
-            if repair is not None:
-                companion["action"] = "copy"
             companion["dest_path"] = str(destination)
             companion["would_be_destination"] = str(destination)
             if dry_run:
@@ -573,11 +541,10 @@ class SortingSupportMixin:
                 placement = self._place(
                     member.path,
                     destination,
-                    kind="copy" if repair is not None or config.copy_instead_of_move else "move",
+                    kind="copy" if config.copy_instead_of_move else "move",
                     config=config,
                     execution=execution,
                     source_root=source_root,
-                    move=False if repair is not None else None,
                     unit_id=unit.unit_id,
                     companion_role=member.companion_role,
                     unit_primary_path=str(unit.primary),

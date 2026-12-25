@@ -1264,9 +1264,6 @@ def build_impact(
     """
     quarantines = [action for action in actions if action.kind == "quarantine"]
     primaries = [action for action in actions if action.companion_role is None]
-    companion_only = set(_unit_primaries(actions)) - {
-        action.source_path if action.unit_id is not None else None for action in primaries
-    }
     sorted_files = [action for action in primaries if action.disposition == "sort"]
     converted = [
         action
@@ -1278,9 +1275,8 @@ def build_impact(
     return FrozenSortImpact(
         # A count of reviewed primary files the run will act on, not a flag.
         # Companions are separate actions but remain part of their primary's
-        # group, so preflight must not count them twice. A companion added to an
-        # already sorted unit has no primary action and counts for itself.
-        actionable_groups=len(primaries) + len(companion_only),
+        # group, so preflight must not count them twice.
+        actionable_groups=len(primaries),
         copy_count=sum(action.kind == "copy" for action in actions),
         move_count=sum(action.kind == "move" for action in actions),
         quarantine_count=len(quarantines),
@@ -1415,9 +1411,7 @@ def build_frozen_sort_plan(
             if companion.get("status") == "left_in_place":
                 companions_left += 1
                 continue
-            # Completing an already sorted unit always copies: its main file
-            # stays in the source, and moving only the companion would split it.
-            copies_companion = config.copy_instead_of_move or bool(companion.get("repair"))
+            copies_companion = config.copy_instead_of_move
             companion_source = companion.get("source")
             companion_destination = companion.get("destination")
             if not companion_source or not companion_destination:

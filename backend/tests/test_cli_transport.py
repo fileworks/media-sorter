@@ -394,7 +394,7 @@ class TestSmallCommands(_FakeBackend):
     def test_the_preview_names_every_companion(self, move: bool) -> None:
         companions = [
             {"source": "/in/a.xmp", "destination": "/out/a.xmp"},
-            {"source": "/in/a.aae", "destination": "/out/a.aae", "repair": True},
+            {"source": "/in/a.aae", "destination": "/out/a.aae"},
             {"source": "/in/a.wav", "destination": None, "warning": "Another one is there."},
         ]
         item = {"source": "/in/a.jpg", "destination": "/out/a.jpg", "companions": companions}
@@ -406,7 +406,6 @@ class TestSmallCommands(_FakeBackend):
 
         assert "2 placed beside their main file, 1 stay" in output
         assert f"/out/a.xmp  ({'move' if move else 'copy'})" in output
-        assert "/out/a.aae  (added to the library, copy)" in output
         assert "with /in/a.wav" in output
         assert "Another one is there." in output
 
