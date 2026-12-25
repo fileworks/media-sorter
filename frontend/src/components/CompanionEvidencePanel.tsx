@@ -5,6 +5,7 @@ import {
   destinationText,
   plannedStatusLabel,
 } from "@/lib/evidenceLabels";
+import { unitWarningsAt } from "@/lib/mediaUnitLabels";
 import { getBasename } from "@/lib/pathUtils";
 import type { PreviewItem } from "@/types/api";
 
@@ -73,7 +74,7 @@ export function CompanionEvidencePanel({
                   })}
                 </p>
               ))}
-              {(item.unit_warnings ?? []).map((warning) => (
+              {unitWarningsAt(item, item.destination).map((warning) => (
                 <p key={warning} className="text-3xs text-warning">
                   {t("companionEvidence.warning", { warning })}
                 </p>

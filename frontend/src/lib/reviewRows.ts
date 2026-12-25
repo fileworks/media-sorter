@@ -24,6 +24,7 @@ import {
   type DuplicateDecisionState,
   type KeeperProposal,
 } from "@/lib/duplicateDecisions";
+import { unitWarningsAt } from "@/lib/mediaUnitLabels";
 import type { DuplicateGroup } from "@/lib/reviewWorkbench";
 import type { OutcomeProvenance, PreviewItem, PreviewResult } from "@/types/api";
 import type { ReviewedPlacement } from "@/services/api";
@@ -790,7 +791,7 @@ export function toReviewRows(
           ? { ...companion, destination: resolved?.destination ?? null }
           : companion;
       }),
-      unitWarnings: item.unit_warnings ?? [],
+      unitWarnings: unitWarningsAt(item, destination),
       protected: stack?.protected ?? false,
       provenance,
       stack,

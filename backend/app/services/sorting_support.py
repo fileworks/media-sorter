@@ -58,7 +58,7 @@ from app.services.destination import (
     rename_stem,
     reserve_destination,
 )
-from app.services.duplicate_service import DuplicateMatch, DuplicateRegistry
+from app.services.duplicate_service import DuplicateMatch, DuplicateRegistry, current_version
 from app.services.extraction_service import DateExtractionService
 from app.services.junk_filter import classify_junk
 from app.services.operation_execution import OperationExecution
@@ -271,11 +271,7 @@ def is_as_reviewed(
     if reviewed is None:
         return True
     try:
-        current = source_fingerprint(source)
-        if reviewed.source_fingerprint not in (None, current):
-            # Changed since that digest or before it; only the content now can tell.
-            content_sha256 = None
-        if matches_review(reviewed, current, content_sha256):
+        if matches_review(reviewed, source_fingerprint(source), content_sha256):
             return True
         # Only the change time may differ, and that alone says little.
         return (
@@ -305,6 +301,16 @@ def require_reviewed_content(
                 reason="source_changed",
                 source_path=str(path),
             )
+
+
+def require_compared_version(source: Path, match: DuplicateMatch) -> None:
+    """Refuse a match that was measured on an earlier version of the file."""
+    if match.source_version != current_version(source):
+        raise PlanAuthorizationError(
+            "A planned source changed after preview; generate preview again.",
+            reason="source_changed",
+            source_path=str(source),
+        )
 
 
 def require_keeper(

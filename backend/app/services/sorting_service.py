@@ -96,6 +96,7 @@ from app.services.sorting_support import (
     operation_outcome,
     path_digest,
     planned_category,
+    require_compared_version,
     require_destination_not_vanished,
     require_keeper,
     require_reviewed_content,
@@ -1073,7 +1074,7 @@ class SortingService(SortingSupportMixin):
                     ):
                         # Identical verified content is already present. Report
                         # the skip, but do not manufacture another copy of it.
-                        require_reviewed_content(execution, file_path, match.content_sha256)
+                        require_compared_version(file_path, match)
                         record.update(
                             status="already_in_destination",
                             error_message=(

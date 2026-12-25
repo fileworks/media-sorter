@@ -139,29 +139,55 @@ def test_a_copy_that_changes_during_its_transfer_is_not_named_as_the_same_pictur
     assert record["duplicate_of"] is None
 
 
-def test_a_photo_replaced_while_it_is_compared_is_not_called_already_there(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def _replace_while_compared(
+    monkeypatch: pytest.MonkeyPatch, source: Path, replacement: bytes
 ) -> None:
-    library = Library(tmp_path)
-    source = photo(library.source / "a.jpg", 1)
-    copy(source, library.destination / "b.jpg")
-    photo(library.source / "other.jpg", 3)
+    """Another program rewrites ``source`` right after its content was read."""
     real = DuplicateService.compute_hash
 
     def replaced(path: Path, **kwargs: Any) -> str:
         digest = real(path, **kwargs)
         if path == source:
-            photo(source, 2)
+            path.write_bytes(replacement)
         return digest
 
+    monkeypatch.setattr(DuplicateService, "compute_hash", staticmethod(replaced))
+
+
+@pytest.mark.parametrize("case", ["replaced", "restored", "added"])
+def test_a_photo_that_changes_while_it_is_compared_is_not_called_already_there(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    library = Library(tmp_path)
+    known = photo(library.destination / "b.jpg", 1)
+    new = photo(tmp_path / "new.jpg", 2).read_bytes()
+    source = library.source / "a.jpg"
+    if case != "added":
+        source.write_bytes(known.read_bytes() if case == "replaced" else new)
+    photo(library.source / "other.jpg", 3)
     with library.running(library.config()):
         preview = library.preview()
-        assert statuses(preview)["a.jpg"] == "already_in_destination"
-        monkeypatch.setattr(DuplicateService, "compute_hash", staticmethod(replaced))
+        copy(known, source)
+        _replace_while_compared(monkeypatch, source, new)
         records = library.records(library.run(preview))
     record = records["source/a.jpg"]
-    assert (record["status"], record["duplicate_type"]) == ("blocked", None)
+    assert record["status"] == "blocked"
+    assert (record["duplicate_type"], record["duplicate_of"]) == (None, None)
+    assert source.read_bytes() == new
     assert records["source/other.jpg"]["status"] == "success"
+
+
+def test_preview_and_dry_run_do_not_call_a_replaced_photo_identical(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library = Library(tmp_path)
+    known = photo(library.destination / "b.jpg", 1)
+    source = copy(known, library.source / "a.jpg")
+    _replace_while_compared(monkeypatch, source, photo(tmp_path / "new.jpg", 2).read_bytes())
+    with library.running(library.config()):
+        assert statuses(library.preview()) == {"a.jpg": "sort"}
+        copy(known, source)
+        assert library.dry_run()["already_in_destination"] == 0
 
 
 def test_a_second_run_accepts_decisions_about_files_already_sorted(tmp_path: Path) -> None:

@@ -350,6 +350,37 @@ describe("toReviewRows", () => {
     });
   });
 
+  it("announces a conversion only for the photo that is converted", () => {
+    const warning =
+      "Companion contents are preserved; internal references are not rewritten after conversion.";
+    const shared = { unit_warnings: [warning, "Another note."] };
+    const items = result(
+      item({ source: "/in/a.jpg", destination: "/out/2024/a.webp", ...shared }),
+      item({
+        source: "/in/b.jpg",
+        status: "duplicate",
+        duplicate_of: "/in/a.jpg",
+        destination: "/out/_copies/a.jpg",
+        ...shared,
+      }),
+    );
+    const warnings = (rows: ReviewRow[]) => rows.map((row) => row.unitWarnings);
+    expect(warnings(toReviewRows(items))).toEqual([[warning, "Another note."], ["Another note."]]);
+
+    const [set] = planDuplicateSets(items.items);
+    const kept = new Map([[set.id, { kind: "keeper" as const, memberId: "/in/b.jpg" }]]);
+    const place = (source: string, destination: string, keeper: string | null) =>
+      ({ source, destination, keeper, disposition: keeper ? "quarantine" : "sort" }) as never;
+    const placements = [
+      place("/in/a.jpg", "/out/_copies/b.jpg", "/in/b.jpg"),
+      place("/in/b.jpg", "/out/2024/b.webp", null),
+    ];
+    expect(warnings(toReviewRows(items, [], kept, undefined, placements))).toEqual([
+      ["Another note."],
+      [warning, "Another note."],
+    ]);
+  });
+
   it("flags a pending duplicate check as informational, not as a duplicate", () => {
     const rows = toReviewRows(result(item({ duplicate_evaluation: "unknown" })));
 

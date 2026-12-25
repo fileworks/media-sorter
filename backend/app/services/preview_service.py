@@ -528,12 +528,12 @@ class PreviewService:
             companions: list[dict[str, Any]] = []
             conversion_warning = (
                 bool(unit.companions)
-                and item["status"] == "sort"
+                and bool(item["would_be_destination"])
                 and (
                     (config.convert_images and is_image(unit.primary))
                     or (config.convert_videos and is_video(unit.primary))
                 )
-                and Path(str(item["destination"])).suffix.casefold()
+                and Path(str(item["would_be_destination"])).suffix.casefold()
                 != normalized_suffix(unit.primary.suffix, config).casefold()
             )
             if conversion_warning:

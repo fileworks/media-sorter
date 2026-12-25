@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from app.core.config import Config
 from app.core.logging_config import get_logger
+from app.core.sort_plan import source_fingerprint
 from app.services.filesystem_service import image_dimensions, open_image
 from app.utils.ffmpeg_utils import extract_frame, probe_duration, sample_fractions
 from app.utils.media_utils import is_image, is_video
@@ -69,6 +70,16 @@ class DuplicateMatch:
     # What the matched destination file must hash to when it is not a byte copy
     # but the file an earlier run made from this content, such as a conversion.
     keeper_sha256: str | None = None
+    # The version of the file all of this was measured on.
+    source_version: str | None = None
+
+
+def current_version(path: Path) -> str | None:
+    """A token that changes when the file is replaced or rewritten."""
+    try:
+        return source_fingerprint(path)
+    except OSError:
+        return None
 
 
 @dataclass
@@ -256,7 +267,40 @@ class DuplicateService:
         each match is labelled via ``DuplicateMatch.scope`` so callers can route
         the two outcomes to different quarantine folders. Signatures are
         computed once and shared across both checks.
+
+        A file that is replaced meanwhile matches nothing: what was measured is
+        not what lies there now.
         """
+        version = current_version(file_path)
+        match = self._compare(
+            file_path,
+            version,
+            registry,
+            exact=exact,
+            perceptual=perceptual,
+            threshold=threshold,
+            sample_video=sample_video,
+            destination_registry=destination_registry,
+            cancel_token=cancel_token,
+        )
+        if match.is_duplicate and current_version(file_path) != version:
+            return DuplicateMatch(False)
+        match.source_version = version
+        return match
+
+    def _compare(
+        self,
+        file_path: Path,
+        version: str | None,
+        registry: DuplicateRegistry,
+        *,
+        exact: bool,
+        perceptual: bool,
+        threshold: int,
+        sample_video: bool,
+        destination_registry: DuplicateRegistry | None,
+        cancel_token: CancellationToken | None,
+    ) -> DuplicateMatch:
         self._check_cancelled(cancel_token)
         # 1. Exact SHA-256 (any file type): destination → this run.
         h: str | None = None
@@ -265,6 +309,9 @@ class DuplicateService:
                 h = self.compute_hash(file_path, cancel_token=cancel_token)
             except OSError as exc:
                 logger.warning("Could not hash file", path=str(file_path), error=str(exc))
+                return DuplicateMatch(False)
+            if current_version(file_path) != version:
+                # Registering this digest would call another file its copy.
                 return DuplicateMatch(False)
             if destination_registry is not None:
                 already_there = destination_registry.find_exact(h)
