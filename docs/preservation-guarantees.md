@@ -183,6 +183,12 @@ open for writing is noticed until the old version is gone, on drives that suppor
 macOS, Linux and exFAT offer no such lock: what a program writes into the already open file
 during the last comparison is lost. Do not edit photos in a library that is being processed.
 
+A comparison ("already in destination", "looks like") describes the files as they were when
+they were read. Its result is dropped when size, file ID or times show that a file changed
+since then. Two versions with the same size and times cannot be told apart that way, so do not
+edit photos while a run compares them. The comparison itself never removes an original: a file
+reported as already there stays in the source.
+
 Optimization, which would replace files under a quality promise, additionally requires a
 per-format **validation contract** that has passed curated fixtures. No format has passed
 yet, so optimization cannot run at all today — see [`optimization-contracts.md`](optimization-contracts.md) for what each contract will
