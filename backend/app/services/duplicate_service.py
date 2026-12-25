@@ -779,7 +779,8 @@ def destination_keeper_still_holds(keeper: Path, expected_sha256: str | None) ->
     try:
         if keeper.is_symlink() or not keeper.is_file():
             return False
+        version = source_fingerprint(keeper)
         digest, _size = stream_sha256(keeper)
+        return bool(digest == expected_sha256) and version == source_fingerprint(keeper)
     except OSError:
         return False
-    return bool(digest == expected_sha256)

@@ -23,6 +23,7 @@ from app.core.destination_paths import (
 )
 from app.core.paths import path_identity_key
 from app.core.root_guard import is_within
+from app.core.sort_plan import source_fingerprint
 from app.services.verified_transfer import stream_sha256
 from app.utils.change_time import change_time_ns, is_settled
 
@@ -180,12 +181,7 @@ def known_placement(source: Path, planned: Path, companions: Sequence[Path] = ()
 
 
 def _same_remembered(left: Path, right: Path) -> bool:
-    try:
-        if left.stat().st_size != right.stat().st_size:
-            return False
-        return _digest(left) == _digest(right)
-    except (OSError, ValueError):
-        return False
+    return _same(left, right, _digest)
 
 
 def _digest(path: Path) -> str:
@@ -203,10 +199,19 @@ def _remembered_digest(path: Path, _size: int, _modified: int, _changed: int) ->
 
 def same_content(left: Path, right: Path) -> bool:
     """Byte identity; an unreadable file is never identical to anything."""
+    return _same(left, right, lambda path: stream_sha256(path)[0])
+
+
+def _same(left: Path, right: Path, digest: Callable[[Path], str]) -> bool:
     try:
         if left.stat().st_size != right.stat().st_size:
             return False
-        return stream_sha256(left)[0] == stream_sha256(right)[0]
+        before = source_fingerprint(left), source_fingerprint(right)
+        # A file replaced while the other one was read is not what was compared.
+        return digest(left) == digest(right) and before == (
+            source_fingerprint(left),
+            source_fingerprint(right),
+        )
     except (OSError, ValueError):
         return False
 

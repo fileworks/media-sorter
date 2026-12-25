@@ -12,9 +12,9 @@ import pytest
 
 from app.api.routes import sorting
 from app.core import sort_plan
-from app.services import companion_coverage
+from app.services import companion_coverage, duplicate_service
 from app.services.companion_coverage import known_placement
-from app.services.duplicate_service import DuplicateService
+from app.services.duplicate_service import DuplicateService, destination_keeper_still_holds
 from app.services.verified_transfer import execute_transfer, stream_sha256
 from tests.library_scenario import Library, copy, photo, similar, statuses
 
@@ -175,6 +175,36 @@ def test_a_photo_that_changes_while_it_is_compared_is_not_called_already_there(
     assert (record["duplicate_type"], record["duplicate_of"]) == (None, None)
     assert source.read_bytes() == new
     assert records["source/other.jpg"]["status"] == "success"
+
+
+@pytest.mark.parametrize("replaced", ["left", "right"])
+def test_files_that_change_while_they_are_compared_are_not_the_same(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, replaced: str
+) -> None:
+    """Every other claim that a file is already there rests on these comparisons."""
+    left = photo(tmp_path / "left.jpg", 1)
+    right = copy(left, tmp_path / "right.jpg")
+    original = copy(left, tmp_path / "original.jpg")
+    new = photo(tmp_path / "new.jpg", 2).read_bytes()
+    digest = stream_sha256(left)[0]
+    assert companion_coverage.same_content(left, right)
+    assert known_placement(left, right) == right
+    assert destination_keeper_still_holds(right, digest)
+
+    def rewriting(path: Path, *args: Any, **kwargs: Any) -> tuple[str, int]:
+        measured = stream_sha256(path, *args, **kwargs)
+        if path.stem == replaced:
+            path.write_bytes(new)
+        return measured
+
+    for module in (companion_coverage, duplicate_service):
+        monkeypatch.setattr(module, "stream_sha256", rewriting)
+    for compare in (companion_coverage.same_content, known_placement):
+        copy(original, left)
+        copy(original, right)
+        assert not compare(left, right)
+    copy(original, right)
+    assert destination_keeper_still_holds(right, digest) is (replaced == "left")
 
 
 def test_preview_and_dry_run_do_not_call_a_replaced_photo_identical(
