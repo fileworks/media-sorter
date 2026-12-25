@@ -756,8 +756,6 @@ class SortingService(SortingSupportMixin):
                 config=config,
                 dry_run=dry_run,
                 operation_id=operation_id,
-                planned_destinations=planned_destinations,
-                reserved_destinations=reserved_destinations,
                 cancel_signal=cancel_signal,
                 execution=execution,
             ),

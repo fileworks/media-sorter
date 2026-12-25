@@ -465,8 +465,6 @@ class SortingSupportMixin:
         config: Config,
         dry_run: bool,
         operation_id: str,
-        planned_destinations: Mapping[str, Path],
-        reserved_destinations: set[str],
         cancel_signal: Any,
         execution: OperationExecution | None,
     ) -> list[dict[str, Any]]:
