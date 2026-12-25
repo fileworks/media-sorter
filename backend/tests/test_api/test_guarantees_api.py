@@ -71,6 +71,11 @@ def _fill(library: Library, reference: Path) -> None:
     piexif.insert(piexif.dump(exif), str(captioned))
     (source / "IMG_1.xmp").write_text("<x:xmpmeta xmlns:x='adobe:ns:meta/'/>", "utf8")
     copy(captioned, source / "sub" / "IMG_1 copy.jpeg")
+    # One photo in two folders, each with edits of its own.
+    twin = photo(source / "20240316_120000.jpg", 9)
+    copy(twin, source / "sub" / twin.name)
+    for number, folder in enumerate((source, source / "sub")):
+        (folder / "20240316_120000.xmp").write_text(f"edits {number}", "utf8")
     similar(photo(source / "IMG_2.jpg", 2), source / "sub" / "IMG_2.jpg")
     known = photo(source / "IMG_3.jpg", 3)
     copy(known, reference / f"{PRIVATE_NAME}.jpg")
@@ -260,6 +265,7 @@ def check(root: Path, chosen: frozenset[str]) -> None:
         if "no_duplicate_check" not in chosen:
             tried = _totals(library.dry_run())
             assert tried == _totals(library.run(again))
+            assert tried["uncovered_companions"] == 0
             added = {str(path) for path in _digests(library.destination) if path not in now}
             assert {name for name in added if not name.startswith(".")} == set()
 

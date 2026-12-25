@@ -233,27 +233,28 @@ class DatabaseManager:
 
     def origin_of(self, placement: Path) -> str | None:
         """The source file the last recorded run put at *placement*, if one did."""
-        return self._last_recorded(
+        found = self._recorded(
             "SELECT source_path FROM file_operations "
             "WHERE dest_path = ? ORDER BY timestamp DESC, rowid DESC LIMIT 1",
             placement,
         )
+        return found[0] if found else None
 
-    def placement_of(self, source: Path) -> str | None:
-        """Where the last recorded run that placed *source* put it, if one did."""
-        return self._last_recorded(
+    def placements_of(self, source: Path) -> list[str]:
+        """Where recorded runs put *source*, the latest first and each place once."""
+        found = self._recorded(
             "SELECT dest_path FROM file_operations WHERE source_path = ? "
-            "AND dest_path IS NOT NULL ORDER BY timestamp DESC, rowid DESC LIMIT 1",
+            "AND dest_path IS NOT NULL ORDER BY timestamp DESC, rowid DESC",
             source,
         )
+        return list(dict.fromkeys(found))
 
-    def _last_recorded(self, query: str, path: Path) -> str | None:
+    def _recorded(self, query: str, path: Path) -> list[str]:
         try:
             with self._connect() as conn:
-                row = conn.execute(query, (str(path),)).fetchone()
+                return [str(row[0]) for row in conn.execute(query, (str(path),))]
         except sqlite3.Error:
-            return None
-        return None if row is None else str(row[0])
+            return []
 
     def _apply_migration(self, conn: sqlite3.Connection, target_version: int) -> None:
         migrations = {

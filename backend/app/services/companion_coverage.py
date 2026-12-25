@@ -66,58 +66,61 @@ def companion_coverage(
     source_root: Path,
     destination_root: Path,
     origin_of: Callable[[Path], str | None] = lambda _placement: None,
-    placement_of: Callable[[Path], str | None] = lambda _source: None,
+    placements_of: Callable[[Path], Sequence[str]] = lambda _source: (),
 ) -> dict[Path, CompanionCoverage]:
     """Compare ``companions`` with the library copy ``found`` of their primary.
 
+    Identical photos can lie in several places, each with its own notes. So:
+
+    1. Companions that lie beside any of this photo's places are in the library.
+    2. One is added only beside the place a recorded run gave this very file, or,
+       without a record, where the names leave no other choice.
+    3. Otherwise it stays in the source, and the preview says so.
+
     ``origin_of`` names the file a recorded run put at a place in the library, and
-    ``placement_of`` the place where it put a file. Two folders can hold the same
-    photo under the same name, and the notes of one do not belong to the other.
-    Without a record the name alone decides, and the preview says so before anything
-    is added.
+    ``placements_of`` the places where runs put a file, the latest first.
     """
-    if not is_within(destination_root, found):
-        # A "Compare only" folder is never completed.
-        return _compare(primary, companions, found, own=False)
 
     def from_here(placement: Path) -> bool | None:
         origin = origin_of(placement)
         return None if origin is None else _is_same_place(Path(origin), primary)
 
-    def from_elsewhere(placement: Path) -> bool:
-        return from_here(placement) is False
+    recorded = [
+        place
+        for place in map(Path, placements_of(primary))
+        if is_within(destination_root, place) and place.is_file()
+    ]
+    inside = is_within(destination_root, found)
+    if inside and would_be is not None and found != would_be and same_content(found, would_be):
+        # Several identical files exist; this unit's own name is the better witness.
+        found = would_be
+    set_aside = _earlier_copies(primary, found, source_root, destination_root) if inside else []
 
-    # Several files can hold what ``found`` holds. Where a run put this very file is
-    # the best witness, and this unit's own name the second best.
-    recorded = placement_of(primary)
-    for better in (Path(recorded) if recorded else None, would_be):
-        if better == found:
-            break
-        if (
-            better is not None
-            and is_within(destination_root, better)
-            and same_content(found, better)
-        ):
-            found = better
-            break
-    if (
-        # The index never offers a set-aside copy. A match among them was looked
-        # up under this unit's own name.
-        is_within(destination_root / CONTEXTUAL_COPY_FOLDER, found)
-        or from_here(found)
-        or is_own_placement(primary, companions, found, would_be)
-    ):
-        compared = _compare(primary, companions, found, own=True)
-        if any(item.state == "missing" for item in compared.values()) and from_elsewhere(found):
-            return _compare(primary, companions, found, own=False)
-        return compared
-    set_aside = _earlier_copies(primary, found, source_root, destination_root)
-    for placement in (found, *set_aside):
-        compared = _compare(primary, companions, placement, own=False)
+    for place in (found, *recorded, *set_aside):
+        compared = _compare(primary, companions, place, own=False)
         if all(item.state == "covered" for item in compared.values()):
             return compared
-    if len(set_aside) == 1 and not from_elsewhere(set_aside[0]):
-        return _compare(primary, companions, set_aside[0], own=True)
+    if not inside:
+        # A "Compare only" folder is never completed.
+        return _compare(primary, companions, found, own=False)
+
+    for place in recorded:
+        if from_here(place) and (same_content(place, primary) or same_content(place, found)):
+            return _compare(primary, companions, place, own=True)
+    others = [place for place in set_aside if place != found]
+    if is_within(destination_root / CONTEXTUAL_COPY_FOLDER, found) or is_own_placement(
+        # The index never offers a set-aside copy. A match among them was looked
+        # up under this unit's own name.
+        primary,
+        companions,
+        found,
+        would_be,
+    ):
+        candidates = [found, *others]
+    else:
+        candidates = others
+    if len(candidates) == 1 and from_here(candidates[0]) is not False:
+        return _compare(primary, companions, candidates[0], own=True)
     return _compare(primary, companions, found, own=False)
 
 

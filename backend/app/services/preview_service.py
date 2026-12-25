@@ -176,11 +176,11 @@ class PreviewService:
         plan_store: PlanStore | None = None,
         ai_tagging_service: AITaggingService | None = None,
         origin_of: Callable[[Path], str | None] = lambda _placement: None,
-        placement_of: Callable[[Path], str | None] = lambda _source: None,
+        placements_of: Callable[[Path], Sequence[str]] = lambda _source: (),
     ) -> None:
         self._fs = filesystem_service
         self._origin_of = origin_of
-        self._placement_of = placement_of
+        self._placements_of = placements_of
         self._ai = ai_tagging_service
         self._extraction = extraction_service
         self._rules = rule_engine_service
@@ -552,7 +552,7 @@ class PreviewService:
                     source_root=root_of.get(unit.primary, source_root),
                     destination_root=dest_root,
                     origin_of=self._origin_of,
-                    placement_of=self._placement_of,
+                    placements_of=self._placements_of,
                 )
             for member in unit.companions:
                 destination: str | None = None

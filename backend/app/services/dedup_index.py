@@ -68,18 +68,25 @@ logger = get_logger(__name__)
 DEFAULT_INDEX_FILENAME = ".mediasort-dedup-index.sqlite3"
 # Earlier indexes also list files of other folders. They are built anew.
 _INDEX_VERSION = 4
-_OWN_TABLES = {"files", "derived", "made_files", "sqlite_stat1"}
-# Name, type and whether a value is required, as every release has created them.
-_OWN_COLUMNS = {
-    ("path", "TEXT", 0),
-    ("size", "INTEGER", 1),
-    ("mtime", "REAL", 1),
-    ("sha256", "TEXT", 1),
-    ("phash", "TEXT", 0),
-    ("mean_rgb", "TEXT", 0),
-    ("video_frames", "TEXT", 0),
-    ("kind", "TEXT", 1),
-    ("indexed_at", "TEXT", 1),
+# Name, type and whether a value is required, for every table a build has created.
+_OWN_TABLES = {
+    "files": {
+        ("path", "TEXT", 0),
+        ("size", "INTEGER", 1),
+        ("mtime", "REAL", 1),
+        ("sha256", "TEXT", 1),
+        ("phash", "TEXT", 0),
+        ("mean_rgb", "TEXT", 0),
+        ("video_frames", "TEXT", 0),
+        ("kind", "TEXT", 1),
+        ("indexed_at", "TEXT", 1),
+    },
+    "derived": {("source_sha256", "TEXT", 1), ("path", "TEXT", 1), ("result_sha256", "TEXT", 1)},
+    "made_files": {
+        ("source_sha256", "TEXT", 1),
+        ("result_sha256", "TEXT", 1),
+        ("wanted_suffix", "TEXT", 1),
+    },
 }
 _LATER_COLUMN = ("changed", "INTEGER", 0)
 
@@ -286,15 +293,25 @@ class DedupIndex:
             uri = f"file://{'' if place.startswith('/') else '/'}{place}?mode={mode}"
             with closing(sqlite3.connect(uri, uri=True)) as conn:
                 present = set(conn.execute("SELECT type, name FROM sqlite_master"))
-                columns = {tuple(row[1:4]) for row in conn.execute("PRAGMA table_info(files)")}
                 version = conn.execute("PRAGMA user_version").fetchone()[0]
                 program = conn.execute("PRAGMA application_id").fetchone()[0]
-            tables = {name for kind, name in present if kind == "table"}
+                tables = {
+                    name: {tuple(row[1:4]) for row in conn.execute(f'PRAGMA table_info("{name}")')}
+                    for kind, name in present
+                    if kind == "table" and name in _OWN_TABLES
+                }
+            foreign = {name for kind, name in present if kind == "table"} - {
+                *_OWN_TABLES,
+                "sqlite_stat1",
+            }
             own = (
                 0 <= version <= _INDEX_VERSION
                 and program == 0
-                and tables <= _OWN_TABLES
-                and (not present or columns - {_LATER_COLUMN} == _OWN_COLUMNS)
+                and not foreign
+                and (not present or "files" in tables)
+                and all(
+                    cols - {_LATER_COLUMN} == _OWN_TABLES[name] for name, cols in tables.items()
+                )
             )
         except sqlite3.DatabaseError as exc:
             if isinstance(exc, sqlite3.OperationalError):

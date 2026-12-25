@@ -295,7 +295,10 @@ def test_an_interrupted_renewal_continues(tmp_path: Path, steps: int) -> None:
     photo(folder / "a.jpg", 1)
     DedupIndex(index).refresh(folder, DuplicateService(), perceptual=False, sample_video=False)
     with closing(sqlite3.connect(index)) as connection:
-        connection.execute("CREATE TABLE derived (source_sha256 TEXT, path TEXT)")
+        connection.execute(
+            "CREATE TABLE derived (source_sha256 TEXT NOT NULL, path TEXT NOT NULL,"
+            " result_sha256 TEXT NOT NULL)"
+        )
         connection.execute("PRAGMA user_version = 0")
     script = (
         "import os, sqlite3, sys; from pathlib import Path; from app.services import dedup_index;"
@@ -316,7 +319,8 @@ def test_an_interrupted_renewal_continues(tmp_path: Path, steps: int) -> None:
 
 
 @pytest.mark.parametrize(
-    "sign", ["edits TEXT", "changed TEXT", "user_version = 9", "application_id = 1346916180"]
+    "sign",
+    ["edits TEXT", "changed TEXT", "table", "user_version = 9", "application_id = 1346916180"],
 )
 def test_a_database_that_only_resembles_an_index_is_left_alone(tmp_path: Path, sign: str) -> None:
     other = tmp_path / "photos.db"
@@ -326,6 +330,8 @@ def test_a_database_that_only_resembles_an_index_is_left_alone(tmp_path: Path, s
         if sign.endswith("TEXT"):
             connection.execute("ALTER TABLE files DROP COLUMN changed")
             connection.execute(f"ALTER TABLE files ADD COLUMN {sign}")
+        elif sign == "table":
+            connection.execute("CREATE TABLE derived (photo TEXT, edit TEXT)")
         else:
             connection.execute(f"PRAGMA {sign}")
         connection.execute("PRAGMA journal_mode=WAL")

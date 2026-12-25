@@ -393,8 +393,8 @@ class SortingSupportMixin:
     def _origin_of(self, placement: Path) -> str | None:
         return None if self._db is None else self._db.origin_of(placement)
 
-    def _placement_of(self, source: Path) -> str | None:
-        return None if self._db is None else self._db.placement_of(source)
+    def _placements_of(self, source: Path) -> list[str]:
+        return [] if self._db is None else self._db.placements_of(source)
 
     def _new_companion_record(
         self,
@@ -501,7 +501,7 @@ class SortingSupportMixin:
                 source_root=source_root,
                 destination_root=dest_root,
                 origin_of=self._origin_of,
-                placement_of=self._placement_of,
+                placements_of=self._placements_of,
             )
         for member in unit.companions:
             companion = self._new_companion_record(
