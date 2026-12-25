@@ -3,6 +3,26 @@
 All notable changes to MediaSorter are documented here.
 This file is generated from [Conventional Commits](https://www.conventionalcommits.org/) by release-it; do not edit it by hand.
 
+## [3.0.0](https://github.com/fileworks/media-sorter/compare/v2.0.0...v3.0.0) (2026-12-25)
+
+### ⚠ BREAKING CHANGES
+
+* API requests that change files answer 409 `recovery_in_progress` or `recovery_check_failed` until the check for an interrupted run has finished, and a malformed `plan_id` is refused.
+* On macOS and Linux a move between two drives is refused before the run with 409 `cross_volume_move`, and a move within one drive needs a file system with hard links. Copy works everywhere.
+* The command line's `sort start` without `--plan` creates a new plan, shows it and asks before running it; unattended use needs `--yes`. With `--watch` it exits with an error unless every file was handled.
+
+### Features
+
+* make runs safer, faster and easier to follow ([#167](https://github.com/fileworks/media-sorter/issues/167)) ([3ae6906](https://github.com/fileworks/media-sorter/commit/3ae690613c6f1b4d60c04355cad59dc20696b7d0))
+* **ui:** redesign the interface around review, clarity and one blue identity ([#165](https://github.com/fileworks/media-sorter/issues/165)) ([89ac65c](https://github.com/fileworks/media-sorter/commit/89ac65c0318c0a05627adc9e595e1cea9f7b72e7))
+
+### Bug Fixes
+
+* **deps:** refresh desktop dependencies and resolve audit findings ([#163](https://github.com/fileworks/media-sorter/issues/163)) ([e8037e6](https://github.com/fileworks/media-sorter/commit/e8037e6835b7add4afbf94bde940951c43c80764))
+* **deps:** update weekly tauri updates ([#153](https://github.com/fileworks/media-sorter/issues/153)) ([0e45241](https://github.com/fileworks/media-sorter/commit/0e45241608062971fc1757db1757cdc441dd2fb3))
+* harden file handling, recovery and duplicate decisions ([#164](https://github.com/fileworks/media-sorter/issues/164)) ([93f461b](https://github.com/fileworks/media-sorter/commit/93f461bf8ea2abe9fdf60265481daa0f3a0068e1))
+* keep existing tags and captions, and call only identical files identical ([#168](https://github.com/fileworks/media-sorter/issues/168)) ([c671fb7](https://github.com/fileworks/media-sorter/commit/c671fb702ab8b33e8854898d52d3fb66327b9f7f))
+
 ## [2.0.0](https://github.com/fileworks/media-sorter/compare/v1.1.0...v2.0.0) (2026-11-03)
 
 ### ⚠ BREAKING CHANGES
