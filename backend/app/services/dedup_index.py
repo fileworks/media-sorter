@@ -258,7 +258,7 @@ def comparison_registry(
             if stats.cancelled:
                 break
             index.load_registry(only=stats.seen, into=registry)
-            registry.unread += [issue.to_dict() for issue in stats.issues]
+            registry.unread |= {issue.path: issue.to_dict() for issue in stats.issues}
     return registry
 
 

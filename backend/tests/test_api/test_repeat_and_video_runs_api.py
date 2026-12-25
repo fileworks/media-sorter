@@ -310,6 +310,7 @@ def test_the_report_plans_every_raw_beside_its_jpeg_in_its_own_format(tmp_path: 
                 ),
             ]
             assert [Path(path).suffix for path in planned] == [".dng"] * 4
+            assert preview["stats"]["conversion_companion_warnings"] == 0
             for item in preview["items"]:
                 for key in ("provenance", "would_be_provenance"):
                     steps = (item.get(key) or {}).get("path", [])
@@ -322,7 +323,9 @@ def test_a_sidecar_stays_with_a_photo_that_cannot_be_converted(tmp_path: Path) -
     broken.write_bytes(b"\xff\xd8\xff\xe0 cut off")
     broken.with_name(f"{broken.name}.xmp").write_text("edits", "utf8")
     with library.running(library.config(**_converting(), copy_instead_of_move=False)):
-        records = library.records(library.run(library.preview()))
+        preview = library.preview()
+        assert preview["stats"]["conversion_companion_warnings"] == 1
+        records = library.records(library.run(preview))
     assert {record["status"] for record in records.values()} == {"success"}
     assert _library_files(library) == {
         "2024/20240310_120000.jpg",

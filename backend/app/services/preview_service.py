@@ -52,6 +52,7 @@ from app.services.destination import (
     companion_destination,
     copy_destination,
     destination_beside,
+    normalized_suffix,
     predicted_filename,
     quarantine_dir,
     reserve_destination,
@@ -374,8 +375,6 @@ class PreviewService:
                 cancel_event=task.cancel_event if task is not None else None,
                 task=task,
             )
-            issues += dest_registry.unread
-            stats.update(partial=bool(issues), issue_count=len(issues))
 
         if task is not None and task.cancel_token.is_set():
             return {
@@ -527,9 +526,15 @@ class PreviewService:
             unit = units[idx]
             unit_warnings: list[str] = []
             companions: list[dict[str, Any]] = []
-            conversion_warning = bool(unit.companions) and (
-                (config.convert_images and is_image(unit.primary))
-                or (config.convert_videos and is_video(unit.primary))
+            conversion_warning = (
+                bool(unit.companions)
+                and item["status"] == "sort"
+                and (
+                    (config.convert_images and is_image(unit.primary))
+                    or (config.convert_videos and is_video(unit.primary))
+                )
+                and Path(str(item["destination"])).suffix.casefold()
+                != normalized_suffix(unit.primary.suffix, config).casefold()
             )
             if conversion_warning:
                 unit_warnings.append(
@@ -631,6 +636,9 @@ class PreviewService:
                 task.update_progress(rank + 1, eta_seconds=eta)
 
         items: list[dict[str, Any]] = [it for it in slots if it is not None]
+        if dest_registry is not None:
+            issues += dest_registry.unread.values()
+            stats.update(partial=bool(issues), issue_count=len(issues))
 
         # Fill the persistent index the duplicate workbench reads. The plan
         # already knows which files are copies of each other, but Review's

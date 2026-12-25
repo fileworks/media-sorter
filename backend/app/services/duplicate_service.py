@@ -154,8 +154,8 @@ class DuplicateRegistry:
     result_suffix: Callable[[Path], str] | None = field(default=None, repr=False)
     #: Whether a path lies in a "Compare only" folder.
     in_reference: Callable[[str], bool] = field(default=lambda _path: False, repr=False)
-    #: Files and folders of the library that could not be compared.
-    unread: list[dict[str, Any]] = field(default_factory=list, repr=False)
+    #: Files and folders of the library that could not be compared, by path.
+    unread: dict[str, dict[str, Any]] = field(default_factory=dict, repr=False)
 
     def wants(self, source: Path, suffix: str) -> bool:
         """Whether this run would be asked for ``suffix`` as well."""
@@ -269,7 +269,7 @@ class DuplicateService:
             if destination_registry is not None:
                 already_there = destination_registry.find_exact(h)
                 if already_there is not None and not self._still_holds(
-                    already_there, h, cancel_token
+                    destination_registry, already_there, h, cancel_token
                 ):
                     already_there = None
                 made = destination_registry.derived.get(h, [])
@@ -287,7 +287,7 @@ class DuplicateService:
                     )
                 for path, keeper_sha256, wanted in made:
                     if not destination_registry.wants(file_path, wanted) or not self._still_holds(
-                        path, keeper_sha256, cancel_token
+                        destination_registry, path, keeper_sha256, cancel_token
                     ):
                         continue
                     return DuplicateMatch(
@@ -379,7 +379,13 @@ class DuplicateService:
             registry.exact[h] = str(file_path)
         return DuplicateMatch(False, content_sha256=h)
 
-    def _still_holds(self, path: str, sha256: str, cancel_token: CancellationToken | None) -> bool:
+    def _still_holds(
+        self,
+        registry: DuplicateRegistry,
+        path: str,
+        sha256: str,
+        cancel_token: CancellationToken | None,
+    ) -> bool:
         """Whether a library file still has the bytes the index remembers.
 
         The index recognises unchanged files by size and date, and it keeps rows
@@ -388,7 +394,14 @@ class DuplicateService:
         """
         try:
             return self.compute_hash(Path(path), cancel_token=cancel_token) == sha256
-        except OSError:
+        except FileNotFoundError:
+            return False
+        except OSError as exc:
+            registry.unread[path] = {
+                "path": path,
+                "error_class": type(exc).__name__,
+                "message": str(exc),
+            }
             return False
 
     def _match_and_label(

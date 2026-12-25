@@ -240,11 +240,11 @@ def note_match(record: dict[str, Any], match: DuplicateMatch) -> None:
     record["duplicate_of"] = match.original_path
 
 
-def note_unread(stats: dict[str, Any], registry: DuplicateRegistry) -> None:
+def note_unread(stats: dict[str, Any], registry: DuplicateRegistry | None) -> None:
     """A comparison that missed a file may have placed another copy of it."""
-    if registry.unread:
+    if registry is not None and registry.unread:
         stats["partial"] = True
-        stats["issues"] += registry.unread
+        stats["issues"] += registry.unread.values()
 
 
 #: Outcomes after which the kept file is safely somewhere a person can find it.
@@ -271,7 +271,11 @@ def is_as_reviewed(
     if reviewed is None:
         return True
     try:
-        if matches_review(reviewed, source_fingerprint(source), content_sha256):
+        current = source_fingerprint(source)
+        if reviewed.source_fingerprint not in (None, current):
+            # Changed since that digest or before it; only the content now can tell.
+            content_sha256 = None
+        if matches_review(reviewed, current, content_sha256):
             return True
         # Only the change time may differ, and that alone says little.
         return (

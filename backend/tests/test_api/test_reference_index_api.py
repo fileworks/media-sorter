@@ -263,6 +263,21 @@ def _in_use(path: Path) -> Iterator[None]:
             path.chmod(mode)
 
 
+def test_a_known_file_in_use_is_named_too(tmp_path: Path) -> None:
+    """The index remembers it, so only the comparison itself notices."""
+    library = Library(tmp_path)
+    held = photo(tmp_path / "compared" / "held.jpg", 1)
+    copy(held, library.source / "twin.jpg")
+    with library.running(library.config(references=[held.parent])):
+        library.run(library.preview())
+        with _in_use(held):
+            preview = library.preview()
+            result = library.run(preview)
+    assert [issue["path"] for issue in preview["issues"]] == [str(held)]
+    assert [issue["path"] for issue in result["issues"]] == [str(held)]
+    assert (result["outcome"], result["sorted"]) == ("completed_with_warnings", 1)
+
+
 @pytest.mark.parametrize("place", ["destination", "reference"])
 def test_one_file_in_use_does_not_keep_the_others_from_being_sorted(
     tmp_path: Path, place: str

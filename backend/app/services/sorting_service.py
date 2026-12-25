@@ -423,7 +423,6 @@ class SortingService(SortingSupportMixin):
                 cancel_event=cancel_signal,
                 task=rich_task,
             )
-            note_unread(stats, dest_registry)
 
         if cancel_signal.is_set():
             logger.info(
@@ -587,6 +586,7 @@ class SortingService(SortingSupportMixin):
             bytes_done += int(record.get("file_size") or 0)
             update_task(task, rank + 1, eta_seconds=eta, bytes_done=bytes_done)
 
+        note_unread(stats, dest_registry)
         # Drop any unprocessed slots (e.g. after a cancel); keep original order.
         file_records = [
             record
@@ -1073,6 +1073,7 @@ class SortingService(SortingSupportMixin):
                     ):
                         # Identical verified content is already present. Report
                         # the skip, but do not manufacture another copy of it.
+                        require_reviewed_content(execution, file_path, match.content_sha256)
                         record.update(
                             status="already_in_destination",
                             error_message=(

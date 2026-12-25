@@ -14,6 +14,7 @@ from app.api.routes import sorting
 from app.core import sort_plan
 from app.services import companion_coverage
 from app.services.companion_coverage import known_placement
+from app.services.duplicate_service import DuplicateService
 from app.services.verified_transfer import execute_transfer, stream_sha256
 from tests.library_scenario import Library, copy, photo, similar, statuses
 
@@ -136,6 +137,31 @@ def test_a_copy_that_changes_during_its_transfer_is_not_named_as_the_same_pictur
     assert twin.exists()
     assert (record["duplicate_type"], record["duplicate_similarity"]) == (None, None)
     assert record["duplicate_of"] is None
+
+
+def test_a_photo_replaced_while_it_is_compared_is_not_called_already_there(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library = Library(tmp_path)
+    source = photo(library.source / "a.jpg", 1)
+    copy(source, library.destination / "b.jpg")
+    photo(library.source / "other.jpg", 3)
+    real = DuplicateService.compute_hash
+
+    def replaced(path: Path, **kwargs: Any) -> str:
+        digest = real(path, **kwargs)
+        if path == source:
+            photo(source, 2)
+        return digest
+
+    with library.running(library.config()):
+        preview = library.preview()
+        assert statuses(preview)["a.jpg"] == "already_in_destination"
+        monkeypatch.setattr(DuplicateService, "compute_hash", staticmethod(replaced))
+        records = library.records(library.run(preview))
+    record = records["source/a.jpg"]
+    assert (record["status"], record["duplicate_type"]) == ("blocked", None)
+    assert records["source/other.jpg"]["status"] == "success"
 
 
 def test_a_second_run_accepts_decisions_about_files_already_sorted(tmp_path: Path) -> None:
