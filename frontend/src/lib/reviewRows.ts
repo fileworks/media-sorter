@@ -170,6 +170,26 @@ export function hasPlannedAction(item: PreviewItem): boolean {
   );
 }
 
+/** The review folder a path lies in, or null for a sorted file. */
+function reviewFolderOf(path: string): SetAsideCategory | null {
+  if (/(^|[/\\])_junk([/\\]|$)/.test(path)) return "junk";
+  if (/(^|[/\\])_undated([/\\]|$)/.test(path)) return "undated";
+  if (/(^|[/\\])_corrupted([/\\]|$)/.test(path)) return "corrupted";
+  return null;
+}
+
+/** What the reviewed plan does with a file, also with a copy that is now the one kept. */
+function placedStatus(item: PreviewItem, placement: ReviewedPlacement): PreviewItem["status"] {
+  if (placement.keeper) return "duplicate";
+  if (item.status !== "duplicate") return item.status;
+  const folder =
+    placement.disposition === "quarantine" ? reviewFolderOf(placement.destination) : null;
+  if (folder === "junk") return "junk";
+  if (folder === "corrupted") return "failed";
+  if (folder === "undated") return item.extracted_date === null ? "unknown_date" : "future_date";
+  return "sort";
+}
+
 /** The preview's files with the destinations the reviewed plan gives them. */
 export function placedItems(
   items: readonly PreviewItem[],
@@ -192,13 +212,7 @@ export function placedItems(
       companions,
       destination: placement?.destination ?? null,
       duplicate_of: placement?.keeper ?? null,
-      status: !placement
-        ? "keep_in_place"
-        : placement.keeper
-          ? "duplicate"
-          : item.status === "duplicate"
-            ? "sort"
-            : item.status,
+      status: placement ? placedStatus(item, placement) : "keep_in_place",
     };
   });
 }
@@ -358,19 +372,8 @@ function reasonOf(item: PreviewItem, stack: RowStack | null): RowReason {
 
 function setAsideCategoryOf(item: PreviewItem, stack: RowStack | null): SetAsideCategory | null {
   if (stack !== null && isOutstandingState(stack.decisionState) && !stack.hasBaseline) return null;
-  if (stack?.decisionKind === "keep_all") {
-    const own = item.would_be_destination ?? item.destination ?? "";
-    if (/(^|[/\\])_junk([/\\]|$)/.test(own)) return "junk";
-    if (/(^|[/\\])_undated([/\\]|$)/.test(own)) return "undated";
-    if (/(^|[/\\])_corrupted([/\\]|$)/.test(own)) return "corrupted";
-    return null;
-  }
-  if (stack?.isKeeper) {
-    const own = item.would_be_destination ?? item.destination ?? "";
-    if (/(^|[/\\])_junk([/\\]|$)/.test(own)) return "junk";
-    if (/(^|[/\\])_undated([/\\]|$)/.test(own)) return "undated";
-    if (/(^|[/\\])_corrupted([/\\]|$)/.test(own)) return "corrupted";
-    return null;
+  if (stack?.decisionKind === "keep_all" || stack?.isKeeper) {
+    return reviewFolderOf(item.would_be_destination ?? item.destination ?? "");
   }
   if (stack !== null && !stack.isKeeper) return "copy";
   if (item.status === "duplicate") return "copy";
@@ -781,13 +784,16 @@ export function toReviewRows(
     // Placed, and nothing to do: "only find duplicates" leaves a kept file alone.
     const staysPut = reviewed && placements !== undefined && placement === undefined;
     const base = distinct && item.status === "duplicate" ? "organize" : statusOf(item);
+    const ownPlace = placement && !placement.keeper ? placedStatus(item, placement) : null;
     const reasonItem = placement?.keeper
       ? { ...item, status: "duplicate" as const }
       : placement?.disposition === "sort"
         ? { ...item, status: "sort" as const, provenance: placement.provenance ?? undefined }
-        : staysPut
-          ? { ...item, status: "keep_in_place" as const }
-          : item;
+        : ownPlace !== null
+          ? { ...item, status: ownPlace }
+          : staysPut
+            ? { ...item, status: "keep_in_place" as const }
+            : item;
     return {
       source: item.source,
       name: basename(item.source),
@@ -801,11 +807,13 @@ export function toReviewRows(
           ? "duplicate"
           : placement?.disposition === "sort"
             ? "organize"
-            : staysPut
-              ? "keep_in_place"
-              : reviewed && !distinct && !stack?.isKeeper
-                ? "duplicate"
-                : base,
+            : ownPlace !== null
+              ? statusOf({ ...item, status: ownPlace })
+              : staysPut
+                ? "keep_in_place"
+                : reviewed && !distinct && !stack?.isKeeper
+                  ? "duplicate"
+                  : base,
       coveredBy: item.covered_by ?? null,
       coveredPath: item.status === "already_in_destination" ? (item.duplicate_of ?? null) : null,
       flags: flagsOf(item, provenance),

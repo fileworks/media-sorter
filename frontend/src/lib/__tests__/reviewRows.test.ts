@@ -350,6 +350,25 @@ describe("toReviewRows", () => {
     });
   });
 
+  it("says that a kept file is set aside when its own place is a review folder", () => {
+    const items = result(
+      item({ source: "/in/a.jpg" }),
+      item({ source: "/in/b.jpg", status: "duplicate", duplicate_of: "/in/a.jpg" }),
+    );
+    const [set] = planDuplicateSets(items.items);
+    const kept = new Map([[set.id, { kind: "keeper" as const, memberId: "/in/b.jpg" }]]);
+    const placements = [
+      {
+        source: "/in/b.jpg",
+        destination: "/out/_junk/b.jpg",
+        disposition: "quarantine",
+        keeper: null,
+      },
+    ] as never;
+    const row = toReviewRows(items, [], kept, undefined, placements)[1];
+    expect(row).toMatchObject({ status: "junk", reason: { key: "review.reason.junk" } });
+  });
+
   it("announces a conversion only for the photo that is converted", () => {
     const warning =
       "Companion contents are preserved; internal references are not rewritten after conversion.";

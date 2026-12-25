@@ -20,6 +20,7 @@ from app.services import companion_coverage
 from app.services.companion_coverage import COMPANION_NOT_THERE
 from app.services.dedup_index import DEFAULT_INDEX_FILENAME, DedupIndex, resolve_index_path
 from app.services.filesystem_service import TraversalIssue
+from app.services.repair_service import RepairService
 from app.services.sorting_service import SortingService
 from app.services.sorting_support import (
     DATE_NOT_CORRECTED,
@@ -103,29 +104,87 @@ def test_an_edited_converted_file_no_longer_stands_for_the_original(tmp_path: Pa
         assert set(statuses(library.preview()).values()) == {"sort"}
 
 
-@pytest.mark.parametrize("replaced", ["placed", "converted"])
-def test_a_file_that_took_the_place_of_the_result_is_not_remembered(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, replaced: str
-) -> None:
-    """Another program exchanges the library file while the run still works on it."""
-    library = Library(tmp_path)
-    photo(library.source / "a.jpg", 1)
-    other = photo(tmp_path / "other.jpg", 2)
-    step = "_publish_conversion" if replaced == "placed" else "_write_derived_tags"
-    real = getattr(SortingService, step)
+def _editing(**allowed: Any) -> dict[str, Any]:
+    profile = PreservationProfile(
+        mode="explicit_mutation", acknowledged_at=datetime.now(timezone.utc), **allowed
+    )
+    return {"preservation_profile": profile}
 
-    def exchanged(self: SortingService, dest: Path, *args: Any, **kwargs: Any) -> Any:
+
+def _damaged(path: Path, color: str) -> Path:
+    """A PNG with a wrong checksum, which a repair can write anew."""
+    Image.new("RGB", (64, 64), color).save(path)
+    data = bytearray(path.read_bytes())
+    data[data.index(b"IEND") - 5] ^= 0xFF
+    path.write_bytes(data)
+    os.utime(path, (1_700_000_000, 1_700_000_000))
+    return path
+
+
+@pytest.mark.parametrize("exchanged", [False, True])
+@pytest.mark.parametrize("change", ["convert", "convert, then tag", "tag", "date", "repair"])
+def test_only_what_the_run_made_of_a_photo_is_remembered_for_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str, exchanged: bool
+) -> None:
+    """Another program can put its own file there while the run still works on it."""
+    library = Library(tmp_path)
+    source, other = library.source / "20240310_120000.jpg", tmp_path / "other.jpg"
+    step: tuple[Any, str] = (SortingService, "_write_derived_tags")
+    if change == "repair":
+        source, other = source.with_suffix(".png"), other.with_suffix(".png")
+        _damaged(source, "red")
+        _damaged(other, "blue")
+        settings = {**_editing(allow_repair=True), "repair_enabled": True}
+        step = (RepairService, "repair_file")
+    else:
+        taken = "1970:01:01 00:00:00" if change == "date" else "2024:03:10 12:00:00"
+        photo(source, 1, date=taken)
+        photo(other, 2, date=taken)
+        settings = _converting()
+    if change == "convert":
+        step = (SortingService, "_publish_conversion")
+    elif change == "convert, then tag":
         with Image.open(other) as image:
-            image.save(dest)
+            other = other.with_suffix(".webp")
+            image.save(other)
+    elif change == "date":
+        settings = {**_editing(allow_embedded_metadata_edits=True), "override_metadata": True}
+        step = (SortingService, "_correct_date")
+    elif change == "tag":
+        rule = TagRule(
+            id="beach",
+            name="Beach",
+            condition=ExtensionCondition(type="extension", value="jpg"),
+            tag="Beach",
+        )
+        settings = {
+            **_editing(allow_embedded_metadata_edits=True),
+            "ai_tagging_enabled": True,
+            "embed_tags_in_files": True,
+            "rule_set": RuleSet(tag_rules=[rule]),
+        }
+    real = getattr(*step)
+    worked_on: list[Path] = []
+
+    def working(self: Any, dest: Path, *args: Any, **kwargs: Any) -> Any:
+        worked_on.append(dest)
+        if exchanged:
+            copy(other, dest)
         return real(self, dest, *args, **kwargs)
 
-    config = library.config(**_converting(), duplicate_perceptual_enabled=False)
-    with library.running(config):
+    with library.running(library.config(**settings, duplicate_perceptual_enabled=False)):
+        preview = library.preview()
         with monkeypatch.context() as patch:
-            patch.setattr(SortingService, step, exchanged)
-            library.run(library.preview())
-        assert _library_files(library)
-        assert set(statuses(library.preview()).values()) == {"sort"}
+            patch.setattr(*step, working)
+            library.run(preview)
+        assert len(worked_on) == 1
+        (made,) = _library_files(library)
+        assert (library.destination / made).read_bytes() not in (
+            source.read_bytes(),
+            b"" if change == "convert, then tag" else other.read_bytes(),
+        )
+        known = set(statuses(library.preview()).values()) == {"already_in_destination"}
+        assert known is not exchanged
 
 
 def test_a_look_alike_is_remembered_after_its_conversion(tmp_path: Path) -> None:
@@ -363,6 +422,18 @@ def test_a_sidecar_stays_with_a_photo_that_cannot_be_converted(tmp_path: Path) -
         "20240310_120000.webp.xmp",
     }
     assert not list(library.source.iterdir())
+
+
+@pytest.mark.parametrize("case", ["already there", "only reviewed"])
+def test_a_conversion_that_is_not_planned_is_not_counted(tmp_path: Path, case: str) -> None:
+    library = Library(tmp_path)
+    source = photo(library.source / "a.jpg", 1)
+    source.with_suffix(".xmp").write_text("edits", encoding="utf-8")
+    if case == "already there":
+        copy(source, library.destination / "2024" / "a.jpg")
+    config = library.config(**_converting(), sort=case == "already there")
+    with library.running(config):
+        assert library.preview()["stats"]["conversion_companion_warnings"] == 0
 
 
 def test_a_failed_conversion_does_not_meet_the_edits_of_another_photo(tmp_path: Path) -> None:

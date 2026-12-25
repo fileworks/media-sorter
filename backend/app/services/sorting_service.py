@@ -81,7 +81,7 @@ from app.services.quarantine import store_for_state_root
 from app.services.repair_service import RepairService
 from app.services.rule_engine_service import RuleEngineService
 from app.services.run_log import publish_file_lines
-from app.services.safe_rewrite import detach
+from app.services.safe_rewrite import after_rewrites, detach, track_rewrites
 from app.services.sorting_support import (
     MADE_FROM_SOURCE,
     NOT_CONVERTED,
@@ -1390,7 +1390,7 @@ class SortingService(SortingSupportMixin):
                 )
                 dest = placement.destination_path
                 made = record["content_sha256"] = result_sha256(placement)
-                repaired = False
+                rewrites = track_rewrites()
                 record["commit_method"] = placement.commit_method
                 record["source_safety"] = placement.source_safety
                 record["preservation_warnings"] = list(placement.warnings)
@@ -1512,7 +1512,7 @@ class SortingService(SortingSupportMixin):
                     is_valid, err = self._repair.validate_file(dest)
                     # The reviewed plan put the file here, so here it stays when it
                     # cannot be repaired: a second move would be one nobody has seen.
-                    if not is_valid and not (repaired := self._repair.repair_file(dest)):
+                    if not is_valid and not self._repair.repair_file(dest):
                         logger.warning("Damaged file kept as it is", path=str(dest), error=err)
                         note = NOT_REPAIRED
             else:
@@ -1524,7 +1524,8 @@ class SortingService(SortingSupportMixin):
             # requested date correction that was not possible is still said.
             record.update(status="success", dest_path=str(dest), error_message=note)
             if authorization.requested and config.remove_duplicates and not dry_run:
-                remember_derived_result(config, record, file_path, dest, made, repaired=repaired)
+                made = after_rewrites(made, rewrites)
+                remember_derived_result(config, record["content_sha256"], file_path, dest, made)
 
         except (DuplicateCheckCancelled, InferenceCancelled):
             record["status"] = "cancelled"

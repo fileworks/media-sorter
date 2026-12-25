@@ -6,6 +6,7 @@ import { renderHook, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { usePlanImpact, useReviewedItems } from "@/hooks/usePlanImpact";
+import { placedItems } from "@/lib/reviewRows";
 import { api, type ReviewedPlacement, type ReviewedSet } from "@/services/api";
 import type { PreviewItem, PreviewResult } from "@/types/api";
 
@@ -142,5 +143,31 @@ describe("useReviewedItems", () => {
       ["sort", "/out/2024/b.webp", "/out/2024/b.webp.xmp"],
       ["already_in_destination", null, "/out/old.xmp"],
     ]);
+  });
+
+  it.each([
+    ["_junk", "2024-01-01", "junk"],
+    ["_undated", null, "unknown_date"],
+    ["_undated", "2099-01-01", "future_date"],
+  ])("does not call a kept file in %s organized", (folder, extracted_date, status) => {
+    const [kept] = placedItems(
+      [
+        item("/b.jpg", {
+          status: "duplicate",
+          duplicate_of: "/a.jpg",
+          destination: "/out/_copies/b.jpg",
+          extracted_date,
+        }),
+      ],
+      [
+        {
+          source: "/b.jpg",
+          destination: `/out/${folder}/b.jpg`,
+          disposition: "quarantine",
+          keeper: null,
+        } as ReviewedPlacement,
+      ],
+    );
+    expect(kept).toMatchObject({ status, duplicate_of: null });
   });
 });
