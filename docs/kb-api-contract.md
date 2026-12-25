@@ -202,7 +202,7 @@ months that have a run, oldest first, or the days while every match is in one mo
 
 Each message is `{"timestamp", "level", "message", "context"}`. Two codes are written for
 people (`services/run_log.py`): `run.phase` (`phase`, `total`) and `run.file` (`status`,
-`source`, `destination`, `duplicate_of`, `error`), one per file. They name the user's own
+`source`, `destination`, `duplicate_of`, `covered_by`, `error`), one per file. They name the user's own
 files and therefore go to connected windows only, never into the log file.
 
 ## CORS & WebSocket Origins

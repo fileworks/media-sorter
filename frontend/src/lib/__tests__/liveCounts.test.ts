@@ -39,7 +39,7 @@ describe("where a file goes", () => {
         { destination: null, status: "already_there", coveredPath: "/o/2025/a.jpg" },
         t,
       ),
-    ).toBe("Stays in its folder. The same file is already at /o/2025/a.jpg");
+    ).toBe("Stays in its folder. It, or a file made from it, is already at /o/2025/a.jpg");
     expect(destinationText({ destination: null, status: "keep_in_place" }, t)).toBe(
       "Stays in its folder",
     );

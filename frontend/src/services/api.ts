@@ -1089,6 +1089,8 @@ export interface FileOperationRecord {
   duplicate_type?: "exact" | "perceptual" | "derived" | null;
   duplicate_similarity?: number | null;
   duplicate_of?: string | null;
+  /** For a file that is already there: whether only a compared folder has it. */
+  covered_by?: "reference" | "destination" | null;
   source_root?: string | null;
   would_be_destination?: string | null;
   /** Durable media-unit membership recorded by the executor. */

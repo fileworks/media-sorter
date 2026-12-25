@@ -34,7 +34,7 @@ function FileEntry({ line, destinationRoot }: { line: FileLine; destinationRoot:
   return (
     <>
       <span className="w-36 shrink-0">
-        <FileStatusBadge status={line.status} />
+        <FileStatusBadge status={line.status} coveredBy={line.coveredBy} />
       </span>
       <span className="min-w-0 flex-1">
         <span className="break-all font-medium text-foreground" title={line.source}>

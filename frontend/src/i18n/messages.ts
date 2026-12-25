@@ -278,8 +278,9 @@ export const en = {
   "review.reason.date.filesystem": "No capture date — placed by the file's modified date, {date}.",
   "review.reason.date.none": "Placed by {date}, from an unrecorded source.",
   "review.reason.date.other": "Placed by {date}.",
-  "review.destination.coveredAt": "Stays in its folder. The same file is already at {path}",
-  "review.destination.covered": "Stays in its folder. The same file is already there",
+  "review.destination.coveredAt":
+    "Stays in its folder. It, or a file made from it, is already at {path}",
+  "review.destination.covered": "Stays in its folder. It, or a file made from it, is already there",
   "review.destination.stays": "Stays in its folder",
   "review.destination.none": "Not decided yet",
   "review.setAside.copy": "copy",
@@ -621,6 +622,7 @@ export const en = {
   "report.status.corrupted": "Corrupted",
   "report.status.junk": "Junk",
   "report.status.inDestination": "Already in destination",
+  "report.status.inReference": "In “Compare only”",
   "report.status.keptInPlace": "Kept in place",
   "report.status.incompleteUnit": "Incomplete media set",
   "report.status.unmatchedCompanion": "Companion left unmatched",
@@ -641,7 +643,9 @@ export const en = {
   "report.outcome.completed.detail": "{changed} files done, nothing left open.",
   "report.outcome.completed_with_warnings": "Completed with warnings",
   "report.outcome.completed_with_warnings.detail":
-    "{changed} items changed and {attention} recorded items need attention. Review the details below.",
+    "{changed} items changed. {noted} files have a note, see the list below.",
+  "report.outcome.completed_with_warnings.unread.detail":
+    "{changed} items changed. Part of the input could not be read, so files may be missing.",
   "report.outcome.partial": "Partially completed",
   "report.outcome.partial.detail":
     "{changed} items changed, {attention} need attention, and {remaining} remain unprocessed.",
@@ -1720,7 +1724,7 @@ export const en = {
   "execute.step.organize": "Transfer & verify",
   "execute.organizeIncludes": "Conversion and tagging happen as part of this step, file by file.",
   "execute.timeLeft": "about {duration} left",
-  "execute.counts": "{done} of {total} files · {errors} errors",
+  "execute.counts": "{done} of {total} photos and videos · {errors} need attention",
   "execute.ofBytes": "{done} of {total}",
   "execute.cancelRun": "Cancel run",
   "execute.retry": "Try again",
@@ -1738,8 +1742,8 @@ export const en = {
   "execute.log.show.all": "Everything",
   "execute.log.show.problems": "Problems only",
   "execute.log.noMatch": "No line matches.",
-  "execute.log.sameAs": "same file as {path}",
-  "execute.log.files": "{count} files",
+  "execute.log.sameAs": "already at {path}",
+  "execute.log.files": "{count} photos and videos",
   "execute.log.started": "Run started",
   "execute.log.completed": "Run finished",
   "execute.log.completedWithWarnings": "Run finished with warnings",
@@ -2048,8 +2052,9 @@ export const de: Record<MessageKey, string> = {
   "review.reason.date.none": "Abgelegt nach {date}, Quelle nicht vermerkt.",
   "review.reason.date.other": "Abgelegt nach {date}.",
   "review.destination.coveredAt":
-    "Bleibt in seinem Ordner. Dieselbe Datei liegt schon unter {path}",
-  "review.destination.covered": "Bleibt in seinem Ordner. Dieselbe Datei ist schon vorhanden",
+    "Bleibt in seinem Ordner. Sie oder eine daraus erstellte Datei liegt schon unter {path}",
+  "review.destination.covered":
+    "Bleibt in seinem Ordner. Sie oder eine daraus erstellte Datei ist schon vorhanden",
   "review.destination.stays": "Bleibt in seinem Ordner",
   "review.destination.none": "Noch nicht entschieden",
   "review.setAside.copy": "Kopie",
@@ -2401,6 +2406,7 @@ export const de: Record<MessageKey, string> = {
   "report.status.corrupted": "Beschädigt",
   "report.status.junk": "Ausschuss",
   "report.status.inDestination": "Bereits im Ziel",
+  "report.status.inReference": "In „Nur vergleichen“",
   "report.status.keptInPlace": "Am Ort belassen",
   "report.status.incompleteUnit": "Unvollständiger Mediensatz",
   "report.status.unmatchedCompanion": "Begleitdatei ohne Zuordnung",
@@ -2421,7 +2427,9 @@ export const de: Record<MessageKey, string> = {
   "report.outcome.completed.detail": "{changed} Dateien erledigt, nichts ist offen geblieben.",
   "report.outcome.completed_with_warnings": "Mit Warnungen abgeschlossen",
   "report.outcome.completed_with_warnings.detail":
-    "{changed} Elemente geändert und {attention} erfasste Elemente benötigen Aufmerksamkeit. Details unten prüfen.",
+    "{changed} Elemente geändert. {noted} Dateien haben einen Hinweis, siehe Liste unten.",
+  "report.outcome.completed_with_warnings.unread.detail":
+    "{changed} Elemente geändert. Ein Teil der Quelle war nicht lesbar, es können Dateien fehlen.",
   "report.outcome.partial": "Teilweise abgeschlossen",
   "report.outcome.partial.detail":
     "{changed} Elemente geändert, {attention} benötigen Aufmerksamkeit und {remaining} wurden nicht verarbeitet.",
@@ -3529,7 +3537,7 @@ export const de: Record<MessageKey, string> = {
   "execute.organizeIncludes":
     "Umwandlung und Verschlagwortung passieren Datei für Datei in diesem Schritt.",
   "execute.timeLeft": "noch etwa {duration}",
-  "execute.counts": "{done} von {total} Dateien · {errors} Fehler",
+  "execute.counts": "{done} von {total} Fotos und Videos · Aufmerksamkeit nötig: {errors}",
   "execute.ofBytes": "{done} von {total}",
   "execute.cancelRun": "Durchlauf abbrechen",
   "execute.retry": "Erneut versuchen",
@@ -3549,8 +3557,8 @@ export const de: Record<MessageKey, string> = {
   "execute.log.show.all": "Alles",
   "execute.log.show.problems": "Nur Probleme",
   "execute.log.noMatch": "Keine Zeile passt dazu.",
-  "execute.log.sameAs": "gleiche Datei wie {path}",
-  "execute.log.files": "{count} Dateien",
+  "execute.log.sameAs": "liegt schon unter {path}",
+  "execute.log.files": "{count} Fotos und Videos",
   "execute.log.started": "Durchlauf gestartet",
   "execute.log.completed": "Durchlauf abgeschlossen",
   "execute.log.completedWithWarnings": "Durchlauf mit Warnungen abgeschlossen",

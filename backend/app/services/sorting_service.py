@@ -48,6 +48,7 @@ from app.services.conversion_service import (
 )
 from app.services.dedup_index import (
     comparison_registry,
+    covered_by,
     remember_derived_result,
     renew_old_index,
 )
@@ -555,7 +556,9 @@ class SortingService(SortingSupportMixin):
 
             status = record["status"]
             outcomes[str(units[idx].primary)] = status
-            count_outcome(stats, unit_records, references)
+            if status == "already_in_destination":
+                record["covered_by"] = covered_by(str(record["duplicate_of"]), references)
+            count_outcome(stats, unit_records)
 
             if execution is not None:
                 publish_file_lines(unit_records, rich_task)
@@ -632,10 +635,12 @@ class SortingService(SortingSupportMixin):
             self._count_unprocessed(unprocessed, stats)
             file_records.extend(unprocessed)
             publish_file_lines(unprocessed, rich_task)
-        # Every reported record is either changed, deliberately left alone, or
-        # needs attention. A cancellation leaves no record for work that never
-        # started, which makes this an honest remaining-work count.
-        stats["remaining"] = max(0, stats["total"] - len(file_records))
+        # A cancellation leaves no record for a unit that never started.
+        stats["remaining"] = sum(
+            1 + len(unit.companions)
+            for unit, done in zip(units, records, strict=True)
+            if done is None
+        )
         stats["unknown_size_count"] = self._unknown_size_count(file_records)
         stats["listed"] = dict(Counter(record["status"] for record in file_records))
 

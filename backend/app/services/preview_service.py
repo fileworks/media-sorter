@@ -44,7 +44,7 @@ from app.services.companion_coverage import (
 )
 from app.services.dedup_index import (
     comparison_registry,
-    is_covered_by,
+    covered_by,
 )
 from app.services.destination import (
     build_dest_dir,
@@ -509,9 +509,8 @@ class PreviewService:
             planned_items[str(item["source"])] = item
             item["covered_by"] = None
             if item["status"] == "already_in_destination" and item.get("duplicate_of"):
-                in_reference = is_covered_by(str(item["duplicate_of"]), reference_roots)
-                item["covered_by"] = "reference" if in_reference else "destination"
-                stats["will_skip_already_in_reference"] += int(in_reference)
+                item["covered_by"] = covered_by(str(item["duplicate_of"]), reference_roots)
+                stats["will_skip_already_in_reference"] += item["covered_by"] == "reference"
             unit = units[idx]
             unit_warnings: list[str] = []
             companions: list[dict[str, Any]] = []
@@ -532,11 +531,7 @@ class PreviewService:
                         reviewed_identity, member.path
                     )
             coverage: dict[Path, CompanionCoverage] = {}
-            if (
-                item["status"] == "already_in_destination"
-                and unit.companions
-                and config.companion_handling == "keep_with_primary"
-            ):
+            if item["status"] == "already_in_destination" and unit.companions:
                 coverage = await asyncio.to_thread(
                     companion_coverage,
                     unit.primary,
@@ -552,7 +547,8 @@ class PreviewService:
                 destination: str | None = None
                 status = "attached"
                 warning: str | None = None
-                if config.companion_handling == "leave_in_place":
+                # A unit is split only when its photo goes somewhere.
+                if config.companion_handling == "leave_in_place" and item.get("destination"):
                     status = "left_in_place"
                     warning = "This companion will remain in the source and the unit will split."
                     stats["companion_split_warnings"] += 1

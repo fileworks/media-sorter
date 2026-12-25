@@ -275,7 +275,7 @@ class TestLiveSortHandshake(_FakeBackend):
         result = self._invoke(client, "sort", "start", *args, answer=answer)
 
         assert result.exit_code == 0, result.output
-        assert "Total files:   3" in result.output
+        assert "Photos/videos: 3" in result.output
         client.start_sorting.assert_called_once_with(dry_run=False, plan_id="plan-abc")
 
     @pytest.mark.parametrize("answer", ["n\n", ""])

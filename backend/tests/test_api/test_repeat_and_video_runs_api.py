@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 from PIL import Image
 
+from app.background_tasks.task_manager import Task
 from app.core.integrity import OptimizationProfile, PreservationProfile
 from app.core.paths import resolve_app_paths
 from app.core.rules import ExtensionCondition, RuleSet, TagRule
@@ -342,6 +343,85 @@ def test_companions_left_by_choice_are_counted_wherever_their_photo_goes(
             photo(library.source / "a.jpg", 1)
     assert (library.source / "a.xmp").read_text("utf8") == "edits"
     assert not [name for name in library.placed() if name.endswith(".xmp")]
+
+
+@pytest.mark.parametrize("copy_files", [True, False])
+def test_a_cancelled_run_counts_every_file_it_did_not_reach(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, copy_files: bool
+) -> None:
+    library = Library(tmp_path)
+    for number in range(4):
+        photo(library.source / f"{number}.jpg", number).with_suffix(".xmp").write_text("edits")
+    (library.source / "alone.xmp").write_text("edits")
+
+    def cancel_after_two(task: Task, code: str) -> None:
+        if code == "file:2":
+            task.cancel()
+
+    with library.running(library.config(copy_instead_of_move=copy_files)):
+        preview = library.preview()
+        with monkeypatch.context() as patched:
+            patched.setattr(Task, "checkpoint", cancel_after_two)
+            started = library.client.post(
+                "/api/sorting/start", json={"plan_id": preview["plan_id"]}
+            ).json()
+            assert library._finished(f"/api/sorting/{started['task_id']}")["status"] == "cancelled"
+        run = library.client.get("/api/reports").json()["operations"][0]
+        assert (run["outcome"], run["remaining_files"]) == ("cancelled", 4)
+        library.run(library.preview())
+    assert len(library.placed()) == 8
+
+
+def test_a_photo_only_in_a_compared_folder_is_not_called_sorted(tmp_path: Path) -> None:
+    library = Library(tmp_path)
+    compared = tmp_path / "compared"
+    copy(photo(library.source / "a.jpg", 1), compared / "a.jpg")
+    copy(photo(library.source / "b.jpg", 2), library.destination / "b.jpg")
+    with library.running(library.config(references=[compared])):
+        records = library.records(library.run(library.preview()))
+    assert {name: record["covered_by"] for name, record in records.items()} == {
+        "source/a.jpg": "reference",
+        "source/b.jpg": "destination",
+    }
+
+
+@pytest.mark.parametrize("handling", ["leave_in_place", "keep_with_primary"])
+def test_a_side_file_beside_a_photo_that_stays_is_not_called_split(
+    tmp_path: Path, handling: str
+) -> None:
+    library = Library(tmp_path)
+    photo(library.source / "a.jpg", 1).with_suffix(".xmp").write_text("edits")
+    if handling == "keep_with_primary":
+        copy(library.source / "a.jpg", library.source / "b.jpg")
+    config = library.config(run_mode="deduplicate_only", companion_handling=handling)
+    with library.running(config):
+        preview = library.preview()
+        assert preview["impact"]["companions_left_in_place"] == 0
+        distinct = {
+            "keep": str(library.source / "a.jpg"),
+            "demote": [str(library.source / "b.jpg")],
+            "keep_all": True,
+        }
+        decisions = [distinct] if handling == "keep_with_primary" else []
+        reviewed = library.client.post(
+            "/api/sorting/impact",
+            json={"plan_id": preview["plan_id"], "reviewed_sets": decisions},
+        ).json()
+        assert reviewed["companions_left_in_place"] == 0, reviewed
+        result = library.run(preview, reviewed_sets=decisions)
+    assert (result["outcome"], result["uncovered_companions"]) == ("completed", 0)
+    assert library.placed() == set()
+
+
+def test_a_blocked_photo_and_its_side_file_are_both_counted(tmp_path: Path) -> None:
+    library = Library(tmp_path)
+    sidecar = photo(library.source / "a.jpg", 1).with_suffix(".xmp")
+    sidecar.write_text("edits")
+    with library.running(library.config()):
+        preview = library.preview()
+        sidecar.write_text("other edits")
+        result = library.run(preview)
+    assert (result["incomplete_units"], result["uncovered_companions"]) == (1, 1)
 
 
 def test_a_later_sidecar_stays_as_preview_and_dry_run_say(tmp_path: Path) -> None:

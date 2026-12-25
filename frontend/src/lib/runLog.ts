@@ -26,6 +26,7 @@ export interface FileLine {
   source: string;
   destination: string | null;
   duplicateOf: string | null;
+  coveredBy: "reference" | "destination" | null;
   error: string | null;
 }
 
@@ -42,6 +43,7 @@ export function fileLine(entry: LogEntry): FileLine | null {
     source,
     destination: text(entry.context?.destination),
     duplicateOf: text(entry.context?.duplicate_of),
+    coveredBy: text(entry.context?.covered_by) as FileLine["coveredBy"],
     error: text(entry.context?.error),
   };
 }

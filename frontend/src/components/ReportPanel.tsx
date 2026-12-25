@@ -42,7 +42,7 @@ import {
   type StatEntry,
 } from "@/lib/reportStats";
 import { recordNote } from "@/lib/runLog";
-import { attentionCount, partsOfFiles, reportParts, type RunPart } from "@/lib/runParts";
+import { notedCount, partsOfFiles, reportParts, type RunPart } from "@/lib/runParts";
 import { presentOutcome, type StatusTone } from "@/lib/statusPresentation";
 import type { FileOperationRecord, OperationOutcome, OperationReport } from "@/types/api";
 import { useI18n } from "@/i18n/I18nContext";
@@ -473,7 +473,7 @@ function FileTable({
                     </td>
                     <td className="px-3 py-1">
                       <div className="flex min-w-0 flex-wrap items-center gap-1">
-                        <FileStatusBadge status={f.status} />
+                        <FileStatusBadge status={f.status} coveredBy={f.covered_by} />
                         {f.duplicate_type === "perceptual" && (
                           <span className="tabular-nums text-muted-foreground">
                             {t("report.similarity", { percent: f.duplicate_similarity ?? 0 })}
@@ -693,6 +693,9 @@ export function ReportPanel({ report }: ReportPanelProps) {
           },
         ];
   const outcome = report.outcome ?? "unknown";
+  const noted = notedCount(summary, files);
+  const detail =
+    outcome === "completed_with_warnings" && noted === 0 ? `${outcome}.unread` : outcome;
   const tone = outcomeTone(outcome);
   const OutcomeIcon = tone.icon;
 
@@ -711,14 +714,15 @@ export function ReportPanel({ report }: ReportPanelProps) {
               {t(`report.outcome.${outcome}`)}
             </p>
             <p className="text-xs text-muted-foreground">
-              {t(`report.outcome.${outcome}.detail`, {
+              {t(`report.outcome.${detail}.detail`, {
                 changed: (
                   amount("sorted") +
                   amount("quarantined") +
                   amount("duplicates") -
                   untouched
                 ).toLocaleString(locale),
-                attention: attentionCount(summary, files).toLocaleString(locale),
+                attention: amount("attention").toLocaleString(locale),
+                noted: noted.toLocaleString(locale),
                 remaining: amount("remaining").toLocaleString(locale),
               })}
             </p>

@@ -68,21 +68,23 @@ export function reportParts(
 }
 
 /**
- * How many files to look at: what failed, and what made the run end with a warning.
- * A side file that stayed behind is listed as kept and a damaged photo as set aside.
+ * How many files made the run end with a warning: the ones that need attention, damaged
+ * photos that were set aside, and sorted files where something could not be done.
  */
-export function attentionCount(
+export function notedCount(
   summary: OperationReport["summary"],
   files: readonly { status: string; error_message: string | null }[],
 ): number {
-  const failed = reportParts(summary, files).find((part) => part.id === "attention")?.value ?? 0;
-  const warned = files.filter(
+  if (files.length === 0) {
+    const attention = reportParts(summary, files).find((part) => part.id === "attention");
+    return (attention?.value ?? 0) + summary.corrupted;
+  }
+  return files.filter(
     ({ status, error_message }) =>
+      reportTabForStatus(status) === "failed" ||
       status === "corrupted" ||
-      status === "companion_left_in_place" ||
       (status === "success" && error_message),
-  );
-  return failed + (files.length > 0 ? warned.length : summary.corrupted);
+  ).length;
 }
 
 /** The same parts while the run is going on, from the backend's tally per status. */

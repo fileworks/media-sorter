@@ -599,7 +599,6 @@ class FrozenSortPlan(BaseModel):
         anchors = {item.source_path: item for item in self.no_action_files}
         stays: list[PlannedNoAction] = []
         effective: list[ReviewedSet] = []
-        left_companions = 0
         followed_by = {
             source: reviewed.keep
             for reviewed in sets
@@ -619,9 +618,7 @@ class FrozenSortPlan(BaseModel):
             effective.append(reviewed)
             if reviewed.keep_all:
                 if self.unique_files_stay:
-                    before = len(draft.dropped)
                     left = _leave_unique_files(draft, group_indices)
-                    left_companions += len(draft.dropped) - before - len(left)
                     stays.extend(left)
                     anchors.update((item.source_path, item) for item in left)
                 _rewrite_distinct_set(
@@ -678,7 +675,6 @@ class FrozenSortPlan(BaseModel):
                 "reviewed_sets": tuple(effective),
                 "no_action_files": (*self.no_action_files, *stays, *draft.settled.values()),
                 "skip_count": self.skip_count + len(stays) + len(draft.settled),
-                "companions_left_in_place": self.companions_left_in_place + left_companions,
             }
         )
         return derived.model_copy(update={"impact": derived._impact()})

@@ -27,7 +27,7 @@ from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import quote
 
 from app.background_tasks.task_manager import CancellationToken
@@ -201,6 +201,11 @@ def _scope_rank(path: str, roots: Sequence[str] | None, excluded: Sequence[str])
 def is_covered_by(path: str, roots: Sequence[Path]) -> bool:
     """Whether an indexed file lies in one of ``roots``."""
     return _scope_rank(path, [_scope_key(root) for root in roots], ()) is not None
+
+
+def covered_by(path: str, references: Sequence[Path]) -> Literal["reference", "destination"]:
+    """Where the file that makes a transfer unnecessary lies."""
+    return "reference" if is_covered_by(path, references) else "destination"
 
 
 def comparison_registry(

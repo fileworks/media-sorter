@@ -24,10 +24,17 @@ export const REPORT_FILTER_TABS: readonly {
   { id: "sorted", statuses: ["success"] },
   { id: "quarantined", statuses: ["unknown_date", "future_date", "corrupted", "junk"] },
   { id: "duplicates", statuses: ["duplicate", "already_in_destination"] },
-  { id: "kept", statuses: ["kept_in_place", "companion_left_in_place"] },
+  { id: "kept", statuses: ["kept_in_place"] },
   {
     id: "failed",
-    statuses: ["failed", "incomplete_unit", "cancelled", "blocked", "unmatched_companion"],
+    statuses: [
+      "failed",
+      "incomplete_unit",
+      "cancelled",
+      "blocked",
+      "companion_left_in_place",
+      "unmatched_companion",
+    ],
   },
 ];
 

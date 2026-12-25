@@ -212,10 +212,30 @@ describe("filtering a report", () => {
       screen.getByText(
         translate("en", "report.outcome.completed_with_warnings.detail", {
           changed: "3",
-          attention: "3",
+          noted: "3",
         }),
       ),
     ).toBeTruthy();
+  });
+
+  it("says when only a compared folder has a photo, and what a warning without a note means", () => {
+    render(
+      <I18nProvider initialLocale="en">
+        <ReportPanel
+          report={{
+            ...REPORT,
+            outcome: "completed_with_warnings",
+            files: [
+              file("a.jpg", { status: "already_in_destination", covered_by: "reference" }),
+              file("b.jpg", { status: "already_in_destination", covered_by: "destination" }),
+            ],
+          }}
+        />
+      </I18nProvider>,
+    );
+    expect(screen.getAllByText(translate("en", "report.status.inReference"))).toHaveLength(1);
+    expect(screen.getAllByText(translate("en", "report.status.inDestination"))).toHaveLength(1);
+    expect(screen.getByText(/Part of the input could not be read/)).toBeTruthy();
   });
 
   const listed = () =>

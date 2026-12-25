@@ -48,7 +48,6 @@ from app.services.companion_coverage import (
     existing_placement,
     same_content,
 )
-from app.services.dedup_index import is_covered_by
 from app.services.destination import (
     build_dest_dir,
     companion_destination,
@@ -341,9 +340,7 @@ _OUTCOME_COUNTERS = {
 }
 
 
-def count_outcome(
-    stats: dict[str, Any], unit_records: Sequence[Mapping[str, Any]], references: Sequence[Path]
-) -> None:
+def count_outcome(stats: dict[str, Any], unit_records: Sequence[Mapping[str, Any]]) -> None:
     """Add one processed unit to the run's totals."""
     record = unit_records[0]
     status = record["status"]
@@ -351,9 +348,11 @@ def count_outcome(
     if status == "success":
         stats["sorted_with_note"] += record["error_message"] is not None
     if status == "already_in_destination":
-        stats["already_in_reference"] += int(is_covered_by(str(record["duplicate_of"]), references))
+        stats["already_in_reference"] += record["covered_by"] == "reference"
     stats["uncovered_companions"] += sum(
-        item["status"] == "companion_left_in_place" for item in unit_records
+        item["status"] == "companion_left_in_place"
+        or (item["status"] == "incomplete_unit" and Path(item["source_path"]).exists())
+        for item in unit_records[1:]
     )
     if any(item["status"] == "incomplete_unit" for item in unit_records):
         stats["incomplete_units"] += 1
@@ -478,10 +477,7 @@ class SortingSupportMixin:
             primary_destination
         )
         coverage: dict[Path, CompanionCoverage] = {}
-        if (
-            primary["status"] == "already_in_destination"
-            and config.companion_handling == "keep_with_primary"
-        ):
+        if primary["status"] == "already_in_destination":
             would_be = primary["would_be_destination"]
             coverage = companion_coverage(
                 unit.primary,
@@ -501,10 +497,7 @@ class SortingSupportMixin:
                 source_root,
             )
             records.append(companion)
-            left_by_choice = config.companion_handling == "leave_in_place"
-            if primary["status"] == "kept_in_place" or (
-                primary["status"] == "already_in_destination" and not left_by_choice
-            ):
+            if primary["status"] in {"already_in_destination", "kept_in_place"}:
                 covered = coverage.get(member.path)
                 companion["status"] = "kept_in_place"
                 if covered is not None and covered.state != "covered":
@@ -512,7 +505,7 @@ class SortingSupportMixin:
                         status="companion_left_in_place", error_message=covered.explanation
                     )
                 continue
-            if left_by_choice:
+            if config.companion_handling == "leave_in_place":
                 companion.update(
                     status="companion_left_in_place",
                     error_message="Companion intentionally left in source; unit split.",

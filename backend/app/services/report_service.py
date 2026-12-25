@@ -56,12 +56,14 @@ import sqlite3
 import threading
 import unicodedata
 from datetime import datetime
+from pathlib import Path
 from typing import Any, Literal
 
 from app.core.database import DatabaseManager
 from app.core.exceptions import OperationNotFoundError
 from app.core.review_status_contract import RECORD_STATUS_GROUPS
 from app.core.serializers import serialize_file_operation
+from app.services.dedup_index import covered_by
 from app.services.filesystem_service import categorize_media_type
 
 # What a run without records per file is counted by.
@@ -185,6 +187,17 @@ class ReportService:
             "camera_models": stats_camera_models,
         }
 
+        source_roots = _json_objects(op.get("source_roots"))
+        references = [
+            Path(str(root["path"])) for root in source_roots if root.get("role") == "reference"
+        ]
+        for f in files:
+            f["covered_by"] = (
+                covered_by(str(f["duplicate_of"]), references)
+                if f.get("status") == "already_in_destination" and f.get("duplicate_of")
+                else None
+            )
+
         file_counts = {
             group: sum(f.get("status") in statuses for f in files)
             for group, statuses in RECORD_STATUS_GROUPS.items()
@@ -199,7 +212,7 @@ class ReportService:
             "run_mode": op.get("run_mode") or "unknown",
             "transfer_mode": op.get("transfer_mode") or "unknown",
             "source_path": op["source_path"],
-            "source_roots": _json_objects(op.get("source_roots")),
+            "source_roots": source_roots,
             "dest_path": op["dest_path"],
             "excluded_roots": _json_list(op.get("excluded_roots")),
             "duration_seconds": op.get("duration_seconds"),
@@ -279,6 +292,7 @@ class ReportService:
                 "duplicate_type",
                 "duplicate_similarity",
                 "duplicate_of",
+                "covered_by",
                 "suspicious",
                 "unit_id",
                 "companion_role",
