@@ -314,7 +314,7 @@ def test_an_interrupted_renewal_continues(tmp_path: Path, steps: int) -> None:
         "sqlite3.connect = connect; dedup_index.DedupIndex(Path(sys.argv[1]))"
     )
     ended = subprocess.run([sys.executable, "-c", script, str(index), str(steps - 1)], check=False)
-    assert ended.returncode == (7 if steps <= 7 else 0)
+    assert ended.returncode == (7 if steps <= 8 else 0)
     assert DedupIndex(index).load_registry().exact == {}
 
 
@@ -326,6 +326,7 @@ def test_an_interrupted_renewal_continues(tmp_path: Path, steps: int) -> None:
         "table",
         "column",
         "user_version = 9",
+        "nothing in it",
         "application_id = 1346916180",
     ],
 )
@@ -339,6 +340,9 @@ def test_a_database_that_only_resembles_an_index_is_left_alone(tmp_path: Path, s
             connection.execute(f"ALTER TABLE files ADD COLUMN {sign}")
         elif sign == "table":
             connection.execute("CREATE TABLE derived (photo TEXT, edit TEXT)")
+        elif sign == "nothing in it":
+            for name in ("files", "made_files"):
+                connection.execute(f"DROP TABLE {name}")
         elif sign == "column":
             connection.execute(
                 "ALTER TABLE made_files ADD COLUMN rating INTEGER AS (length(source_sha256))"

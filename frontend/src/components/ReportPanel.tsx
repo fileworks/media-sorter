@@ -42,7 +42,7 @@ import {
   type StatEntry,
 } from "@/lib/reportStats";
 import { recordNote } from "@/lib/runLog";
-import { partsOfFiles, reportParts, type RunPart } from "@/lib/runParts";
+import { attentionCount, partsOfFiles, reportParts, type RunPart } from "@/lib/runParts";
 import { presentOutcome, type StatusTone } from "@/lib/statusPresentation";
 import type { FileOperationRecord, OperationOutcome, OperationReport } from "@/types/api";
 import { useI18n } from "@/i18n/I18nContext";
@@ -718,10 +718,7 @@ export function ReportPanel({ report }: ReportPanelProps) {
                   amount("duplicates") -
                   untouched
                 ).toLocaleString(locale),
-                attention: (
-                  amount("attention") +
-                  report.files.filter((f) => f.status === "success" && f.error_message).length
-                ).toLocaleString(locale),
+                attention: attentionCount(summary, files).toLocaleString(locale),
                 remaining: amount("remaining").toLocaleString(locale),
               })}
             </p>

@@ -190,6 +190,34 @@ describe("filtering a report", () => {
         />
       </I18nProvider>,
     );
+  it("names every file behind a warning in the heading", () => {
+    render(
+      <I18nProvider initialLocale="en">
+        <ReportPanel
+          report={{
+            ...REPORT,
+            outcome: "completed_with_warnings",
+            files: [
+              file("new.jpg", {}),
+              file("odd.jpg", { error_message: "This file could not be converted." }),
+              file("a.xmp", { status: "companion_left_in_place", error_message: "It stays." }),
+              file("broken.jpg", { status: "corrupted" }),
+              file("kept.jpg", { status: "kept_in_place" }),
+            ],
+          }}
+        />
+      </I18nProvider>,
+    );
+    expect(
+      screen.getByText(
+        translate("en", "report.outcome.completed_with_warnings.detail", {
+          changed: "3",
+          attention: "3",
+        }),
+      ),
+    ).toBeTruthy();
+  });
+
   const listed = () =>
     within(screen.getByRole("table"))
       .getAllByRole("row")

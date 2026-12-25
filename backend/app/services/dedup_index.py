@@ -314,7 +314,7 @@ class DedupIndex:
                 and 0 <= version <= _INDEX_VERSION
                 and program == 0
                 and not foreign
-                and (not present or "files" in tables)
+                and ("files" in tables if present else version == 0)
                 and all(
                     (cols - {_LATER_COLUMN} if name == "files" else cols) == _OWN_TABLES[name]
                     for name, cols in tables.items()
@@ -336,6 +336,8 @@ class DedupIndex:
         with self._connect() as conn:
             if conn.execute("PRAGMA user_version").fetchone()[0] != _INDEX_VERSION:
                 # ``files`` goes last: it is what tells our index from another database.
+                # Without any table only version 0 is ours, also after an interruption.
+                conn.execute("PRAGMA user_version = 0")
                 for table in ("derived", "made_files", "files"):
                     conn.execute(f"DROP TABLE IF EXISTS {table}")
             conn.executescript(

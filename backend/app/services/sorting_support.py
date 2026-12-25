@@ -352,9 +352,9 @@ def count_outcome(
         stats["sorted_with_note"] += record["error_message"] is not None
     if status == "already_in_destination":
         stats["already_in_reference"] += int(is_covered_by(str(record["duplicate_of"]), references))
-        stats["uncovered_companions"] += sum(
-            item["status"] == "companion_left_in_place" for item in unit_records
-        )
+    stats["uncovered_companions"] += sum(
+        item["status"] == "companion_left_in_place" for item in unit_records
+    )
     if any(item["status"] == "incomplete_unit" for item in unit_records):
         stats["incomplete_units"] += 1
 
@@ -501,7 +501,10 @@ class SortingSupportMixin:
                 source_root,
             )
             records.append(companion)
-            if primary["status"] in {"already_in_destination", "kept_in_place"}:
+            left_by_choice = config.companion_handling == "leave_in_place"
+            if primary["status"] == "kept_in_place" or (
+                primary["status"] == "already_in_destination" and not left_by_choice
+            ):
                 covered = coverage.get(member.path)
                 companion["status"] = "kept_in_place"
                 if covered is not None and covered.state != "covered":
@@ -509,7 +512,7 @@ class SortingSupportMixin:
                         status="companion_left_in_place", error_message=covered.explanation
                     )
                 continue
-            if config.companion_handling == "leave_in_place":
+            if left_by_choice:
                 companion.update(
                     status="companion_left_in_place",
                     error_message="Companion intentionally left in source; unit split.",

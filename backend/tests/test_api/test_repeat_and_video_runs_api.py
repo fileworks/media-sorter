@@ -321,6 +321,29 @@ def test_a_failed_conversion_does_not_meet_the_edits_of_another_photo(tmp_path: 
     )
 
 
+@pytest.mark.parametrize("copy_files", [True, False])
+def test_companions_left_by_choice_are_counted_wherever_their_photo_goes(
+    tmp_path: Path, copy_files: bool
+) -> None:
+    library = Library(tmp_path)
+    photo(library.source / "a.jpg", 1).with_name("a.xmp").write_text("edits", "utf8")
+    config = library.config(companion_handling="leave_in_place", copy_instead_of_move=copy_files)
+    with library.running(config):
+        for _ in range(2):
+            preview = library.preview()
+            results = [library.dry_run(), library.run(preview)]
+            assert preview["impact"]["companions_left_in_place"] == 1
+            assert [result["uncovered_companions"] for result in results] == [1, 1]
+            assert results[1]["outcome"] == "completed_with_warnings"
+            assert library.records(results[1])["source/a.xmp"]["status"] == (
+                "companion_left_in_place"
+            )
+            # The same photo again: now it is already in the destination.
+            photo(library.source / "a.jpg", 1)
+    assert (library.source / "a.xmp").read_text("utf8") == "edits"
+    assert not [name for name in library.placed() if name.endswith(".xmp")]
+
+
 def test_a_later_sidecar_stays_as_preview_and_dry_run_say(tmp_path: Path) -> None:
     library = Library(tmp_path)
     original = photo(library.source / "a.jpg", 1)

@@ -67,6 +67,24 @@ export function reportParts(
   }));
 }
 
+/**
+ * How many files to look at: what failed, and what made the run end with a warning.
+ * A side file that stayed behind is listed as kept and a damaged photo as set aside.
+ */
+export function attentionCount(
+  summary: OperationReport["summary"],
+  files: readonly { status: string; error_message: string | null }[],
+): number {
+  const failed = reportParts(summary, files).find((part) => part.id === "attention")?.value ?? 0;
+  const warned = files.filter(
+    ({ status, error_message }) =>
+      status === "corrupted" ||
+      status === "companion_left_in_place" ||
+      (status === "success" && error_message),
+  );
+  return failed + (files.length > 0 ? warned.length : summary.corrupted);
+}
+
 /** The same parts while the run is going on, from the backend's tally per status. */
 export function liveParts(outcomes: Readonly<Record<string, number>>): RunPart[] {
   const sum = (tab: ReportFilterTab) =>
