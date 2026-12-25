@@ -223,6 +223,9 @@ def as_reviewed(match: DuplicateMatch, keeper: str | None) -> DuplicateMatch:
         return match
     if keeper is None and not match.is_duplicate:
         return match
+    if keeper is not None and keeper != match.original_path:
+        # Measured against another file, so it says nothing about this keeper.
+        match = replace(match, match_type=None, similarity=None)
     return replace(
         match,
         is_duplicate=keeper is not None,
@@ -483,6 +486,7 @@ class SortingSupportMixin:
                 unit.primary,
                 [member.path for member in unit.companions],
                 Path(str(primary["duplicate_of"])),
+                run=operation_id,
                 would_be=Path(str(would_be)) if would_be else None,
                 source_root=source_root,
                 destination_root=dest_root,
@@ -526,10 +530,9 @@ class SortingSupportMixin:
             destination = companion_destination(
                 Path(str(primary_destination)), member.path, unit.primary
             )
-            companion["dest_path"] = str(destination)
             companion["would_be_destination"] = str(destination)
             if dry_run:
-                companion["status"] = "success"
+                companion.update(status="success", dest_path=str(destination))
                 continue
             try:
                 placement = self._place(
@@ -545,6 +548,7 @@ class SortingSupportMixin:
                 )
                 companion.update(
                     status="success",
+                    dest_path=str(destination),
                     content_sha256=result_sha256(placement),
                     commit_method=placement.commit_method,
                     source_safety=placement.source_safety,

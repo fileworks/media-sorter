@@ -74,6 +74,28 @@ def test_keeping_the_lower_ranked_look_alike_is_honoured(tmp_path: Path) -> None
     assert result["outcome"] == "completed"
 
 
+def test_a_copy_of_a_demoted_photo_is_no_exact_copy_of_the_kept_look_alike(tmp_path: Path) -> None:
+    """Both full pictures lie in ``_copies``, so nobody may take one for the other file."""
+    library = Library(tmp_path)
+    full = photo(library.source / "a.jpg", 1)
+    twin = copy(full, library.source / "b.jpg")
+    small = similar(full, library.source / "c.jpg")
+    with library.running(library.config(duplicate_perceptual_enabled=True)):
+        decision = _decide(small, full, twin)
+        records = library.records(library.run(library.preview(), reviewed_sets=[decision]))
+        again = library.records(library.run(library.preview(), reviewed_sets=[decision]))
+
+    first, second = records["source/a.jpg"], records["source/b.jpg"]
+    assert first["duplicate_of"] == second["duplicate_of"] == str(small)
+    assert "exact" not in {first["duplicate_type"], second["duplicate_type"]}
+    assert second["duplicate_similarity"] is None
+    for name in ("source/a.jpg", "source/b.jpg"):
+        record = again[name]
+        assert record["status"] == "already_in_destination"
+        assert Path(record["duplicate_of"]).read_bytes() == full.read_bytes()
+        assert (record["duplicate_type"], record["duplicate_similarity"]) == ("exact", None)
+
+
 def test_a_second_run_accepts_decisions_about_files_already_sorted(tmp_path: Path) -> None:
     library = Library(tmp_path)
     first = photo(library.source / "a.jpg", 1)

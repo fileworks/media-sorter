@@ -56,6 +56,7 @@ def companion_coverage(
     companions: Sequence[Path],
     found: Path,
     *,
+    run: str,
     would_be: Path | None,
     source_root: Path,
     destination_root: Path,
@@ -64,7 +65,7 @@ def companion_coverage(
 
     Identical photos can lie in several places, each with its own notes. A companion
     that lies beside any of them is there. One that lies beside none is never added:
-    nothing proves which of them it belongs to.
+    nothing proves which of them it belongs to. ``run`` names the preview or run that asks.
     """
 
     def places() -> Iterator[Path]:
@@ -72,7 +73,7 @@ def companion_coverage(
         if is_within(destination_root, found):
             if would_be is not None:
                 yield from (place for place in _numbered(would_be) if same_content(place, found))
-            yield from _earlier_copies(primary, found, source_root, destination_root)
+            yield from _earlier_copies(primary, found, source_root, destination_root, run)
 
     seen: list[dict[Path, CompanionCoverage]] = []
     for place in places():
@@ -250,7 +251,7 @@ def is_own_placement(
 
 
 def _earlier_copies(
-    primary: Path, found: Path, source_root: Path, destination_root: Path
+    primary: Path, found: Path, source_root: Path, destination_root: Path, run: str
 ) -> list[Path]:
     """Identical files an earlier run set aside from this input behind ``found``."""
     try:
@@ -263,7 +264,7 @@ def _earlier_copies(
     marker = copied.stem[1:]
     pattern = re.compile(r".*" + re.escape(marker) + r"(_\d{3,})?", flags=re.IGNORECASE)
     try:
-        names = _names_by_size(copied.parent).get(primary.stat().st_size, ())
+        names = _names_by_size(copied.parent, run).get(primary.stat().st_size, ())
     except OSError:
         return []
     return [
@@ -275,16 +276,20 @@ def _earlier_copies(
     ]
 
 
-def _names_by_size(folder: Path) -> dict[int, list[str]]:
-    """The names in a folder by file size, so that only possible copies are read."""
+def _names_by_size(folder: Path, run: str) -> dict[int, list[str]]:
+    """The names in a folder by file size, so that only possible copies are read.
+
+    Kept for one preview or run only: a file rewritten in place leaves no trace
+    on its folder.
+    """
     changed = change_time_ns(folder)
     if not is_settled(changed):
-        return _sizes.__wrapped__(folder, changed)
-    return _sizes(folder, changed)
+        return _sizes.__wrapped__(folder, changed, run)
+    return _sizes(folder, changed, run)
 
 
 @lru_cache(maxsize=64)
-def _sizes(folder: Path, _changed: int) -> dict[int, list[str]]:
+def _sizes(folder: Path, _changed: int, _run: str) -> dict[int, list[str]]:
     sizes: dict[int, list[str]] = {}
     with os.scandir(folder) as entries:
         for entry in entries:

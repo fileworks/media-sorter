@@ -15,6 +15,7 @@ from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
+from uuid import uuid4
 
 from app.core.config import Config
 from app.core.config_fingerprint import config_fingerprint
@@ -279,6 +280,7 @@ class PreviewService:
         quality ranking) reports its own phases so the bar never sits frozen at
         0%.
         """
+        run = uuid4().hex
         scope = apply_run_scope(config, excluded_roots)
         saved_roots = await asyncio.to_thread(configured_roots, config)
         config = scope.config
@@ -537,6 +539,7 @@ class PreviewService:
                     unit.primary,
                     [member.path for member in unit.companions],
                     Path(str(item["duplicate_of"])),
+                    run=run,
                     would_be=(
                         Path(item["would_be_destination"]) if item["would_be_destination"] else None
                     ),

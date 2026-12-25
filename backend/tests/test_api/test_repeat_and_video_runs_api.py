@@ -432,6 +432,24 @@ def test_a_repeated_run_reads_a_set_aside_copy_once(
     assert len(reads) <= pairs * 4
 
 
+def test_a_restored_copy_counts_again(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A file rewritten in place does not change its folder."""
+    library = Library(tmp_path)
+    kept = photo(library.source / "a.jpg", 1)
+    copy(kept, library.source / "b.jpg").with_suffix(".xmp").write_text("edits")
+    with library.running(library.config()):
+        library.run(library.preview())
+        (aside,) = (library.destination / "_copies").rglob("*.jpg")
+        content = aside.read_bytes()
+        monkeypatch.setattr(companion_coverage, "is_settled", lambda _changed: True)
+        monkeypatch.setattr(companion_coverage, "change_time_ns", lambda _path: 1)
+        aside.write_bytes(content + b"changed")
+        assert library.run(library.preview())["uncovered_companions"] == 1
+        aside.write_bytes(content)
+        result = library.run(library.preview())
+    assert (result["outcome"], result["uncovered_companions"]) == ("completed", 0)
+
+
 @pytest.mark.parametrize("handling", ["leave_in_place", "keep_with_primary"])
 def test_a_side_file_beside_a_photo_that_stays_is_not_called_split(
     tmp_path: Path, handling: str

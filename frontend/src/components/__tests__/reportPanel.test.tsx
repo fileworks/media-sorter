@@ -252,6 +252,10 @@ describe("filtering a report", () => {
                 duplicate_of: "/library/sorted/export.jpg",
               }),
               file("gone.jpg", { status: "failed", error_message: "It is gone." }),
+              file("late.mov", {
+                status: "incomplete_unit",
+                dest_path: "/library/sorted/2024/late-target.mov",
+              }),
             ],
           }}
         />
@@ -259,6 +263,7 @@ describe("filtering a report", () => {
     );
     expect(screen.queryByText(translate("en", "report.sameFileAt"))).toBeNull();
     expect(screen.queryByText("export.jpg")).toBeNull();
+    expect(screen.queryByText("late-target.mov")).toBeNull();
     expect(screen.getByText("100% similar")).toBeTruthy();
     expect(screen.getAllByText(translate("en", "review.destination.stays"))).toHaveLength(1);
   });

@@ -974,6 +974,8 @@ class SortingService(SortingSupportMixin):
                 require_settled_copy(file_path, settled)
                 record.update(
                     status="already_in_destination",
+                    duplicate_type="exact",
+                    duplicate_similarity=None,
                     duplicate_of=str(settled),
                     would_be_destination=str(settled),
                 )
@@ -982,7 +984,11 @@ class SortingService(SortingSupportMixin):
             if planned_keepers and str(file_path) in planned_keepers:
                 match = as_reviewed(match, planned_keepers[str(file_path)])
                 if match.is_duplicate:
-                    record["duplicate_of"] = match.original_path
+                    record.update(
+                        duplicate_type=match.match_type,
+                        duplicate_similarity=match.similarity,
+                        duplicate_of=match.original_path,
+                    )
 
             if match.is_duplicate:
                 duplicate_category_result = CategoryResult(None, 0.0, 0.0)
