@@ -190,7 +190,7 @@ class ReportService:
 
         source_roots = _json_objects(op.get("source_roots"))
         references = [
-            Path(os.path.normpath(str(root["path"])))
+            Path(root.get("resolved_path") or os.path.normpath(str(root["path"])))
             for root in source_roots
             if root.get("role") == "reference"
         ]

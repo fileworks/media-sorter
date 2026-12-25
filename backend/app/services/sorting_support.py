@@ -580,6 +580,9 @@ class SortingSupportMixin:
                 if record["companion_role"]
             }
         )
+        followers = sum(record["companion_role"] is not None for record in unprocessed)
+        stats["companion_files"] += followers
+        stats["media_units"] += len(unprocessed) - followers
         stats["not_processed"] = len(unprocessed)
         # They were part of the reviewed run although the scan never saw them.
         stats["total"] += len(unprocessed)
@@ -1102,6 +1105,8 @@ class SortingSupportMixin:
                     "root_id": root.root_id,
                     "role": root.role,
                     "path": root.path,
+                    # The matches of this run name the folder a link leads to.
+                    "resolved_path": str(Path(root.path).resolve()),
                     "display_name": root.display_name,
                 }
                 for root in profile_roots

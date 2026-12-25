@@ -18,7 +18,9 @@ def format_progress(progress: Dict[str, Any]) -> str:
     lines = [
         f"Task:     {progress.get('task_id', 'N/A')}",
         f"Status:   {status}",
-        f"Progress: {current}/{total} ({pct:.1f}%)",
+        f"Progress: {current}/{total} ({pct:.1f}%)"
+        if total
+        else f"Progress: {current} files checked",
     ]
 
     if eta is not None:
@@ -50,12 +52,15 @@ def format_report(report: Dict[str, Any]) -> str:
     if not report:
         return "No report available."
 
+    companions = sum(
+        int(report.get(name) or 0) for name in ("companion_files", "unmatched_companions")
+    )
     lines = [
         "=" * 50,
         "  MediaSorter — Sort Report",
         "=" * 50,
         f"  Photos/videos:  {report.get('media_units', 0)}",
-        f"  Companions:     {report.get('companion_files', 0)} (sidecars, motion parts, RAW siblings)",
+        f"  Companions:     {companions} (sidecars, motion parts, RAW siblings)",
         f"  Sorted:         {report.get('sorted', 0)}",
         f"  With a note:    {report.get('sorted_with_note', 0)} (sorted, see the report)",
         f"  Extra copies:   {report.get('duplicates', 0)} (set aside in _copies)",

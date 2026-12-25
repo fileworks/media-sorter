@@ -16,6 +16,7 @@ import { FilterSelect } from "@/components/ui/filter-select";
 import { SearchField } from "@/components/ui/search-field";
 import { useI18n } from "@/i18n/I18nContext";
 import { leaf } from "@/lib/formatters";
+import { placeOf } from "@/lib/reportStatuses";
 import { relativeDestination } from "@/lib/reviewRows";
 import { fileLine, isProblem, matchesLog, recordNote, runLine, type FileLine } from "@/lib/runLog";
 import { cn } from "@/lib/utils";
@@ -30,7 +31,7 @@ const LEVEL_CLASS: Record<string, string> = {
 /** One file: what became of it, its name, and where it is now. */
 function FileEntry({ line, destinationRoot }: { line: FileLine; destinationRoot: string }) {
   const { t } = useI18n();
-  const target = line.destination ?? line.duplicateOf;
+  const target = placeOf(line.status, line.destination, line.duplicateOf);
   return (
     <>
       <span className="w-36 shrink-0">

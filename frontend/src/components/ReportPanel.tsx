@@ -31,7 +31,13 @@ import { cn } from "@/lib/utils";
 import { formatBytes, formatDuration, leaf } from "@/lib/formatters";
 import { formatDate } from "@/lib/dateFormatters";
 import { formatMetadataSource } from "@/lib/metadataSource";
-import { REPORT_FILTER_TABS, reportTabForStatus, type ReportFilterTab } from "@/lib/reportStatuses";
+import {
+  placeOf,
+  REPORT_FILTER_TABS,
+  reportTabForStatus,
+  UNCERTAIN_PLACE,
+  type ReportFilterTab,
+} from "@/lib/reportStatuses";
 import { relativeDestination } from "@/lib/reviewRows";
 import {
   dateSourceOf,
@@ -437,7 +443,7 @@ function FileTable({
               </tr>
             ) : (
               pageFiles.map((f) => {
-                const target = f.dest_path ?? (f.duplicate_of || null);
+                const target = placeOf(f.status, f.dest_path, f.duplicate_of);
                 const where = target === null ? "" : relativeDestination(target, destinationRoot);
                 return (
                   <tr key={f.id} className="h-[3.0625rem] transition-colors hover:bg-muted/40">
@@ -451,7 +457,11 @@ function FileTable({
                     </td>
                     <td className="px-3 py-1 text-muted-foreground">
                       {target === null ? (
-                        t("review.destination.stays")
+                        UNCERTAIN_PLACE.has(f.status) ? (
+                          "—"
+                        ) : (
+                          t("review.destination.stays")
+                        )
                       ) : (
                         <>
                           <p className="truncate text-foreground">

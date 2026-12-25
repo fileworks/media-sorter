@@ -238,6 +238,31 @@ describe("filtering a report", () => {
     expect(screen.getByText(/Part of the input could not be read/)).toBeTruthy();
   });
 
+  it("does not call a photo safe elsewhere because another one looks like it", () => {
+    render(
+      <I18nProvider initialLocale="en">
+        <ReportPanel
+          report={{
+            ...REPORT,
+            files: [
+              file("full.jpg", {
+                status: "kept_in_place",
+                duplicate_type: "perceptual",
+                duplicate_similarity: 100,
+                duplicate_of: "/library/sorted/export.jpg",
+              }),
+              file("gone.jpg", { status: "failed", error_message: "It is gone." }),
+            ],
+          }}
+        />
+      </I18nProvider>,
+    );
+    expect(screen.queryByText(translate("en", "report.sameFileAt"))).toBeNull();
+    expect(screen.queryByText("export.jpg")).toBeNull();
+    expect(screen.getByText("100% similar")).toBeTruthy();
+    expect(screen.getAllByText(translate("en", "review.destination.stays"))).toHaveLength(1);
+  });
+
   const listed = () =>
     within(screen.getByRole("table"))
       .getAllByRole("row")

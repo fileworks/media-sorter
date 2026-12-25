@@ -601,7 +601,7 @@ export const en = {
   "report.column.date": "Date",
   "report.column.size": "Size",
   "report.sameFileAt": "Already at",
-  "report.similarity": "{percent}%",
+  "report.similarity": "{percent}% similar",
   "report.perPage": "Rows per page",
   "report.facet.result.all": "All results",
   "report.facet.dateSource": "Date source",
@@ -1334,9 +1334,9 @@ export const en = {
     "These recommendations are not yet accepted. All files remain at their source paths until you accept a suggestion or choose differently.",
   "review.browse.stays.baseline": "“Compare only” folders",
   "review.browse.stays.baseline.rule": "“Compare only” folders are never written to.",
-  "review.browse.stays.already_there": "Already at the destination",
+  "review.browse.stays.already_there": "Already there",
   "review.browse.stays.already_there.rule":
-    "An identical file, or one made from it, is already there, so there is nothing to move.",
+    "An identical file, or one made from it, is already in the destination or in a “Compare only” folder.",
   "review.browse.expand": "Open or close {folder}",
   "review.browse.showContents": "Show the contents of {folder}",
   "review.impactRefused":
@@ -2387,7 +2387,7 @@ export const de: Record<MessageKey, string> = {
   "report.column.date": "Datum",
   "report.column.size": "Größe",
   "report.sameFileAt": "Liegt bereits in",
-  "report.similarity": "{percent} %",
+  "report.similarity": "zu {percent} % ähnlich",
   "report.perPage": "Zeilen pro Seite",
   "report.facet.result.all": "Alle Ergebnisse",
   "report.facet.dateSource": "Datumsquelle",
@@ -3145,9 +3145,9 @@ export const de: Record<MessageKey, string> = {
     "Diese Vorschläge sind noch nicht angenommen. Alle Dateien bleiben am Quellort, bis du einen Vorschlag annimmst oder anders entscheidest.",
   "review.browse.stays.baseline": "„Nur vergleichen“-Ordner",
   "review.browse.stays.baseline.rule": "In „Nur vergleichen“-Ordner wird nie geschrieben.",
-  "review.browse.stays.already_there": "Bereits im Zielordner",
+  "review.browse.stays.already_there": "Bereits vorhanden",
   "review.browse.stays.already_there.rule":
-    "Eine identische oder daraus erstellte Datei liegt bereits dort, es gibt nichts zu verschieben.",
+    "Eine identische oder daraus erstellte Datei liegt bereits im Zielordner oder in einem „Nur vergleichen“-Ordner.",
   "review.browse.expand": "{folder} öffnen oder schließen",
   "review.browse.showContents": "Inhalt von {folder} anzeigen",
   "review.impactRefused":

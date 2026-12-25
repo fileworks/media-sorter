@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import os
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -66,12 +66,20 @@ def companion_coverage(
     that lies beside any of them is there. One that lies beside none is never added:
     nothing proves which of them it belongs to.
     """
-    places = [found]
-    if is_within(destination_root, found):
-        places += _earlier_copies(primary, found, source_root, destination_root)
-        if would_be is not None:
-            places += [place for place in _numbered(would_be) if same_content(place, found)]
-    seen = [_compare(primary, companions, place) for place in dict.fromkeys(places)]
+
+    def places() -> Iterator[Path]:
+        yield found
+        if is_within(destination_root, found):
+            if would_be is not None:
+                yield from (place for place in _numbered(would_be) if same_content(place, found))
+            yield from _earlier_copies(primary, found, source_root, destination_root)
+
+    seen: list[dict[Path, CompanionCoverage]] = []
+    for place in places():
+        seen.append(_compare(primary, companions, place))
+        if all(each.state == "covered" for each in seen[-1].values()):
+            # Nothing is left to look for, and a review folder can be large.
+            break
     result: dict[Path, CompanionCoverage] = {}
     for companion in companions:
         # ``a.jpg.xmp`` belongs to ``a.jpg`` and counts only beside that very file.
@@ -255,12 +263,33 @@ def _earlier_copies(
     marker = copied.stem[1:]
     pattern = re.compile(r".*" + re.escape(marker) + r"(_\d{3,})?", flags=re.IGNORECASE)
     try:
-        return sorted(
-            entry
-            for entry in copied.parent.iterdir()
-            if entry.suffix.casefold() == primary.suffix.casefold()
-            and pattern.fullmatch(entry.stem)
-            and same_content(entry, primary)
-        )
+        names = _names_by_size(copied.parent).get(primary.stat().st_size, ())
     except OSError:
         return []
+    return [
+        entry
+        for entry in map(copied.parent.joinpath, names)
+        if entry.suffix.casefold() == primary.suffix.casefold()
+        and pattern.fullmatch(entry.stem)
+        and _same_remembered(entry, primary)
+    ]
+
+
+def _names_by_size(folder: Path) -> dict[int, list[str]]:
+    """The names in a folder by file size, so that only possible copies are read."""
+    changed = change_time_ns(folder)
+    if not is_settled(changed):
+        return _sizes.__wrapped__(folder, changed)
+    return _sizes(folder, changed)
+
+
+@lru_cache(maxsize=64)
+def _sizes(folder: Path, _changed: int) -> dict[int, list[str]]:
+    sizes: dict[int, list[str]] = {}
+    with os.scandir(folder) as entries:
+        for entry in entries:
+            if entry.is_file():
+                sizes.setdefault(entry.stat().st_size, []).append(entry.name)
+    for names in sizes.values():
+        names.sort()
+    return sizes

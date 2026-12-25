@@ -16,6 +16,7 @@ from app.background_tasks.task_manager import Task
 from app.core.integrity import OptimizationProfile, PreservationProfile
 from app.core.paths import resolve_app_paths
 from app.core.rules import ExtensionCondition, RuleSet, TagRule
+from app.services import companion_coverage
 from app.services.companion_coverage import COMPANION_NOT_THERE
 from app.services.dedup_index import DEFAULT_INDEX_FILENAME, DedupIndex, resolve_index_path
 from app.services.filesystem_service import TraversalIssue
@@ -25,6 +26,8 @@ from app.services.sorting_support import (
     NOT_CONVERTED,
     NOT_REPAIRED,
 )
+from app.services.verified_transfer import stream_sha256
+from tests.capabilities import link_directory
 from tests.library_scenario import Library, copy, photo, similar, statuses
 
 
@@ -372,18 +375,59 @@ def test_a_cancelled_run_counts_every_file_it_did_not_reach(
     assert len(library.placed()) == 8
 
 
-def test_a_photo_only_in_a_compared_folder_is_not_called_sorted(tmp_path: Path) -> None:
+@pytest.mark.parametrize("spelling", ["x/../compared", "link"])
+def test_a_photo_only_in_a_compared_folder_is_not_called_sorted(
+    tmp_path: Path, spelling: str
+) -> None:
     library = Library(tmp_path)
     compared = tmp_path / "compared"
     copy(photo(library.source / "a.jpg", 1), compared / "a.jpg")
     copy(photo(library.source / "b.jpg", 2), library.destination / "b.jpg")
-    # A folder written the long way round is still that folder.
-    with library.running(library.config(references=[tmp_path / "x" / ".." / "compared"])):
+    if spelling == "link":
+        link_directory(tmp_path / "link", compared)
+    # A folder reached another way is still that folder.
+    with library.running(library.config(references=[tmp_path / spelling])):
         records = library.records(library.run(library.preview()))
     assert {name: record["covered_by"] for name, record in records.items()} == {
         "source/a.jpg": "reference",
         "source/b.jpg": "destination",
     }
+
+
+def test_a_repeated_run_reads_a_set_aside_copy_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every photo with a side file read every copy of the same size again."""
+    library = Library(tmp_path)
+    pairs = 6
+    for number in range(pairs):
+        kept = photo(
+            library.source / f"{number}.jpg", number, date=f"2024:03:{10 + number} 12:00:00"
+        )
+        twin = copy(kept, library.source / f"{number}b.jpg")
+        kept.with_suffix(".xmp").write_text(f"edits {number}")
+        twin.with_suffix(".xmp").write_text(f"other edits {number}")
+        for path in (kept, twin):
+            # Photos of one size are the worst case.
+            path.write_bytes(path.read_bytes().ljust(40_000, b"\0"))
+    reads: list[Path] = []
+    real = stream_sha256
+
+    def counted(path: Path, *args: Any, **kwargs: Any) -> Any:
+        if "_copies" in path.parts and path.suffix == ".jpg":
+            reads.append(path)
+        return real(path, *args, **kwargs)
+
+    with library.running(library.config()):
+        library.run(library.preview())
+        copies = library.destination / "_copies"
+        assert len(list(copies.rglob("*.jpg"))) == pairs
+        # Folders and files changed a moment ago are always read again.
+        monkeypatch.setattr(companion_coverage, "is_settled", lambda _changed: True)
+        monkeypatch.setattr(companion_coverage, "stream_sha256", counted)
+        result = library.run(library.preview())
+    assert (result["outcome"], result["uncovered_companions"]) == ("completed", 0)
+    assert len(reads) <= pairs * 4
 
 
 @pytest.mark.parametrize("handling", ["leave_in_place", "keep_with_primary"])
@@ -412,6 +456,18 @@ def test_a_side_file_beside_a_photo_that_stays_is_not_called_split(
         result = library.run(preview, reviewed_sets=decisions)
     assert (result["outcome"], result["uncovered_companions"]) == ("completed", 0)
     assert library.placed() == set()
+
+
+def test_the_totals_include_reviewed_files_that_went_away(tmp_path: Path) -> None:
+    library = Library(tmp_path)
+    for number in (1, 2):
+        photo(library.source / f"{number}.jpg", number).with_suffix(".xmp").write_text("edits")
+    with library.running(library.config()):
+        preview = library.preview()
+        for name in ("1.jpg", "1.xmp", "2.xmp"):
+            (library.source / name).unlink()
+        result = library.run(preview)
+    assert (result["media_units"], result["companion_files"]) == (2, 2)
 
 
 def test_a_blocked_photo_and_its_side_file_are_both_counted(tmp_path: Path) -> None:
