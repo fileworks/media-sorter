@@ -122,7 +122,34 @@ def validate_configured_library(
     )
     if profile.profile_id == "default-library" and not profile.inputs:
         validate_source_root(config.source_directory)
+    require_outside_references(config.dedup_index_path, profile)
     return validate_library_profile(profile, require_destination=require_destination)
+
+
+def require_outside_references(index: str | None, profile: LibraryProfile) -> None:
+    """Refuse a destination or index that would write into a "Compare only" folder."""
+    # Local import: root_guard reads Config, which is defined on top of this module.
+    from app.core.root_guard import is_within
+
+    location = Path(index).expanduser().resolve(strict=False) if index else None
+    target = profile.destination
+    destination = Path(target.path).expanduser().resolve(strict=False) if target else None
+    for root in profile.references:
+        folder = Path(root.path).expanduser().resolve(strict=False)
+        if destination is not None and (
+            is_within(folder, destination) or is_within(destination, folder)
+        ):
+            raise _root_error(
+                root,
+                "The destination and this folder must be separate; neither may contain the other.",
+                "root_overlap",
+            )
+        if location is not None and is_within(folder, location):
+            raise _root_error(
+                root,
+                f"The duplicate index must not be inside this folder: {location}",
+                "index_inside_reference",
+            )
 
 
 def _validated_exclusions(root: LibraryRoot, canonical_root: Path) -> tuple[Path, ...]:

@@ -13,6 +13,7 @@ import pytest
 from PIL import Image
 
 from app.services import safe_rewrite
+from app.services.exif_edit import with_keywords
 from app.services.metadata_service import MetadataService
 from app.services.safe_rewrite import detach, rewrite
 
@@ -225,14 +226,14 @@ def test_a_change_before_the_details_are_read_is_kept(
     """The keywords go into the version of the photo that they were read from."""
     path = tmp_path / "a.jpg"
     Image.new("RGB", (8, 8)).save(path)
-    load = piexif.load
+    change = with_keywords
 
-    def edit_after_reading(name: str) -> dict[str, dict[int, bytes]]:
-        found: dict[str, dict[int, bytes]] = load(name)
+    def edit_after_reading(data: bytes, *options: Any) -> bytes:
+        changed = change(data, *options)
         piexif.insert(piexif.dump({"0th": {piexif.ImageIFD.Artist: b"new artist"}}), str(path))
-        return found
+        return changed
 
-    monkeypatch.setattr(piexif, "load", edit_after_reading)
-    assert MetadataService().write_keywords(path, ["beach"]) == ""
+    monkeypatch.setattr("app.services.metadata_service.with_keywords", edit_after_reading)
+    assert MetadataService().write_keywords(path, ["beach"]) == "sidecar"
     monkeypatch.undo()
     assert piexif.load(str(path))["0th"] == {piexif.ImageIFD.Artist: b"new artist"}

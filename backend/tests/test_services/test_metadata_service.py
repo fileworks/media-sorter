@@ -2,16 +2,14 @@
 
 from __future__ import annotations
 
-import shutil
-import subprocess
-from collections import Counter
+import struct
 from datetime import datetime
 from pathlib import Path
 
 import pytest
+from PIL import Image
 
 from app.services.metadata_service import MetadataService
-from app.utils.ffmpeg_utils import stream_inventory
 from tests.capabilities import requires_symlinks
 
 
@@ -120,6 +118,189 @@ def test_write_keywords_jpeg_preserves_existing_exif(
     assert _read_xpkeywords(jpeg_with_exif) == "dog"
 
 
+def test_keywords_join_what_a_photo_already_says(svc: MetadataService, jpeg_no_exif: Path) -> None:
+    piexif = pytest.importorskip("piexif")
+    caption = b"Grandma's wedding, May 1970"
+    before = {
+        "0th": {
+            piexif.ImageIFD.ImageDescription: caption,
+            piexif.ImageIFD.XPKeywords: "family;Scans".encode("utf-16le") + b"\x00\x00",
+        }
+    }
+    piexif.insert(piexif.dump(before), str(jpeg_no_exif))
+
+    assert svc.write_keywords(jpeg_no_exif, ["Beach", "scans"]) == "embedded"
+
+    assert _read_xpkeywords(jpeg_no_exif) == "family;Scans;Beach"
+    after = piexif.load(str(jpeg_no_exif))
+    assert after["0th"][piexif.ImageIFD.ImageDescription] == caption
+
+
+def test_a_photo_with_unreadable_exif_is_not_rewritten(
+    svc: MetadataService, jpeg_with_exif: Path
+) -> None:
+    broken = jpeg_with_exif.read_bytes().replace(b"Exif\x00\x00", b"Exif\x00\x00??????", 1)
+    jpeg_with_exif.write_bytes(broken)
+
+    assert svc.write_keywords(jpeg_with_exif, ["dog"]) == "sidecar"
+    assert not svc.set_creation_date(jpeg_with_exif, datetime(2020, 1, 2))
+    assert jpeg_with_exif.read_bytes() == broken
+
+
+def _tiff(order: str, fields: list[tuple[int, int, int, bytes]], extra: bytes = b"") -> bytes:
+    """An EXIF block with exactly these raw fields; ``extra`` starts right behind them."""
+    packed = b"".join(struct.pack(order + "HHI", *field[:3]) + field[3] for field in fields)
+    head = (b"II" if order == "<" else b"MM") + struct.pack(order + "HI", 42, 8)
+    return head + struct.pack(order + "H", len(fields)) + packed + b"\x00" * 4 + extra
+
+
+def _with_exif(path: Path, tiff: bytes) -> bytes:
+    """Give a JPEG this EXIF behind an XMP packet, as some programs write it."""
+    data = path.read_bytes()
+    xmp = b"http://ns.adobe.com/xap/1.0/\x00<x:xmpmeta>caption</x:xmpmeta>"
+    segments = b"".join(
+        b"\xff\xe1" + struct.pack(">H", len(content) + 2) + content
+        for content in (xmp, b"Exif\x00\x00" + tiff)
+    )
+    whole = data[:20] + segments + data[20:]
+    path.write_bytes(whole)
+    return whole
+
+
+@pytest.mark.parametrize("order", ["<", ">"])
+def test_only_the_wanted_fields_of_a_photo_change(
+    svc: MetadataService, jpeg_no_exif: Path, order: str
+) -> None:
+    piexif = pytest.importorskip("piexif")
+    extra = b"maker note with its own offsets, " * 3
+    fields = [
+        (0x010F, 2, 4, b"Cam\x00"),
+        # Unknown to every library, and kept all the same.
+        (0xC7FF, 7, len(extra), struct.pack(order + "I", 8 + 2 + 24 + 4)),
+    ]
+    before = _with_exif(jpeg_no_exif, _tiff(order, fields, extra))
+
+    assert svc.write_keywords(jpeg_no_exif, ["Küste", "dog"]) == "embedded"
+    assert svc.set_creation_date(jpeg_no_exif, datetime(2020, 1, 2, 3, 4, 5))
+
+    after = jpeg_no_exif.read_bytes()
+    assert _read_xpkeywords(jpeg_no_exif) == "Küste;dog"
+    exif = piexif.load(str(jpeg_no_exif))
+    assert exif["0th"][piexif.ImageIFD.Make] == b"Cam"
+    assert exif["Exif"][piexif.ExifIFD.DateTimeOriginal] == b"2020:01:02 03:04:05"
+    # The old block is still in its old place, apart from the pointer to its directory.
+    start = before.index(b"Exif\x00\x00") + 6
+    old = before[start + 8 : before.index(extra) + len(extra)]
+    assert after[start + 8 : start + 8 + len(old)] == old
+    assert after[: start - 10] == before[: start - 10]
+    assert after.endswith(before[before.index(extra) + len(extra) :])
+    with Image.open(jpeg_no_exif) as image:
+        assert image.getexif()[0xC7FF] == extra
+        image.load()
+
+
+@pytest.mark.parametrize(
+    "tiff",
+    [
+        pytest.param(_tiff("<", [(0x010E, 2, 40, b"\x00\x90\x00\x00")]), id="caption elsewhere"),
+        pytest.param(_tiff("<", [(0x9C9E, 1, 1, b"\x42\x00\x00\x00")]), id="half a letter"),
+        pytest.param(_tiff("<", [(0x9C9E, 3, 1, b"\x42\x00\x00\x00")]), id="wrong type"),
+        pytest.param(_tiff("<", [])[:9], id="cut off"),
+        pytest.param(b"XX\x00\x00", id="no header"),
+        # New bytes behind the block would have become the name of the camera.
+        pytest.param(_tiff("<", [(0x010F, 2, 10, struct.pack("<I", 26))]), id="camera elsewhere"),
+        pytest.param(_tiff("<", [(0x8769, 4, 1, struct.pack("<I", 9000))]), id="lost directory"),
+        pytest.param(_tiff("<", [])[:-4] + struct.pack("<I", 999), id="lost next directory"),
+        pytest.param(_tiff("<", [])[:-4] + struct.pack("<I", 8), id="circle"),
+        pytest.param(
+            _tiff("<", [(0x0201, 4, 1, struct.pack("<I", 30)), (0x0202, 4, 1, b"\x40\0\0\0")]),
+            id="thumbnail elsewhere",
+        ),
+        pytest.param(
+            _tiff("<", [])[:-4] + struct.pack("<IHI", 14, 0, 20), id="lost third directory"
+        ),
+        pytest.param(
+            _tiff("<", [])[:-4]
+            + struct.pack("<IH", 14, 1)
+            + struct.pack("<HHII", 0x0111, 4, 1, 32)
+            + b"\x00" * 4,
+            id="raw thumbnail",
+        ),
+        pytest.param(
+            struct.pack("<2sHIH", b"II", 42, 8, 2)
+            + struct.pack("<HHII", 0x0111, 4, 1, 38)
+            + struct.pack("<HHII", 0x0117, 4, 1, 12)
+            + b"\x00" * 4,
+            id="raw picture",
+        ),
+        pytest.param(
+            _tiff("<", [])[:-4]
+            + struct.pack("<IH", 14, 2)
+            + struct.pack("<HHII", 0x0144, 4, 1, 44)
+            + struct.pack("<HHII", 0x0145, 4, 1, 12)
+            + b"\x00" * 4,
+            id="tiled thumbnail",
+        ),
+    ],
+)
+def test_a_photo_with_damaged_exif_is_not_rewritten(
+    svc: MetadataService, jpeg_no_exif: Path, tiff: bytes
+) -> None:
+    before = _with_exif(jpeg_no_exif, tiff)
+
+    assert svc.write_keywords(jpeg_no_exif, ["dog"]) == "sidecar"
+
+    assert jpeg_no_exif.read_bytes() == before
+    assert "dog" in jpeg_no_exif.with_name("plain.jpg.xmp").read_text("utf8")
+
+
+@pytest.mark.parametrize("kind", [2, 129])
+def test_a_caption_stays_as_it_is(svc: MetadataService, jpeg_no_exif: Path, kind: int) -> None:
+    caption = "Küste im Süden".encode()
+    field = (0x010E, kind, len(caption), struct.pack("<I", 26))
+    _with_exif(jpeg_no_exif, _tiff("<", [field], caption))
+    assert svc.write_keywords(jpeg_no_exif, ["beach"]) == "embedded"
+    assert jpeg_no_exif.read_bytes().count(caption) == 1
+
+
+def test_no_caption_is_made_up(svc: MetadataService, jpeg_no_exif: Path) -> None:
+    """It may already stand in the XMP part, where a second one would contradict it."""
+    piexif = pytest.importorskip("piexif")
+    assert svc.write_keywords(jpeg_no_exif, ["Küste", "東京"]) == "embedded"
+    assert piexif.ImageIFD.ImageDescription not in piexif.load(str(jpeg_no_exif))["0th"]
+    assert _read_xpkeywords(jpeg_no_exif) == "Küste;東京"
+
+
+@pytest.mark.parametrize("order", ["exif first", "pictures first"])
+def test_a_file_with_several_pictures_is_not_rewritten(
+    svc: MetadataService, tmp_path: Path, order: str
+) -> None:
+    """Such a file stores where its other pictures start, and they would move."""
+    path = tmp_path / "phone.jpg"
+    first, second = (Image.new("RGB", (32, 32), color) for color in ("red", "blue"))
+    exif = first.getexif()
+    exif[0x010F] = "Cam"
+    first.save(path, "MPO", save_all=True, append_images=[second], exif=exif)
+    data = path.read_bytes()
+    start = data.index(b"\xff\xe1")
+    end = start + 2 + int.from_bytes(data[start + 2 : start + 4], "big")
+    following = end + 2 + int.from_bytes(data[end + 2 : end + 4], "big")
+    assert data[end : end + 2] == b"\xff\xe2"
+    if order == "pictures first":
+        data = data[:start] + data[end:following] + data[start:end] + data[following:]
+        path.write_bytes(data)
+    assert svc.write_keywords(path, ["Beach"]) == "sidecar"
+    assert not svc.set_creation_date(path, datetime(2020, 1, 2))
+    assert path.read_bytes() == data
+
+
+def test_a_full_exif_block_is_not_cut(svc: MetadataService, jpeg_no_exif: Path) -> None:
+    before = _with_exif(jpeg_no_exif, _tiff("<", [], b"x" * 65_500))
+    assert svc.write_keywords(jpeg_no_exif, ["dog"]) == "sidecar"
+    assert not svc.set_creation_date(jpeg_no_exif, datetime(2020, 1, 2))
+    assert jpeg_no_exif.read_bytes() == before
+
+
 def test_write_keywords_png_writes_xmp_sidecar(svc: MetadataService, tmp_path: Path) -> None:
     PIL_Image = pytest.importorskip("PIL.Image")
     p = tmp_path / "shot.png"
@@ -196,89 +377,6 @@ def test_interrupted_sidecar_publication_cleans_only_its_private_stage(
     assert media.read_bytes() == b"original media"
 
 
-def test_write_keywords_video_invokes_ffmpeg(
-    svc: MetadataService, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from app.services import metadata_service as mod
-
-    src = tmp_path / "clip.mp4"
-    src.write_bytes(b"original-bytes")
-    captured: dict[str, list[str]] = {}
-
-    class _Result:
-        returncode = 0
-        stderr = b""
-
-    def fake_run(cmd: list[str], **kwargs: object) -> _Result:
-        captured["cmd"] = cmd
-        # Simulate ffmpeg writing the remuxed temp output.
-        Path(cmd[-1]).write_bytes(b"remuxed-with-tags")
-        return _Result()
-
-    monkeypatch.setattr(mod.subprocess, "run", fake_run)  # type: ignore[attr-defined]  # monkeypatching a module attribute the module imported but does not re-export
-    monkeypatch.setattr(mod, "stream_inventory", lambda _path: Counter({("video", "h264"): 1}))
-    tags = {"format": {"tags": {"KEYWORDS": "beach,vacation"}}}
-    monkeypatch.setattr(mod, "run_ffprobe_json", lambda *_args, **_options: tags)
-    result = svc.write_keywords(src, ["beach", "vacation"])
-    assert result == "embedded"
-    assert "-metadata" in captured["cmd"]
-    assert "keywords=beach,vacation" in captured["cmd"]
-    assert "use_metadata_tags" in captured["cmd"]  # mp4 needs this flag
-    assert src.read_bytes() == b"remuxed-with-tags"  # temp replaced the original
-
-
-@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="needs ffmpeg")
-@pytest.mark.parametrize(
-    ("name", "expected"),
-    [("clip.mp4", "embedded"), ("clip.mkv", "embedded"), ("clip.avi", "sidecar")],
-)
-def test_a_video_format_without_keywords_gets_a_sidecar(
-    svc: MetadataService, tmp_path: Path, name: str, expected: str
-) -> None:
-    clip = tmp_path / name
-    source = ["-f", "lavfi", "-i", "testsrc=size=64x64:duration=1:rate=5"]
-    subprocess.run(["ffmpeg", "-v", "error", *source, str(clip)], check=True, timeout=60)
-    before = clip.read_bytes()
-
-    assert svc.write_keywords(clip, ["beach"]) == expected
-    assert (clip.read_bytes() == before) == (expected == "sidecar")
-    assert clip.with_name(f"{name}.xmp").exists() == (expected == "sidecar")
-
-
-def test_a_video_that_cannot_be_rewritten_gets_a_sidecar(
-    svc: MetadataService, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from app.services import metadata_service as mod
-
-    src = tmp_path / "clip.mkv"
-    src.write_bytes(b"original")
-
-    def fake_run(cmd: list[str], **kwargs: object) -> object:
-        raise FileNotFoundError("ffmpeg not installed")
-
-    monkeypatch.setattr(mod.subprocess, "run", fake_run)  # type: ignore[attr-defined]  # monkeypatching a module attribute the module imported but does not re-export
-    assert svc.write_keywords(src, ["x"]) == "sidecar"
-    assert src.read_bytes() == b"original"  # original untouched on failure
-    assert src.with_name("clip.mkv.xmp").is_file()
-
-
-@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="needs ffmpeg")
-def test_writing_tags_keeps_every_stream_of_a_video(svc: MetadataService, tmp_path: Path) -> None:
-    clip = tmp_path / "clip.mp4"
-    command = ["ffmpeg", "-v", "error"]
-    for colour in ("red", "blue"):
-        command += ["-f", "lavfi", "-i", f"color={colour}:size=32x32:duration=1"]
-    command += ["-f", "lavfi", "-i", "sine=duration=1"]
-    command += ["-map", "0", "-map", "1", "-map", "2", "-c:v", "mpeg4", "-c:a", "aac", str(clip)]
-    subprocess.run(command, check=True)
-    before = stream_inventory(clip)
-    assert before is not None and before.total() == 3
-
-    assert svc.write_keywords(clip, ["beach"]) == "embedded"
-
-    assert stream_inventory(clip) == before
-
-
 def test_write_keywords_video_never_touches_a_neighbour(
     svc: MetadataService, tmp_path: Path
 ) -> None:
@@ -318,7 +416,7 @@ def test_an_interrupted_date_or_tag_write_leaves_the_photo_whole(
 
     monkeypatch.setattr(safe_rewrite.Rewrite, "publish", stop)
     assert svc.set_creation_date(jpeg_with_exif, datetime(2020, 1, 2)) is False
-    assert svc.write_keywords(jpeg_with_exif, ["dog"]) == ""
+    assert svc.write_keywords(jpeg_with_exif, ["dog"]) == "sidecar"
     assert jpeg_with_exif.read_bytes() == before
     assert list(jpeg_with_exif.parent.glob(".mediasort-*")) == []
 

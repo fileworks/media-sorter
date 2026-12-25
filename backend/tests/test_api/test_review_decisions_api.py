@@ -12,9 +12,10 @@ import pytest
 
 from app.api.routes import sorting
 from app.core import sort_plan
-from app.services import companion_coverage
+from app.services import companion_coverage, duplicate_service
 from app.services.companion_coverage import known_placement
-from app.services.verified_transfer import stream_sha256
+from app.services.duplicate_service import DuplicateService, destination_keeper_still_holds
+from app.services.verified_transfer import execute_transfer, stream_sha256
 from tests.library_scenario import Library, copy, photo, similar, statuses
 
 
@@ -72,6 +73,151 @@ def test_keeping_the_lower_ranked_look_alike_is_honoured(tmp_path: Path) -> None
 
     assert library.placed() == {"2024/b.jpg", "_copies/2024/b — from source.jpg"}
     assert result["outcome"] == "completed"
+
+
+def test_a_copy_of_a_demoted_photo_is_no_exact_copy_of_the_kept_look_alike(tmp_path: Path) -> None:
+    """Both full pictures lie in ``_copies``, so nobody may take one for the other file."""
+    library = Library(tmp_path)
+    full = photo(library.source / "a.jpg", 1)
+    twin = copy(full, library.source / "b.jpg")
+    small = similar(full, library.source / "c.jpg")
+    with library.running(library.config(duplicate_perceptual_enabled=True)):
+        decision = _decide(small, full, twin)
+        records = library.records(library.run(library.preview(), reviewed_sets=[decision]))
+        again = library.records(library.run(library.preview(), reviewed_sets=[decision]))
+
+    first, second = records["source/a.jpg"], records["source/b.jpg"]
+    assert first["duplicate_of"] == second["duplicate_of"] == str(small)
+    assert "exact" not in {first["duplicate_type"], second["duplicate_type"]}
+    assert second["duplicate_similarity"] is None
+    for name in ("source/a.jpg", "source/b.jpg"):
+        record = again[name]
+        assert record["status"] == "already_in_destination"
+        assert Path(record["duplicate_of"]).read_bytes() == full.read_bytes()
+        assert (record["duplicate_type"], record["duplicate_similarity"]) == ("exact", None)
+
+
+@pytest.mark.parametrize("gone", [True, False])
+def test_a_kept_photo_that_changed_is_not_named_as_the_same_picture(
+    tmp_path: Path, gone: bool
+) -> None:
+    library = Library(tmp_path)
+    kept = photo(library.source / "a.jpg", 1)
+    twin = copy(kept, library.source / "b.jpg")
+    with library.running(library.config()):
+        preview = library.preview()
+        if gone:
+            kept.unlink()
+        else:
+            photo(kept, 2)
+        record = library.records(library.run(preview))["source/b.jpg"]
+    assert record["status"] == "blocked"
+    assert twin.exists()
+    assert (record["duplicate_type"], record["duplicate_similarity"]) == (None, None)
+    assert record["duplicate_of"] is None
+
+
+def test_a_copy_that_changes_during_its_transfer_is_not_named_as_the_same_picture(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library = Library(tmp_path)
+    twin = copy(photo(library.source / "a.jpg", 1), library.source / "b.jpg")
+    real = execute_transfer
+
+    def changing(action: Any, *args: Any, **kwargs: Any) -> Any:
+        if Path(action.source.observed_path) == twin:
+            photo(twin, 2)
+        return real(action, *args, **kwargs)
+
+    monkeypatch.setattr("app.services.operation_execution.execute_transfer", changing)
+    with library.running(library.config()):
+        records = library.records(library.run(library.preview()))
+    record = records["source/b.jpg"]
+    assert (records["source/a.jpg"]["status"], record["status"]) == ("success", "blocked")
+    assert twin.exists()
+    assert (record["duplicate_type"], record["duplicate_similarity"]) == (None, None)
+    assert record["duplicate_of"] is None
+
+
+def _replace_while_compared(
+    monkeypatch: pytest.MonkeyPatch, source: Path, replacement: bytes
+) -> None:
+    """Another program rewrites ``source`` right after its content was read."""
+    real = DuplicateService.compute_hash
+
+    def replaced(path: Path, **kwargs: Any) -> str:
+        digest = real(path, **kwargs)
+        if path == source:
+            path.write_bytes(replacement)
+        return digest
+
+    monkeypatch.setattr(DuplicateService, "compute_hash", staticmethod(replaced))
+
+
+@pytest.mark.parametrize("case", ["replaced", "restored", "added"])
+def test_a_photo_that_changes_while_it_is_compared_is_not_called_already_there(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    library = Library(tmp_path)
+    known = photo(library.destination / "b.jpg", 1)
+    new = photo(tmp_path / "new.jpg", 2).read_bytes()
+    source = library.source / "a.jpg"
+    if case != "added":
+        source.write_bytes(known.read_bytes() if case == "replaced" else new)
+    photo(library.source / "other.jpg", 3)
+    with library.running(library.config()):
+        preview = library.preview()
+        copy(known, source)
+        _replace_while_compared(monkeypatch, source, new)
+        records = library.records(library.run(preview))
+    record = records["source/a.jpg"]
+    assert record["status"] == "blocked"
+    assert (record["duplicate_type"], record["duplicate_of"]) == (None, None)
+    assert source.read_bytes() == new
+    assert records["source/other.jpg"]["status"] == "success"
+
+
+@pytest.mark.parametrize("replaced", ["left", "right"])
+def test_files_that_change_while_they_are_compared_are_not_the_same(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, replaced: str
+) -> None:
+    """Every other claim that a file is already there rests on these comparisons."""
+    left = photo(tmp_path / "left.jpg", 1)
+    right = copy(left, tmp_path / "right.jpg")
+    original = copy(left, tmp_path / "original.jpg")
+    new = photo(tmp_path / "new.jpg", 2).read_bytes()
+    digest = stream_sha256(left)[0]
+    assert companion_coverage.same_content(left, right)
+    assert known_placement(left, right) == right
+    assert destination_keeper_still_holds(right, digest)
+
+    def rewriting(path: Path, *args: Any, **kwargs: Any) -> tuple[str, int]:
+        measured = stream_sha256(path, *args, **kwargs)
+        if path.stem == replaced:
+            path.write_bytes(new)
+        return measured
+
+    for module in (companion_coverage, duplicate_service):
+        monkeypatch.setattr(module, "stream_sha256", rewriting)
+    for compare in (companion_coverage.same_content, known_placement):
+        copy(original, left)
+        copy(original, right)
+        assert not compare(left, right)
+    copy(original, right)
+    assert destination_keeper_still_holds(right, digest) is (replaced == "left")
+
+
+def test_preview_and_dry_run_do_not_call_a_replaced_photo_identical(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library = Library(tmp_path)
+    known = photo(library.destination / "b.jpg", 1)
+    source = copy(known, library.source / "a.jpg")
+    _replace_while_compared(monkeypatch, source, photo(tmp_path / "new.jpg", 2).read_bytes())
+    with library.running(library.config()):
+        assert statuses(library.preview()) == {"a.jpg": "sort"}
+        copy(known, source)
+        assert library.dry_run()["already_in_destination"] == 0
 
 
 def test_a_second_run_accepts_decisions_about_files_already_sorted(tmp_path: Path) -> None:

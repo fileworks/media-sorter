@@ -33,7 +33,7 @@ from app.core.destination_paths import (
 )
 from app.core.exceptions import ConflictError, PlanAuthorizationError
 from app.core.integrity import MutationActionKind, SourceEffect
-from app.core.media_units import primary_rank
+from app.core.media_units import JPEG_EXTENSIONS, primary_rank
 from app.core.paths import path_identity_key
 from app.core.provenance import OutcomeProvenance
 from app.utils.change_time import change_time_ns, is_settled
@@ -194,18 +194,25 @@ def measure_destination(
             contents.append(described)
             shapes.append(described)
             continue
-        size = entry.stat(follow_symlinks=False).st_size
+        stat = entry.stat(follow_symlinks=False)
+        size = stat.st_size
         digest = hashlib.sha256()
-        with open(entry.path, "rb") as handle:
-            while chunk := handle.read(1024 * 1024):
-                if is_cancelled is not None and is_cancelled():
-                    raise DestinationCheckCancelled
-                digest.update(chunk)
-                done += len(chunk)
-                if on_progress is not None:
-                    on_progress(files, done)
+        try:
+            with open(entry.path, "rb") as handle:
+                while chunk := handle.read(1024 * 1024):
+                    if is_cancelled is not None and is_cancelled():
+                        raise DestinationCheckCancelled
+                    digest.update(chunk)
+                    done += len(chunk)
+                    if on_progress is not None:
+                        on_progress(files, done)
+            content = digest.hexdigest()
+        except OSError:
+            # A file in use or damaged is never written to, so it keeps nobody from
+            # sorting. Once it can be read again, the preview is made anew.
+            content = f"unreadable:{size}:{stat.st_mtime_ns}"
         files += 1
-        contents.append(f"file:{relative}:{digest.hexdigest()}")
+        contents.append(f"file:{relative}:{content}")
         shapes.append(f"file:{relative}:{size}")
     return DestinationEvidence(
         _destination_token("destination-v1", contents),
@@ -242,7 +249,8 @@ def destination_still_as_planned(planned: str, live: str) -> bool:
 def stale_destination_error(plan_id: str) -> ConflictError:
     """The one refusal for destination drift, at the start route and in the task."""
     return ConflictError(
-        "The destination changed after preview; generate and review a new plan.",
+        "The destination changed after preview, or a file in it was in use; "
+        "generate and review a new plan.",
         details={"reason": "stale_destination", "plan_id": plan_id},
     )
 
@@ -599,7 +607,6 @@ class FrozenSortPlan(BaseModel):
         anchors = {item.source_path: item for item in self.no_action_files}
         stays: list[PlannedNoAction] = []
         effective: list[ReviewedSet] = []
-        left_companions = 0
         followed_by = {
             source: reviewed.keep
             for reviewed in sets
@@ -619,9 +626,7 @@ class FrozenSortPlan(BaseModel):
             effective.append(reviewed)
             if reviewed.keep_all:
                 if self.unique_files_stay:
-                    before = len(draft.dropped)
                     left = _leave_unique_files(draft, group_indices)
-                    left_companions += len(draft.dropped) - before - len(left)
                     stays.extend(left)
                     anchors.update((item.source_path, item) for item in left)
                 _rewrite_distinct_set(
@@ -678,7 +683,6 @@ class FrozenSortPlan(BaseModel):
                 "reviewed_sets": tuple(effective),
                 "no_action_files": (*self.no_action_files, *stays, *draft.settled.values()),
                 "skip_count": self.skip_count + len(stays) + len(draft.settled),
-                "companions_left_in_place": self.companions_left_in_place + left_companions,
             }
         )
         return derived.model_copy(update={"impact": derived._impact()})
@@ -1264,18 +1268,19 @@ def build_impact(
     """
     quarantines = [action for action in actions if action.kind == "quarantine"]
     primaries = [action for action in actions if action.companion_role is None]
-    companion_only = set(_unit_primaries(actions)) - {
-        action.source_path if action.unit_id is not None else None for action in primaries
-    }
-    sortable_primaries = sum(
-        action.disposition == "sort" and action.companion_role is None for action in actions
-    )
+    sorted_files = [action for action in primaries if action.disposition == "sort"]
+    converted = [
+        action
+        for action in sorted_files
+        if converts_media
+        and Path(action.reviewed_destination_path).suffix.casefold()
+        != Path(action.source_path).suffix.casefold()
+    ]
     return FrozenSortImpact(
         # A count of reviewed primary files the run will act on, not a flag.
         # Companions are separate actions but remain part of their primary's
-        # group, so preflight must not count them twice. A companion added to an
-        # already sorted unit has no primary action and counts for itself.
-        actionable_groups=len(primaries) + len(companion_only),
+        # group, so preflight must not count them twice.
+        actionable_groups=len(primaries),
         copy_count=sum(action.kind == "copy" for action in actions),
         move_count=sum(action.kind == "move" for action in actions),
         quarantine_count=len(quarantines),
@@ -1287,18 +1292,18 @@ def build_impact(
         # no conversion discards its original. The counter that drove the
         # "originals will not be retained" warning now drives nothing.
         conversion_without_originals=0,
-        conversion_originals_retained=sortable_primaries if converts_media else 0,
-        estimated_converted_bytes=(
-            sum(
-                action.expected_size_bytes
-                for action in actions
-                if action.disposition == "sort" and action.companion_role is None
-            )
-            if converts_media
-            else 0
-        ),
+        conversion_originals_retained=len(converted),
+        estimated_converted_bytes=sum(action.expected_size_bytes for action in converted),
         companions_left_in_place=companions_left_in_place,
-        embedded_tag_count=sortable_primaries if embeds_tags else 0,
+        # Only a JPEG is ever changed, and one that cannot be converted stays a JPEG.
+        embedded_tag_count=sum(
+            embeds_tags
+            and any(
+                Path(path).suffix.lower() in JPEG_EXTENSIONS
+                for path in (action.source_path, action.reviewed_destination_path)
+            )
+            for action in sorted_files
+        ),
         unresolved_count=unresolved_count,
     )
 
@@ -1391,11 +1396,11 @@ def build_frozen_sort_plan(
                     # copy would put `keeper_path` on a `disposition="sort"`
                     # action for the first time — and `_planned_keeper_index`
                     # uses `keeper_path is None` as its last-resort keeper test.
-                    # `keeper_path` means "this file follows another copy", and
-                    # only a quarantining status means that.
+                    # `keeper_path` means "this file follows another copy". Junk and
+                    # undated files may look like another one and follow none.
                     keeper_path=(
                         str(item["duplicate_of"])
-                        if status in quarantine_statuses and item.get("duplicate_of") is not None
+                        if status == "duplicate" and item.get("duplicate_of") is not None
                         else None
                     ),
                     ai_tags=(
@@ -1410,9 +1415,7 @@ def build_frozen_sort_plan(
             if companion.get("status") == "left_in_place":
                 companions_left += 1
                 continue
-            # Completing an already sorted unit always copies: its main file
-            # stays in the source, and moving only the companion would split it.
-            copies_companion = config.copy_instead_of_move or bool(companion.get("repair"))
+            copies_companion = config.copy_instead_of_move
             companion_source = companion.get("source")
             companion_destination = companion.get("destination")
             if not companion_source or not companion_destination:
@@ -1565,7 +1568,7 @@ class FrozenPlanGuard:
             unit_id=unit_id,
             companion_role=companion_role,
         )
-        planned = self._remaining.get(candidate.identity)
+        planned = self._remaining.get(candidate.identity) or self._beside_unconverted(candidate)
         if planned is None:
             raise PlanAuthorizationError(
                 "The executable action differs from the reviewed plan; generate preview again.",
@@ -1585,8 +1588,32 @@ class FrozenPlanGuard:
                 reason="source_resized",
                 source_path=str(source),
             )
-        self._remaining.pop(candidate.identity)
+        self._remaining.pop(planned.identity)
         return planned
+
+    def _beside_unconverted(self, candidate: FrozenSortAction) -> FrozenSortAction | None:
+        """The action of a sidecar whose main file could not be converted.
+
+        `IMG.jpg.xmp` carries the format of its main file. That file may stay at
+        the authorized name it arrives with, so its sidecar may stay beside it.
+        """
+        planned = self._remaining.get(
+            self._by_file.get(
+                (candidate.source_path, candidate.unit_id, candidate.companion_role), ""
+            )
+        )
+        if planned is None or planned.unit_primary_path is None:
+            return None
+        primary = next(
+            action
+            for action in self.plan.actions
+            if action.source_path == planned.unit_primary_path and action.companion_role is None
+        )
+        beside = companion_destination(
+            Path(primary.destination_path), Path(candidate.source_path), Path(primary.source_path)
+        )
+        same = str(beside) == candidate.destination_path and planned.kind == candidate.kind
+        return planned if same and planned.source_effect == candidate.source_effect else None
 
     def verify_final_destination(
         self,

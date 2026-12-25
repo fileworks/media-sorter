@@ -1,8 +1,6 @@
 """Metadata service — read/write EXIF and video metadata."""
 
-import contextlib
 import os
-import subprocess
 import tempfile
 from collections.abc import Callable
 from datetime import datetime
@@ -12,40 +10,26 @@ from xml.sax.saxutils import escape
 
 from app.core.logging_config import get_logger
 from app.services.conversion_publication import ConversionPublicationError, promote_no_clobber
+from app.services.exif_edit import with_dates, with_keywords
 from app.services.safe_rewrite import rewrite
-from app.utils.ffmpeg_utils import run_ffprobe_json, stream_inventory
-from app.utils.media_utils import is_video
+from app.utils.ffmpeg_utils import run_ffprobe_json
 
 logger = get_logger(__name__)
 
-# piexif can only WRITE EXIF into JPEG; it reads TIFF but refuses to insert there
 _EXIF_EXTENSIONS = {".jpg", ".jpeg", ".jpe", ".jfif"}
 
-# MP4/MOV-family containers need ``-movflags use_metadata_tags`` for ffmpeg to
-# write a non-standard ``keywords`` tag; other containers (mkv/webm/avi) accept
-# arbitrary metadata keys directly.
-_MOV_LIKE_EXTENSIONS = {".mp4", ".mov", ".m4v", ".m4a"}
 
-
-def _change_exif(path: Path, change: Callable[[dict[str, Any]], None]) -> None:
-    """Apply *change* to the EXIF data of a JPEG, read from the version it replaces."""
-    import piexif
-
+def _change_exif(path: Path, change: Callable[[bytes], bytes]) -> None:
+    """Publish a JPEG with *change* applied, read from the version it replaces."""
     with rewrite(path) as new:
-        exif_dict: dict[str, Any] = {}
-        with contextlib.suppress(Exception):
-            exif_dict = piexif.load(str(path))
-        for section in ("0th", "Exif"):
-            exif_dict.setdefault(section, {})
-        change(exif_dict)
-        piexif.insert(piexif.dump(exif_dict), str(path), str(new.candidate))
+        new.candidate.write_bytes(change(path.read_bytes()))
         new.publish()
 
 
-def _holds_keywords(path: Path, joined: str) -> bool:
-    data = run_ffprobe_json(path, "format_tags", timeout=30) or {}
-    tags = (data.get("format") or {}).get("tags") or {}
-    return any(name.lower() == "keywords" and value == joined for name, value in tags.items())
+def _with_new(existing: list[str], keywords: list[str]) -> list[str]:
+    """The keywords a file already has, then those it does not have yet."""
+    known = {word.strip().casefold() for word in existing}
+    return existing + [word for word in keywords if word.casefold() not in known]
 
 
 class MetadataService:
@@ -58,16 +42,7 @@ class MetadataService:
         if path.suffix.lower() not in _EXIF_EXTENSIONS:
             return False
         try:
-            import piexif
-
-            date_str = dt.strftime("%Y:%m:%d %H:%M:%S").encode()
-
-            def change(exif_dict: dict[str, Any]) -> None:
-                exif_dict["Exif"][piexif.ExifIFD.DateTimeOriginal] = date_str
-                exif_dict["Exif"][piexif.ExifIFD.DateTimeDigitized] = date_str
-                exif_dict["0th"][piexif.ImageIFD.DateTime] = date_str
-
-            _change_exif(path, change)
+            _change_exif(path, lambda data: with_dates(data, dt.strftime("%Y:%m:%d %H:%M:%S")))
             logger.debug("Set creation date", path=str(path), date=dt.isoformat())
             return True
 
@@ -79,12 +54,14 @@ class MetadataService:
         """Embed *keywords* (tags) into the media file at *path*.
 
         Strategy by type:
-          * JPEG → EXIF ``XPKeywords`` (the Windows Explorer "Tags" field)
-            plus ``ImageDescription``, merged into existing EXIF via piexif.
-          * Video (mp4/mov/mkv/…) → an ffmpeg stream-copy remux that writes a
-            ``keywords`` metadata tag (no re-encode).
-          * Everything else (PNG/HEIC/TIFF/RAW) → a portable ``<file>.xmp`` sidecar
-            with a ``dc:subject`` bag, read by digiKam/Lightroom/Apple Photos.
+          * JPEG → EXIF ``XPKeywords`` (the Windows Explorer "Tags" field). No
+            caption is written: it may stand elsewhere in the file. Everything
+            else in the file stays byte for byte as it was, and keywords it
+            already has stay in front of the new ones.
+          * Everything else, and a JPEG whose EXIF is damaged → a portable
+            ``<file>.xmp`` sidecar with a ``dc:subject`` bag, read by
+            digiKam/Lightroom/Apple Photos. A video is never written: rewriting
+            its container drops metadata such as an embedded XMP packet.
 
         Returns ``"embedded"``, ``"sidecar"``, or ``""`` (nothing written). Always
         best-effort: a failure logs a warning and returns ``""`` so the caller
@@ -94,10 +71,7 @@ class MetadataService:
         if not cleaned:
             return ""
 
-        suffix = path.suffix.lower()
-        if suffix in _EXIF_EXTENSIONS:
-            return "embedded" if self._write_exif_keywords(path, cleaned) else ""
-        if is_video(path) and self._write_video_keywords(path, cleaned):
+        if path.suffix.lower() in _EXIF_EXTENSIONS and self._write_exif_keywords(path, cleaned):
             return "embedded"
         return "sidecar" if self._write_xmp_sidecar(path, cleaned) else ""
 
@@ -105,8 +79,8 @@ class MetadataService:
         """Record *keywords* beside the media without touching its bytes.
 
         This is the Organize Only route for derived tags: a standards-shaped
-        ``<file>.xmp`` sidecar for every format, including the JPEG/TIFF and
-        video files that :meth:`write_keywords` would otherwise rewrite.
+        ``<file>.xmp`` sidecar for every format, including the JPEGs
+        that :meth:`write_keywords` would otherwise rewrite.
         """
         cleaned = [k.strip() for k in keywords if k and k.strip()]
         if not cleaned:
@@ -115,61 +89,16 @@ class MetadataService:
 
     @staticmethod
     def _write_exif_keywords(path: Path, keywords: list[str]) -> bool:
-        """Write keywords to EXIF XPKeywords + ImageDescription (JPEG)."""
+        """Write keywords to EXIF XPKeywords (JPEG)."""
         try:
-            import piexif
-
-            # XPKeywords: UCS-2 (UTF-16LE), semicolon-separated, NUL-terminated —
-            # this is the field Windows Explorer surfaces as "Tags".
-            xp = ";".join(keywords).encode("utf-16le") + b"\x00\x00"
-            # ImageDescription is ASCII-typed; keep it broadly readable.
-            desc = ", ".join(keywords).encode("ascii", "ignore")
-
-            def change(exif_dict: dict[str, Any]) -> None:
-                exif_dict["0th"][piexif.ImageIFD.XPKeywords] = xp
-                exif_dict["0th"][piexif.ImageIFD.ImageDescription] = desc
-
-            _change_exif(path, change)
+            _change_exif(
+                path,
+                lambda data: with_keywords(data, lambda existing: _with_new(existing, keywords)),
+            )
             logger.debug("Embedded keywords in EXIF", path=str(path), count=len(keywords))
             return True
         except Exception as exc:
             logger.warning("Failed to embed EXIF keywords", path=str(path), error=str(exc))
-            return False
-
-    @staticmethod
-    def _write_video_keywords(path: Path, keywords: list[str]) -> bool:
-        """Write a ``keywords`` metadata tag to a video via an ffmpeg remux."""
-        joined = ",".join(keywords)
-        try:
-            with rewrite(path) as new:
-                tmp = new.candidate
-                cmd = ["ffmpeg", "-v", "error", "-i", str(path)]
-                # Without a map ffmpeg keeps one stream of each kind and drops the rest.
-                cmd += ["-map", "0", "-copy_unknown", "-map_metadata", "0", "-c", "copy"]
-                if path.suffix.lower() in _MOV_LIKE_EXTENSIONS:
-                    cmd += ["-movflags", "use_metadata_tags"]
-                cmd += ["-metadata", f"keywords={joined}", "-y", str(tmp)]
-                result = subprocess.run(cmd, capture_output=True, timeout=120)
-                if result.returncode != 0 or not tmp.exists() or tmp.stat().st_size == 0:
-                    logger.warning(
-                        "Failed to embed video keywords",
-                        path=str(path),
-                        stderr=result.stderr[:200].decode("utf-8", "replace"),
-                    )
-                    return False
-                before, after = stream_inventory(path), stream_inventory(tmp)
-                if before is None or after is None or before - after:
-                    logger.warning("Video keywords would lose a stream", path=str(path))
-                    return False
-                if not _holds_keywords(tmp, joined):
-                    # AVI and MPEG-TS accept the option and drop the tag.
-                    logger.info("This video format cannot hold keywords", path=str(path))
-                    return False
-                new.publish()
-            logger.debug("Embedded keywords in video", path=str(path), count=len(keywords))
-            return True
-        except (subprocess.TimeoutExpired, OSError) as exc:
-            logger.warning("Failed to embed video keywords", path=str(path), error=str(exc))
             return False
 
     @staticmethod
@@ -221,12 +150,11 @@ class MetadataService:
         Returns True on success. Only works for JPEG.
         """
         try:
+            import piexif
 
-            def change(current: dict[str, Any]) -> None:
-                current.clear()
-                current.update(exif_dict)
-
-            _change_exif(path, change)
+            with rewrite(path) as new:
+                piexif.insert(piexif.dump(exif_dict), str(path), str(new.candidate))
+                new.publish()
             logger.debug("Wrote EXIF", path=str(path))
             return True
         except Exception as exc:

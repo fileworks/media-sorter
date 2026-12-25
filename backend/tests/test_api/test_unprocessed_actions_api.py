@@ -5,6 +5,8 @@ from __future__ import annotations
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from app.services.sorting_support import SortingSupportMixin
 from tests.library_scenario import Library, copy, photo
 
@@ -38,6 +40,53 @@ def test_a_vanished_companion_makes_the_unit_incomplete(tmp_path: Path) -> None:
 
     assert record["status"] == "incomplete_unit"
     assert (result["outcome"], result["failed"], result["incomplete_units"]) == ("partial", 0, 1)
+
+
+@pytest.mark.parametrize("copies", [True, False])
+def test_a_companion_that_was_not_placed_has_no_place_in_the_report(
+    tmp_path: Path, copies: bool
+) -> None:
+    """It arrived after preview, so only the photo it belongs to was sorted."""
+    library = Library(tmp_path)
+    sidecar = photo(library.source / "a.jpg", 1).with_suffix(".xmp")
+    with library.running(library.config(copy_instead_of_move=copies)):
+        preview = library.preview()
+        sidecar.write_text("edits")
+        records = library.records(library.run(preview))
+
+    assert library.placed() == {"2024/a.jpg"}
+    assert records["source/a.jpg"]["dest_path"] == str(library.destination / "2024" / "a.jpg")
+    late = records["source/a.xmp"]
+    assert (late["status"], late["dest_path"]) == ("incomplete_unit", None)
+    assert late["would_be_destination"] == str(library.destination / "2024" / "a.xmp")
+    assert sidecar.read_text() == "edits"
+
+
+def test_a_companion_that_became_too_small_counts_as_left_behind(tmp_path: Path) -> None:
+    library = Library(tmp_path)
+    sidecar = photo(library.source / "a.jpg", 1).with_suffix(".xmp")
+    sidecar.write_text("edits" * 600)
+    with library.running(library.config(min_file_size_kb=1, copy_instead_of_move=False)):
+        preview = library.preview()
+        sidecar.write_text("edits")
+        result = library.run(preview)
+    assert sidecar.exists()
+    assert (result["incomplete_units"], result["uncovered_companions"]) == (1, 1)
+
+
+def test_one_incomplete_unit_is_counted_once(tmp_path: Path) -> None:
+    library = Library(tmp_path)
+    original = photo(library.source / "a.jpg", 1)
+    changed, gone = original.with_suffix(".xmp"), original.with_suffix(".aae")
+    changed.write_text("edits")
+    gone.write_text("other edits")
+    with library.running(library.config()):
+        preview = library.preview()
+        changed.write_text("new edits")
+        gone.unlink()
+        result = library.run(preview)
+    assert (result["media_units"], result["companion_files"]) == (1, 2)
+    assert (result["incomplete_units"], result["uncovered_companions"]) == (1, 1)
 
 
 def test_deliberate_skips_and_failures_are_not_reported_twice(tmp_path: Path) -> None:

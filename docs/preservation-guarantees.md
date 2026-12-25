@@ -41,12 +41,10 @@ taken, the complete unit gets the same `_001` suffix, so two equally named sidec
 arrive.
 
 When a later run finds the main file already in the library, it compares each companion
-by content. A companion that is missing beside the unit's own earlier placement is
-planned explicitly and added by copy, also in Move mode. A different file under that name
-is never overwritten, and a companion is never attached to an identical file that a
-recorded run brought from another origin; both cases stay in the source and are reported.
-Without a record, for example for photos copied by hand, the matching name and identical
-photo decide.
+by content. One that lies beside a copy of its photo counts as there. Any other companion
+stays in the source and is reported, for example edits made after the first run, or a file
+a power cut left behind. It is never added later, because an identical photo can have other
+edits. Copy it there yourself if it belongs there.
 
 Repeating a copy run adds nothing to the review folders either. A file whose identical
 content is already at its place in `_undated`, `_junk`, `_corrupted` or `_copies`, plain
@@ -184,6 +182,12 @@ saved into the file meanwhile, both versions are kept. On Windows a program that
 open for writing is noticed until the old version is gone, on drives that support it (NTFS).
 macOS, Linux and exFAT offer no such lock: what a program writes into the already open file
 during the last comparison is lost. Do not edit photos in a library that is being processed.
+
+A comparison ("already in destination", "looks like") describes the files as they were when
+they were read. Its result is dropped when size, file ID or times show that a file changed
+since then. Two versions with the same size and times cannot be told apart that way, so do not
+edit photos while a run compares them. The comparison itself never removes an original: a file
+reported as already there stays in the source.
 
 Optimization, which would replace files under a quality promise, additionally requires a
 per-format **validation contract** that has passed curated fixtures. No format has passed

@@ -24,10 +24,17 @@ export const REPORT_FILTER_TABS: readonly {
   { id: "sorted", statuses: ["success"] },
   { id: "quarantined", statuses: ["unknown_date", "future_date", "corrupted", "junk"] },
   { id: "duplicates", statuses: ["duplicate", "already_in_destination"] },
-  { id: "kept", statuses: ["kept_in_place", "companion_left_in_place"] },
+  { id: "kept", statuses: ["kept_in_place"] },
   {
     id: "failed",
-    statuses: ["failed", "incomplete_unit", "cancelled", "blocked", "unmatched_companion"],
+    statuses: [
+      "failed",
+      "incomplete_unit",
+      "cancelled",
+      "blocked",
+      "companion_left_in_place",
+      "unmatched_companion",
+    ],
   },
 ];
 
@@ -41,3 +48,25 @@ export function reportTabForStatus(status: string): ReportFilterTab | null {
   }
   return null;
 }
+
+/**
+ * Where a file of a finished run is now, or null when it was not placed.
+ *
+ * Only a file that is already there has a stand-in. A photo that merely looks like
+ * another one is not safe at that other place.
+ */
+export function placeOf(
+  status: string,
+  destination: string | null | undefined,
+  duplicateOf: string | null | undefined,
+): string | null {
+  return destination || (status === "already_in_destination" && duplicateOf) || null;
+}
+
+/** Statuses whose file may have gone missing or changed; the note says what is known. */
+export const UNCERTAIN_PLACE: ReadonlySet<string> = new Set([
+  "failed",
+  "incomplete_unit",
+  "blocked",
+  "cancelled",
+]);

@@ -67,6 +67,26 @@ export function reportParts(
   }));
 }
 
+/**
+ * How many files made the run end with a warning: the ones that need attention, damaged
+ * photos that were set aside, and sorted files where something could not be done.
+ */
+export function notedCount(
+  summary: OperationReport["summary"],
+  files: readonly { status: string; error_message: string | null }[],
+): number {
+  if (files.length === 0) {
+    const attention = reportParts(summary, files).find((part) => part.id === "attention");
+    return (attention?.value ?? 0) + summary.corrupted;
+  }
+  return files.filter(
+    ({ status, error_message }) =>
+      reportTabForStatus(status) === "failed" ||
+      status === "corrupted" ||
+      (status === "success" && error_message),
+  ).length;
+}
+
 /** The same parts while the run is going on, from the backend's tally per status. */
 export function liveParts(outcomes: Readonly<Record<string, number>>): RunPart[] {
   const sum = (tab: ReportFilterTab) =>

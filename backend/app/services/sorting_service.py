@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import os
-import tempfile
 import time
 import uuid
 from collections import Counter
@@ -48,14 +47,15 @@ from app.services.conversion_service import (
     predicted_video_suffix,
 )
 from app.services.dedup_index import (
-    DedupIndex,
     comparison_registry,
+    covered_by,
     remember_derived_result,
-    resolve_index_path,
+    renew_old_index,
 )
 from app.services.destination import (
     build_dest_dir,
     copy_destination,
+    destination_beside,
     predicted_filename,
     quarantine_dir,
     reserve_destination,
@@ -81,8 +81,9 @@ from app.services.quarantine import store_for_state_root
 from app.services.repair_service import RepairService
 from app.services.rule_engine_service import RuleEngineService
 from app.services.run_log import publish_file_lines
-from app.services.safe_rewrite import detach
+from app.services.safe_rewrite import after_rewrites, detach, track_rewrites
 from app.services.sorting_support import (
+    MADE_FROM_SOURCE,
     NOT_CONVERTED,
     NOT_REPAIRED,
     SortingSupportMixin,
@@ -90,9 +91,12 @@ from app.services.sorting_support import (
     count_outcome,
     keeper_unavailable,
     merge_tags,
+    note_match,
+    note_unread,
     operation_outcome,
     path_digest,
     planned_category,
+    require_compared_version,
     require_destination_not_vanished,
     require_keeper,
     require_reviewed_content,
@@ -274,6 +278,7 @@ class SortingService(SortingSupportMixin):
         transition_task(task, "scanning_source")
         # Every configured input contributes files, each remembering the root
         # it came from so relative layout and quarantine structure stay correct.
+        saved_roots = await asyncio.to_thread(configured_roots, saved)
         enumerated = await self._fs.traverse_roots(
             [(item.canonical_path, item.exclusions) for item in library.inputs],
             recursive=config.recursive_scan,
@@ -284,7 +289,7 @@ class SortingService(SortingSupportMixin):
             cancel_token=cancel_signal,
             task=rich_task,
             companion_handling=config.companion_handling,
-            configured_roots=await asyncio.to_thread(configured_roots, saved),
+            configured_roots=saved_roots,
         )
         traversal = enumerated.result
         root_of = enumerated.root_of
@@ -405,30 +410,20 @@ class SortingService(SortingSupportMixin):
         # read-only registry. The refresh is incremental (stat-only for
         # unchanged files) and reports its own "indexing" phase so the bar
         # never sits frozen.
+        if not dry_run:
+            await asyncio.to_thread(renew_old_index, config)
         dest_registry: DuplicateRegistry | None = None
         if config.remove_duplicates and not cancel_signal.is_set():
-            temporary_index: tempfile.TemporaryDirectory[str] | None = None
-            try:
-                if dry_run:
-                    temporary_index = tempfile.TemporaryDirectory(prefix="mediasort-preview-index-")
-                    index_path = Path(temporary_index.name) / "dedup.sqlite3"
-                else:
-                    index_path = resolve_index_path(config)
-                index = DedupIndex(index_path)
-                # References are only read here, never themselves organized.
-                dest_registry = await asyncio.to_thread(
-                    comparison_registry,
-                    index,
-                    library,
-                    self._duplicates,
-                    perceptual=config.duplicate_perceptual_enabled,
-                    sample_video=True,
-                    cancel_event=cancel_signal,
-                    task=rich_task,
-                )
-            finally:
-                if temporary_index is not None:
-                    temporary_index.cleanup()
+            dest_registry = await asyncio.to_thread(
+                comparison_registry,
+                config,
+                library,
+                self._duplicates,
+                saved_roots,
+                keep_index=not dry_run,
+                cancel_event=cancel_signal,
+                task=rich_task,
+            )
 
         if cancel_signal.is_set():
             logger.info(
@@ -565,7 +560,9 @@ class SortingService(SortingSupportMixin):
 
             status = record["status"]
             outcomes[str(units[idx].primary)] = status
-            count_outcome(stats, unit_records, references)
+            if status == "already_in_destination":
+                record["covered_by"] = covered_by(str(record["duplicate_of"]), references)
+            count_outcome(stats, unit_records)
 
             if execution is not None:
                 publish_file_lines(unit_records, rich_task)
@@ -590,6 +587,7 @@ class SortingService(SortingSupportMixin):
             bytes_done += int(record.get("file_size") or 0)
             update_task(task, rank + 1, eta_seconds=eta, bytes_done=bytes_done)
 
+        note_unread(stats, dest_registry)
         # Drop any unprocessed slots (e.g. after a cancel); keep original order.
         file_records = [
             record
@@ -639,13 +637,15 @@ class SortingService(SortingSupportMixin):
                 operation_id,
                 execution,
             )
-            self._count_unprocessed(unprocessed, stats)
+            self._count_unprocessed(unprocessed, file_records, stats)
             file_records.extend(unprocessed)
             publish_file_lines(unprocessed, rich_task)
-        # Every reported record is either changed, deliberately left alone, or
-        # needs attention. A cancellation leaves no record for work that never
-        # started, which makes this an honest remaining-work count.
-        stats["remaining"] = max(0, stats["total"] - len(file_records))
+        # A cancellation leaves no record for a unit that never started.
+        stats["remaining"] = sum(
+            1 + len(unit.companions)
+            for unit, done in zip(units, records, strict=True)
+            if done is None
+        )
         stats["unknown_size_count"] = self._unknown_size_count(file_records)
         stats["listed"] = dict(Counter(record["status"] for record in file_records))
 
@@ -717,7 +717,6 @@ class SortingService(SortingSupportMixin):
             return self._unresolved_unit_records(unit, operation_id, config, source_root)
         if planned_destinations is None:
             planned_destinations = {}
-        primary_was_planned = str(unit.primary) in planned_destinations
         primary = self._process_file(
             file_path=unit.primary,
             source_root=source_root,
@@ -767,8 +766,6 @@ class SortingService(SortingSupportMixin):
                 config=config,
                 dry_run=dry_run,
                 operation_id=operation_id,
-                planned_destinations=planned_destinations,
-                primary_was_planned=primary_was_planned,
                 cancel_signal=cancel_signal,
                 execution=execution,
             ),
@@ -949,9 +946,7 @@ class SortingService(SortingSupportMixin):
                 # Evidence is recorded either way — the relationship is real and
                 # the report shows it. What changes is whether it may *place* a
                 # file (DEC-01).
-                record["duplicate_type"] = match.match_type
-                record["duplicate_similarity"] = match.similarity
-                record["duplicate_of"] = match.original_path
+                note_match(record, match)
 
             # DEC-01: only exact byte-identity may move a file out of its
             # ordinary destination. A perceptual match is a *suggestion* — it
@@ -959,7 +954,7 @@ class SortingService(SortingSupportMixin):
             # acting on it destroyed originals that were merely similar. The
             # match keeps its evidence fields above and the file sorts normally,
             # so nothing new enters the frozen-plan status vocabulary.
-            if match.is_duplicate and match.match_type != "exact":
+            if match.is_duplicate and match.match_type == "perceptual":
                 logger.info(
                     "Perceptual match recorded as evidence, not as placement",
                     path=str(file_path),
@@ -982,6 +977,8 @@ class SortingService(SortingSupportMixin):
                 require_settled_copy(file_path, settled)
                 record.update(
                     status="already_in_destination",
+                    duplicate_type="exact",
+                    duplicate_similarity=None,
                     duplicate_of=str(settled),
                     would_be_destination=str(settled),
                 )
@@ -990,7 +987,7 @@ class SortingService(SortingSupportMixin):
             if planned_keepers and str(file_path) in planned_keepers:
                 match = as_reviewed(match, planned_keepers[str(file_path)])
                 if match.is_duplicate:
-                    record["duplicate_of"] = match.original_path
+                    note_match(record, match)
 
             if match.is_duplicate:
                 duplicate_category_result = CategoryResult(None, 0.0, 0.0)
@@ -1029,6 +1026,7 @@ class SortingService(SortingSupportMixin):
                         duplicate_camera,
                         route_suffix,
                     ) / predicted_filename(file_path, extracted_date, config)
+                    would_be = destination_beside(would_be, file_path, companions)
                 record["would_be_destination"] = str(would_be)
                 record["category"] = duplicate_category
 
@@ -1076,8 +1074,12 @@ class SortingService(SortingSupportMixin):
                     ):
                         # Identical verified content is already present. Report
                         # the skip, but do not manufacture another copy of it.
+                        require_compared_version(file_path, match)
                         record.update(
                             status="already_in_destination",
+                            error_message=(
+                                MADE_FROM_SOURCE if match.match_type == "derived" else None
+                            ),
                             dest_path=None,
                             provenance=provenance.model_dump(mode="json"),
                         )
@@ -1387,8 +1389,8 @@ class SortingService(SortingSupportMixin):
                     provenance=provenance,
                 )
                 dest = placement.destination_path
-                original_sha256 = result_sha256(placement)
-                record["content_sha256"] = original_sha256
+                made = record["content_sha256"] = result_sha256(placement)
+                rewrites = track_rewrites()
                 record["commit_method"] = placement.commit_method
                 record["source_safety"] = placement.source_safety
                 record["preservation_warnings"] = list(placement.warnings)
@@ -1398,7 +1400,9 @@ class SortingService(SortingSupportMixin):
                 # Apply image conversion if configured. Conversion replaces media
                 # bytes, so it may only run against a reviewed profile — the
                 # policy guard, never a bare config boolean, is the boundary.
-                if config.convert_images and is_image(dest):
+                # The plan keeps the format when the camera's own JPEG lies beside it.
+                converts = dest.suffix.casefold() != planned_final.suffix.casefold()
+                if converts and config.convert_images and is_image(dest):
                     authorization.require("conversion")
                     dest, publication = self._publish_conversion(
                         dest,
@@ -1415,12 +1419,12 @@ class SortingService(SortingSupportMixin):
                         ),
                         expected_suffix=predicted_image_suffix(dest.suffix, config.image_format),
                     )
-                    record_conversion(record, publication)
+                    made = record_conversion(record, publication, made)
                     if publication.kept_original_because is not None:
                         note = NOT_CONVERTED
 
                 # Apply video conversion if configured
-                if config.convert_videos and is_video(dest):
+                if converts and config.convert_videos and is_video(dest):
                     authorization.require("conversion")
                     dest, publication = self._publish_conversion(
                         dest,
@@ -1436,7 +1440,7 @@ class SortingService(SortingSupportMixin):
                         ),
                         expected_suffix=predicted_video_suffix(dest.suffix, config.video_format),
                     )
-                    record_conversion(record, publication)
+                    made = record_conversion(record, publication, made)
                     if publication.kept_original_because is not None:
                         note = NOT_CONVERTED
 
@@ -1520,7 +1524,8 @@ class SortingService(SortingSupportMixin):
             # requested date correction that was not possible is still said.
             record.update(status="success", dest_path=str(dest), error_message=note)
             if authorization.requested and config.remove_duplicates and not dry_run:
-                remember_derived_result(config, original_sha256, dest)
+                made = after_rewrites(made, rewrites)
+                remember_derived_result(config, record["content_sha256"], file_path, dest, made)
 
         except (DuplicateCheckCancelled, InferenceCancelled):
             record["status"] = "cancelled"

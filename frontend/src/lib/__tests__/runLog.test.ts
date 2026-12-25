@@ -67,12 +67,12 @@ describe("what the backend writes about a file", () => {
       "report.note.added",
     ],
     [
-      "The file this one is a copy of could not be kept, so this one stays where it is.",
+      "The file chosen to be kept could not be confirmed, so this one stays where it is.",
       "report.note.keeperMissing",
     ],
-    ["Companion intentionally left in source; unit split.", "report.note.companionLeft"],
+    ["Companion intentionally left in source.", "report.note.companionLeft"],
     [
-      "The main file is already in the library but this companion is not; preview again to add it.",
+      "The main file is already in the library, but this companion is not; it stays in the source.",
       "report.note.companionNew",
     ],
     [
@@ -83,6 +83,12 @@ describe("what the backend writes about a file", () => {
   ])("translates %s", (text, key) => {
     expect(backend).toContain(text);
     expect(note(text)).toBe(key);
+  });
+
+  it("still translates what version 2 wrote into its reports", () => {
+    expect(note("Companion intentionally left in source; unit split.")).toBe(
+      "report.note.companionLeft",
+    );
   });
 
   it("carries the measured values over and leaves an unexpected note alone", () => {
@@ -96,6 +102,11 @@ describe("what the backend writes about a file", () => {
     expect(note("resolution 60x40 below floor (64px shorter side)")).toBe(
       "report.note.junkResolution|60x40|64",
     );
+    expect(
+      note(
+        "The library already has a a.xmp that is different or cannot be read; this companion stays in the source.",
+      ),
+    ).toBe("report.note.companionOther|a.xmp");
     expect(note("filename matches junk pattern 'thumb*'")).toBe("report.note.junkName|thumb*");
     expect(note("[Errno 28] No space left on device")).toBe("[Errno 28] No space left on device");
   });

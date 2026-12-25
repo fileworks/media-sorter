@@ -31,7 +31,13 @@ import { cn } from "@/lib/utils";
 import { formatBytes, formatDuration, leaf } from "@/lib/formatters";
 import { formatDate } from "@/lib/dateFormatters";
 import { formatMetadataSource } from "@/lib/metadataSource";
-import { REPORT_FILTER_TABS, reportTabForStatus, type ReportFilterTab } from "@/lib/reportStatuses";
+import {
+  placeOf,
+  REPORT_FILTER_TABS,
+  reportTabForStatus,
+  UNCERTAIN_PLACE,
+  type ReportFilterTab,
+} from "@/lib/reportStatuses";
 import { relativeDestination } from "@/lib/reviewRows";
 import {
   dateSourceOf,
@@ -42,7 +48,7 @@ import {
   type StatEntry,
 } from "@/lib/reportStats";
 import { recordNote } from "@/lib/runLog";
-import { partsOfFiles, reportParts, type RunPart } from "@/lib/runParts";
+import { notedCount, partsOfFiles, reportParts, type RunPart } from "@/lib/runParts";
 import { presentOutcome, type StatusTone } from "@/lib/statusPresentation";
 import type { FileOperationRecord, OperationOutcome, OperationReport } from "@/types/api";
 import { useI18n } from "@/i18n/I18nContext";
@@ -437,7 +443,7 @@ function FileTable({
               </tr>
             ) : (
               pageFiles.map((f) => {
-                const target = f.dest_path ?? (f.duplicate_of || null);
+                const target = placeOf(f.status, f.dest_path, f.duplicate_of);
                 const where = target === null ? "" : relativeDestination(target, destinationRoot);
                 return (
                   <tr key={f.id} className="h-[3.0625rem] transition-colors hover:bg-muted/40">
@@ -451,7 +457,11 @@ function FileTable({
                     </td>
                     <td className="px-3 py-1 text-muted-foreground">
                       {target === null ? (
-                        t("review.destination.stays")
+                        UNCERTAIN_PLACE.has(f.status) ? (
+                          "—"
+                        ) : (
+                          t("review.destination.stays")
+                        )
                       ) : (
                         <>
                           <p className="truncate text-foreground">
@@ -473,8 +483,8 @@ function FileTable({
                     </td>
                     <td className="px-3 py-1">
                       <div className="flex min-w-0 flex-wrap items-center gap-1">
-                        <FileStatusBadge status={f.status} />
-                        {f.duplicate_type && f.duplicate_type !== "exact" && (
+                        <FileStatusBadge status={f.status} coveredBy={f.covered_by} />
+                        {f.duplicate_type === "perceptual" && (
                           <span className="tabular-nums text-muted-foreground">
                             {t("report.similarity", { percent: f.duplicate_similarity ?? 0 })}
                           </span>
@@ -693,6 +703,11 @@ export function ReportPanel({ report }: ReportPanelProps) {
           },
         ];
   const outcome = report.outcome ?? "unknown";
+  const noted = notedCount(summary, files);
+  let detail: string = outcome;
+  if (outcome === "completed_with_warnings" && noted === 0) detail = `${outcome}.unread`;
+  // Earlier versions stored 0 here although files remained.
+  if (outcome === "cancelled" && amount("remaining") === 0) detail = `${outcome}.open`;
   const tone = outcomeTone(outcome);
   const OutcomeIcon = tone.icon;
 
@@ -711,17 +726,15 @@ export function ReportPanel({ report }: ReportPanelProps) {
               {t(`report.outcome.${outcome}`)}
             </p>
             <p className="text-xs text-muted-foreground">
-              {t(`report.outcome.${outcome}.detail`, {
+              {t(`report.outcome.${detail}.detail`, {
                 changed: (
                   amount("sorted") +
                   amount("quarantined") +
                   amount("duplicates") -
                   untouched
                 ).toLocaleString(locale),
-                attention: (
-                  amount("attention") +
-                  report.files.filter((f) => f.status === "success" && f.error_message).length
-                ).toLocaleString(locale),
+                attention: amount("attention").toLocaleString(locale),
+                noted: noted.toLocaleString(locale),
                 remaining: amount("remaining").toLocaleString(locale),
               })}
             </p>

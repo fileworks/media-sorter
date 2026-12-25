@@ -493,3 +493,27 @@ async def test_csv_text_cannot_run_as_a_spreadsheet_formula(
 
     assert "'=1+1" in csv_text and "'@home" in csv_text
     assert '"=1+1"' in json_text and '"@home"' in json_text
+
+
+@pytest.mark.asyncio
+async def test_an_older_report_names_no_place_and_no_match_for_a_blocked_file(
+    report_service: tuple[ReportService, str], test_db: DatabaseManager
+) -> None:
+    """Version 2 noted what was intended and assumed, also when the transfer refused it."""
+    service, operation_id = report_service
+    with test_db._connect() as conn:
+        conn.execute(
+            "UPDATE file_operations SET status = 'blocked', dest_path = '/out/a.xmp',"
+            " would_be_destination = NULL, duplicate_type = 'exact', duplicate_similarity = 100,"
+            " duplicate_of = '/out/b.xmp' WHERE operation_id = ?",
+            (operation_id,),
+        )
+    report = await service.get_report(operation_id)
+    assert {file["dest_path"] for file in report["files"]} == {None}
+    assert {file["would_be_destination"] for file in report["files"]} == {"/out/a.xmp"}
+    matches = {
+        (file["duplicate_type"], file["duplicate_similarity"], file["duplicate_of"])
+        for file in report["files"]
+    }
+    assert matches == {(None, None, None)}
+    assert report["statistics"]["largest_files"] == []

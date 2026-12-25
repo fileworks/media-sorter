@@ -11,6 +11,7 @@
     "attention": [
       "blocked",
       "cancelled",
+      "companion_left_in_place",
       "failed",
       "incomplete_unit",
       "unmatched_companion"
@@ -26,7 +27,6 @@
       "unknown_date"
     ],
     "skipped": [
-      "companion_left_in_place",
       "kept_in_place"
     ],
     "sorted": [

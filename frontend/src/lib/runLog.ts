@@ -26,6 +26,7 @@ export interface FileLine {
   source: string;
   destination: string | null;
   duplicateOf: string | null;
+  coveredBy: "reference" | "destination" | null;
   error: string | null;
 }
 
@@ -42,6 +43,7 @@ export function fileLine(entry: LogEntry): FileLine | null {
     source,
     destination: text(entry.context?.destination),
     duplicateOf: text(entry.context?.duplicate_of),
+    coveredBy: text(entry.context?.covered_by) as FileLine["coveredBy"],
     error: text(entry.context?.error),
   };
 }
@@ -114,18 +116,22 @@ const NOTES: Readonly<Record<string, string>> = {
     "report.note.notConverted",
   "This file is damaged and could not be repaired. It was sorted unchanged.":
     "report.note.notRepaired",
+  "The library already has a file made from this one. The two are not identical.":
+    "report.note.madeFromSource",
   "A planned source changed after preview; generate preview again.": "report.note.changed",
   "A planned source changed size after preview; generate preview again.": "report.note.changed",
   "The final destination differs from the reviewed plan; generate preview again.":
     "report.note.changed",
   "This file was added after the preview and stays where it is; generate preview again to include it.":
     "report.note.added",
-  "The file this one is a copy of could not be kept, so this one stays where it is.":
+  "The file chosen to be kept could not be confirmed, so this one stays where it is.":
     "report.note.keeperMissing",
   "The destination is verified but the source could not be removed. The source was retained; review the unresolved integrity action.":
     "report.note.sourceNotRemoved",
+  "Companion intentionally left in source.": "report.note.companionLeft",
+  // Reports of version 2.
   "Companion intentionally left in source; unit split.": "report.note.companionLeft",
-  "The main file is already in the library but this companion is not; preview again to add it.":
+  "The main file is already in the library, but this companion is not; it stays in the source.":
     "report.note.companionNew",
   "The primary or an earlier unit member did not commit.": "report.note.companionWithoutPrimary",
 };
@@ -143,6 +149,10 @@ const MEASURED: readonly (readonly [RegExp, string])[] = [
     "report.note.junkResolution",
   ],
   [/^filename matches junk pattern '(?<pattern>.*)'$/, "report.note.junkName"],
+  [
+    /^The library already has a (?<name>.+) that is different or cannot be read; this companion stays in the source\.$/,
+    "report.note.companionOther",
+  ],
   [/^inside junk directory '(?<folder>.*)'$/, "report.note.junkFolder"],
 ];
 

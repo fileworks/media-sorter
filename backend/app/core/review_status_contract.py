@@ -65,9 +65,9 @@ OPERATION_RECORD_STATUSES: Final = frozenset(
     {
         # Placed at its reviewed destination and verified.
         "success",
-        # Deliberate non-moves. Both are successful outcomes in which nothing
-        # was transferred, which is why neither belongs under "Sorted".
+        # A deliberate non-move, which is why it does not belong under "Sorted".
         "kept_in_place",
+        # A side file that is not in the library beside its photo.
         "companion_left_in_place",
         # Routed to a review folder rather than the dated destination.
         "already_in_destination",
@@ -92,8 +92,15 @@ RECORD_STATUS_GROUPS: Final[dict[str, tuple[str, ...]]] = {
     "sorted": ("success",),
     "duplicates": ("already_in_destination", "duplicate"),
     "quarantined": ("corrupted", "future_date", "junk", "unknown_date"),
-    "skipped": ("companion_left_in_place", "kept_in_place"),
-    "attention": ("blocked", "cancelled", "failed", "incomplete_unit", "unmatched_companion"),
+    "skipped": ("kept_in_place",),
+    "attention": (
+        "blocked",
+        "cancelled",
+        "companion_left_in_place",
+        "failed",
+        "incomplete_unit",
+        "unmatched_companion",
+    ),
 }
 
 

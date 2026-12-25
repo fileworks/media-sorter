@@ -14,6 +14,7 @@ import sys
 import tempfile
 from collections.abc import Iterator
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -29,6 +30,26 @@ _UNSUPPORTED = frozenset(
     for name in ("ENOTSUP", "EOPNOTSUPP", "EINVAL", "ENOSYS", "EPERM", "EMLINK")
     if (code := getattr(errno, name, None)) is not None
 )
+
+
+#: What this thread rewrote since `track_rewrites`: the digests before and after.
+_rewrites: ContextVar[list[tuple[str, str]] | None] = ContextVar("rewrites", default=None)
+
+
+def track_rewrites() -> list[tuple[str, str]]:
+    """Start a new list of what is rewritten from here on, and return it."""
+    made: list[tuple[str, str]] = []
+    _rewrites.set(made)
+    return made
+
+
+def after_rewrites(sha256: str | None, rewrites: list[tuple[str, str]]) -> str | None:
+    """The digest a file has after *rewrites*, or `None` when one began from another file."""
+    for before, after in rewrites:
+        if before != sha256:
+            return None
+        sha256 = after
+    return sha256
 
 
 @dataclass(frozen=True)
@@ -49,6 +70,8 @@ class Rewrite:
         """
         with self.candidate.open("rb+") as handle:
             os.fsync(handle.fileno())
+        made = _rewrites.get()
+        published = None if made is None else stream_sha256(self.candidate)[0]
         os.rename(self.path, self._previous)
         try:
             if stream_sha256(self._previous)[0] != self._sha256:
@@ -58,6 +81,8 @@ class Rewrite:
         except BaseException:
             _put_back(self._previous, self.path)
             raise
+        if made is not None and published is not None:
+            made.append((self._sha256, published))
         # A program that had the file open could still save into it until now.
         if not _discard_unchanged(self._previous, self._sha256):
             _put_back(self._previous, self.path)

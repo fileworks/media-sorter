@@ -48,17 +48,17 @@ from app.services.companion_coverage import (
     existing_placement,
     same_content,
 )
-from app.services.dedup_index import is_covered_by
 from app.services.destination import (
     build_dest_dir,
     companion_destination,
+    destination_beside,
     normalized_suffix,
     predicted_filename,
     quarantine_dir,
     rename_stem,
     reserve_destination,
 )
-from app.services.duplicate_service import DuplicateMatch
+from app.services.duplicate_service import DuplicateMatch, DuplicateRegistry, current_version
 from app.services.extraction_service import DateExtractionService
 from app.services.junk_filter import classify_junk
 from app.services.operation_execution import OperationExecution
@@ -124,6 +124,8 @@ def require_reviewed_destination(
 DATE_NOT_CORRECTED = "The wrong date inside this file could not be corrected."
 NOT_CONVERTED = "This file could not be converted. It was sorted in its original format."
 NOT_REPAIRED = "This file is damaged and could not be repaired. It was sorted unchanged."
+#: Said on a file that stayed because the library holds what a run made from it.
+MADE_FROM_SOURCE = "The library already has a file made from this one. The two are not identical."
 
 
 def operation_outcome(stats: dict[str, Any], *, cancelled: bool) -> OperationOutcomeCode:
@@ -221,12 +223,28 @@ def as_reviewed(match: DuplicateMatch, keeper: str | None) -> DuplicateMatch:
         return match
     if keeper is None and not match.is_duplicate:
         return match
+    if keeper is not None and keeper != match.original_path:
+        # Measured against another file, so it says nothing about this keeper.
+        match = replace(match, match_type=None, similarity=None)
     return replace(
         match,
         is_duplicate=keeper is not None,
         original_path=keeper if keeper is not None else match.original_path,
         scope="run" if keeper is not None else None,
     )
+
+
+def note_match(record: dict[str, Any], match: DuplicateMatch) -> None:
+    record["duplicate_type"] = match.match_type
+    record["duplicate_similarity"] = match.similarity
+    record["duplicate_of"] = match.original_path
+
+
+def note_unread(stats: dict[str, Any], registry: DuplicateRegistry | None) -> None:
+    """A comparison that missed a file may have placed another copy of it."""
+    if registry is not None and registry.unread:
+        stats["partial"] = True
+        stats["issues"] += registry.unread.values()
 
 
 #: Outcomes after which the kept file is safely somewhere a person can find it.
@@ -285,6 +303,16 @@ def require_reviewed_content(
             )
 
 
+def require_compared_version(source: Path, match: DuplicateMatch) -> None:
+    """Refuse a match that was measured on an earlier version of the file."""
+    if match.source_version != current_version(source):
+        raise PlanAuthorizationError(
+            "A planned source changed after preview; generate preview again.",
+            reason="source_changed",
+            source_path=str(source),
+        )
+
+
 def require_keeper(
     source: Path,
     keeper: Path,
@@ -307,7 +335,7 @@ def require_keeper(
 
 def keeper_unavailable(source: Path, keeper: Path) -> PlanAuthorizationError:
     return PlanAuthorizationError(
-        "The file this one is a copy of could not be kept, so this one stays where it is.",
+        "The file chosen to be kept could not be confirmed, so this one stays where it is.",
         reason="keeper_unavailable",
         source_path=str(source),
         keeper_path=str(keeper),
@@ -338,9 +366,7 @@ _OUTCOME_COUNTERS = {
 }
 
 
-def count_outcome(
-    stats: dict[str, Any], unit_records: Sequence[Mapping[str, Any]], references: Sequence[Path]
-) -> None:
+def count_outcome(stats: dict[str, Any], unit_records: Sequence[Mapping[str, Any]]) -> None:
     """Add one processed unit to the run's totals."""
     record = unit_records[0]
     status = record["status"]
@@ -348,10 +374,12 @@ def count_outcome(
     if status == "success":
         stats["sorted_with_note"] += record["error_message"] is not None
     if status == "already_in_destination":
-        stats["already_in_reference"] += int(is_covered_by(str(record["duplicate_of"]), references))
-        stats["uncovered_companions"] += sum(
-            item["status"] == "companion_left_in_place" for item in unit_records
-        )
+        stats["already_in_reference"] += record["covered_by"] == "reference"
+    stats["uncovered_companions"] += sum(
+        item["status"] == "companion_left_in_place"
+        or (item["status"] == "incomplete_unit" and Path(item["source_path"]).exists())
+        for item in unit_records[1:]
+    )
     if any(item["status"] == "incomplete_unit" for item in unit_records):
         stats["incomplete_units"] += 1
 
@@ -385,9 +413,6 @@ class SortingSupportMixin:
     _extraction: DateExtractionService
     _db: DatabaseManager | None
     _collisions_planned: int
-
-    def _origin_of(self, placement: Path) -> str | None:
-        return None if self._db is None else self._db.origin_of(placement)
 
     def _new_companion_record(
         self,
@@ -465,8 +490,6 @@ class SortingSupportMixin:
         config: Config,
         dry_run: bool,
         operation_id: str,
-        planned_destinations: Mapping[str, Path],
-        primary_was_planned: bool,
         cancel_signal: Any,
         execution: OperationExecution | None,
     ) -> list[dict[str, Any]]:
@@ -480,19 +503,16 @@ class SortingSupportMixin:
             primary_destination
         )
         coverage: dict[Path, CompanionCoverage] = {}
-        if (
-            primary["status"] == "already_in_destination"
-            and config.companion_handling == "keep_with_primary"
-        ):
+        if primary["status"] == "already_in_destination":
             would_be = primary["would_be_destination"]
             coverage = companion_coverage(
                 unit.primary,
                 [member.path for member in unit.companions],
                 Path(str(primary["duplicate_of"])),
+                run=operation_id,
                 would_be=Path(str(would_be)) if would_be else None,
                 source_root=source_root,
                 destination_root=dest_root,
-                origin_of=self._origin_of,
             )
         for member in unit.companions:
             companion = self._new_companion_record(
@@ -504,32 +524,21 @@ class SortingSupportMixin:
                 source_root,
             )
             records.append(companion)
-            repair = (
-                planned_destinations.get(str(member.path))
-                if coverage and not primary_was_planned
-                else None
-            )
-            if repair is None and primary["status"] in {"already_in_destination", "kept_in_place"}:
+            if primary["status"] in {"already_in_destination", "kept_in_place"}:
                 covered = coverage.get(member.path)
                 companion["status"] = "kept_in_place"
                 if covered is not None and covered.state != "covered":
                     companion.update(
-                        status="companion_left_in_place",
-                        error_message=(
-                            "The main file is already in the library but this companion is "
-                            "not; preview again to add it."
-                            if covered.state == "missing"
-                            else covered.explanation
-                        ),
+                        status="companion_left_in_place", error_message=covered.explanation
                     )
                 continue
             if config.companion_handling == "leave_in_place":
                 companion.update(
                     status="companion_left_in_place",
-                    error_message="Companion intentionally left in source; unit split.",
+                    error_message="Companion intentionally left in source.",
                 )
                 continue
-            if (not can_place and repair is None) or cancel_signal.is_set():
+            if not can_place or cancel_signal.is_set():
                 companion.update(
                     status="incomplete_unit",
                     error_message=(
@@ -541,31 +550,33 @@ class SortingSupportMixin:
                 can_place = False
                 continue
 
-            destination = repair or companion_destination(
+            destination = companion_destination(
                 Path(str(primary_destination)), member.path, unit.primary
             )
-            if repair is not None:
-                companion["action"] = "copy"
-            companion["dest_path"] = str(destination)
-            companion["would_be_destination"] = str(destination)
+            reviewed = execution.reviewed_file(member.path) if execution is not None else None
+            companion["would_be_destination"] = (
+                reviewed.reviewed_destination_path
+                if isinstance(reviewed, FrozenSortAction)
+                else str(destination)
+            )
             if dry_run:
-                companion["status"] = "success"
+                companion.update(status="success", dest_path=str(destination))
                 continue
             try:
                 placement = self._place(
                     member.path,
                     destination,
-                    kind="copy" if repair is not None or config.copy_instead_of_move else "move",
+                    kind="copy" if config.copy_instead_of_move else "move",
                     config=config,
                     execution=execution,
                     source_root=source_root,
-                    move=False if repair is not None else None,
                     unit_id=unit.unit_id,
                     companion_role=member.companion_role,
                     unit_primary_path=str(unit.primary),
                 )
                 companion.update(
                     status="success",
+                    dest_path=str(destination),
                     content_sha256=result_sha256(placement),
                     commit_method=placement.commit_method,
                     source_safety=placement.source_safety,
@@ -591,16 +602,29 @@ class SortingSupportMixin:
         return records
 
     @staticmethod
-    def _count_unprocessed(unprocessed: Sequence[Mapping[str, Any]], stats: dict[str, Any]) -> None:
+    def _count_unprocessed(
+        unprocessed: Sequence[Mapping[str, Any]],
+        processed: Sequence[Mapping[str, Any]],
+        stats: dict[str, Any],
+    ) -> None:
         """Add unprocessed records to the totals."""
-        stats["failed"] += sum(record["status"] == "failed" for record in unprocessed)
-        stats["incomplete_units"] += len(
-            {
+
+        def incomplete(records: Sequence[Mapping[str, Any]]) -> set[tuple[Any, Any]]:
+            return {
                 (record["source_root"], record["unit_id"])
-                for record in unprocessed
-                if record["companion_role"]
+                for record in records
+                if record["status"] == "incomplete_unit"
             }
+
+        stats["failed"] += sum(record["status"] == "failed" for record in unprocessed)
+        stats["incomplete_units"] += len(incomplete(unprocessed) - incomplete(processed))
+        stats["uncovered_companions"] += sum(
+            record["companion_role"] is not None and record["source_safety"] == "source_retained"
+            for record in unprocessed
         )
+        followers = sum(record["companion_role"] is not None for record in unprocessed)
+        stats["companion_files"] += followers
+        stats["media_units"] += len(unprocessed) - followers
         stats["not_processed"] = len(unprocessed)
         # They were part of the reviewed run although the scan never saw them.
         stats["total"] += len(unprocessed)
@@ -883,6 +907,7 @@ class SortingSupportMixin:
             route_suffix,
         )
         wanted = dest_dir / predicted_filename(file_path, extracted_date, config)
+        wanted = destination_beside(wanted, file_path, companions)
         if reserved_destinations is not None:
             final = reserve_destination(
                 wanted, reserved_destinations, source=file_path, companions=companions
@@ -1122,6 +1147,8 @@ class SortingSupportMixin:
                     "root_id": root.root_id,
                     "role": root.role,
                     "path": root.path,
+                    # The matches of this run name the folder a link leads to.
+                    "resolved_path": str(Path(root.path).resolve()),
                     "display_name": root.display_name,
                 }
                 for root in profile_roots

@@ -38,7 +38,7 @@ def similar(original: Path, path: Path) -> Path:
     """The same picture at another quality: looks alike, different bytes."""
     path.parent.mkdir(parents=True, exist_ok=True)
     with Image.open(original) as image:
-        image.save(path, "JPEG", quality=70, exif=image.info["exif"])
+        image.save(path, "JPEG", quality=70, exif=image.info.get("exif", b""))
     return path
 
 
@@ -116,6 +116,14 @@ class Library:
         status = self._finished(f"/api/sorting/{started.json()['task_id']}")
         assert status["status"] == "completed", status
         result: dict[str, Any] = status["result"]
+        return result
+
+    def dry_run(self) -> dict[str, Any]:
+        started = self.client.post("/api/sorting/start", json={"dry_run": True})
+        assert started.status_code == 200, started.text
+        result: dict[str, Any] = self._finished(f"/api/sorting/{started.json()['task_id']}")[
+            "result"
+        ]
         return result
 
     def records(self, result: dict[str, Any]) -> dict[str, dict[str, Any]]:

@@ -18,6 +18,7 @@ from app.core.destination_paths import (
     QUARANTINE_FOLDERS,
     companion_destination,
     copy_destination,
+    destination_beside,
     reserve_destination,
 )
 from app.core.rules import append_contained_route
@@ -160,6 +161,15 @@ def normalized_suffix(suffix: str, config: Config) -> str:
     return suffix.lower() if config.rename else suffix
 
 
+def converted_suffix(file_path: Path, config: Config) -> str:
+    """The suffix *file_path* has after the configured conversion, if any."""
+    if config.convert_images and is_image(file_path):
+        return predicted_image_suffix(file_path.suffix, config.image_format)
+    if config.convert_videos and is_video(file_path):
+        return predicted_video_suffix(file_path.suffix, config.video_format)
+    return file_path.suffix
+
+
 def predicted_filename(file_path: Path, extracted_date: date, config: Config) -> str:
     """Predict the final filename the sort will produce for *file_path*.
 
@@ -169,12 +179,7 @@ def predicted_filename(file_path: Path, extracted_date: date, config: Config) ->
     Collision suffixes (``_001``) depend on the destination disk state and are
     deliberately not predicted.
     """
-    suffix = file_path.suffix
-    if config.convert_images and is_image(file_path):
-        suffix = predicted_image_suffix(suffix, config.image_format)
-    elif config.convert_videos and is_video(file_path):
-        suffix = predicted_video_suffix(suffix, config.video_format)
-
+    suffix = converted_suffix(file_path, config)
     stem = file_path.stem
     if config.rename:
         file_type = "VID" if is_video(file_path) else "IMG"
@@ -190,7 +195,9 @@ __all__ = [
     "QUARANTINE_FOLDERS",
     "build_dest_dir",
     "companion_destination",
+    "converted_suffix",
     "copy_destination",
+    "destination_beside",
     "normalized_suffix",
     "predicted_filename",
     "quarantine_dir",

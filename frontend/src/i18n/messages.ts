@@ -256,6 +256,8 @@ export const en = {
   "review.reason.junk": "Matched the junk filter.",
   "review.reason.junkBecause": "Matched the junk filter: {rule}.",
   "review.reason.alreadyThere": "An identical file is already at the destination.",
+  "review.reason.versionThere":
+    "The library already has a file made from this one, for example a converted one. The two are not identical.",
   "review.reason.inReference": "An identical file is already in a “Compare only” folder.",
   "review.reason.duplicatePending": "Still being compared — the run will not move it until it is.",
   "review.reason.duplicatePlain": "A duplicate of a file already in this run.",
@@ -276,8 +278,9 @@ export const en = {
   "review.reason.date.filesystem": "No capture date — placed by the file's modified date, {date}.",
   "review.reason.date.none": "Placed by {date}, from an unrecorded source.",
   "review.reason.date.other": "Placed by {date}.",
-  "review.destination.coveredAt": "Stays in its folder. The same file is already at {path}",
-  "review.destination.covered": "Stays in its folder. The same file is already there",
+  "review.destination.coveredAt":
+    "Stays in its folder. It, or a file made from it, is already at {path}",
+  "review.destination.covered": "Stays in its folder. It, or a file made from it, is already there",
   "review.destination.stays": "Stays in its folder",
   "review.destination.none": "Not decided yet",
   "review.setAside.copy": "copy",
@@ -485,7 +488,7 @@ export const en = {
   "progress.remaining": "About {duration} remaining",
   "sort.notificationTitle": "MediaSorter — sort complete",
   "sort.notificationBody": "{sorted} files sorted",
-  "sort.notificationBodyFailed": "{sorted} files sorted, {failed} failed",
+  "sort.notificationBodyFailed": "{sorted} files sorted, {failed} need attention",
   "sort.reportMissing": "Sort completed, but no report record was found.",
   "sort.reportReady": "Sorting complete. The report is ready.",
   "sort.cancelledReportReady": "Cancelled run report is ready.",
@@ -562,19 +565,23 @@ export const en = {
   "report.note.notConverted":
     "The file could not be converted. It was sorted in its original format.",
   "report.note.notRepaired": "The file was sorted, but it is damaged and could not be repaired.",
+  "report.note.madeFromSource":
+    "That file was made from this one, for example converted. The two are not identical.",
   "report.note.changed":
     "The file or its destination changed after the preview, so it was left alone. Create a new preview.",
   "report.note.added":
     "The file was added after the preview and stays where it is. A new preview includes it.",
   "report.note.keeperMissing":
-    "The file this one is a copy of could not be kept, so this one stays where it is.",
+    "The file chosen to be kept could not be confirmed, so this one stays where it is.",
   "report.note.sourceNotRemoved":
     "The copy is complete and checked, but the original could not be deleted and is still in its place.",
   "report.note.companionLeft": "This companion file stays in its folder, as configured.",
+  "report.note.companionOther":
+    "The library already has a {name} that is different or cannot be read. This companion file stays in its folder.",
   "report.note.companionNew":
-    "The main file is already in the library, this companion file is not. A new preview adds it.",
+    "The main file is already in the library, this companion file is not. It stays in its folder.",
   "report.note.companionWithoutPrimary":
-    "The main file could not be placed, so its companion file stays with it.",
+    "The main file or another companion file could not be placed, so this one stays in its folder.",
   "report.note.oddYear": "The date inside the file is implausible: {year}.",
   "report.note.cameraReset":
     "The date inside the file, {date}, is one that cameras start with after a reset.",
@@ -595,8 +602,8 @@ export const en = {
   "report.column.destination": "Now at",
   "report.column.date": "Date",
   "report.column.size": "Size",
-  "report.sameFileAt": "Same file already at",
-  "report.similarity": "{percent}%",
+  "report.sameFileAt": "Already at",
+  "report.similarity": "{percent}% similar",
   "report.perPage": "Rows per page",
   "report.facet.result.all": "All results",
   "report.facet.dateSource": "Date source",
@@ -617,6 +624,7 @@ export const en = {
   "report.status.corrupted": "Corrupted",
   "report.status.junk": "Junk",
   "report.status.inDestination": "Already in destination",
+  "report.status.inReference": "In “Compare only”",
   "report.status.keptInPlace": "Kept in place",
   "report.status.incompleteUnit": "Incomplete media set",
   "report.status.unmatchedCompanion": "Companion left unmatched",
@@ -634,14 +642,17 @@ export const en = {
   "report.summary.attention": "Needs attention",
   "report.summary.remaining": "Not processed",
   "report.outcome.completed": "Completed",
-  "report.outcome.completed.detail": "{changed} files done, nothing left open.",
+  "report.outcome.completed.detail": "{changed} files done.",
   "report.outcome.completed_with_warnings": "Completed with warnings",
   "report.outcome.completed_with_warnings.detail":
-    "{changed} items changed and {attention} recorded items need attention. Review the details below.",
+    "{changed} items changed. {noted} files have a note, see the list below.",
+  "report.outcome.completed_with_warnings.unread.detail":
+    "{changed} items changed. Some files or folders could not be read, so files may be missing or be there twice.",
   "report.outcome.partial": "Partially completed",
   "report.outcome.partial.detail":
     "{changed} items changed, {attention} need attention, and {remaining} remain unprocessed.",
   "report.outcome.cancelled": "Cancelled",
+  "report.outcome.cancelled.open.detail": "{changed} items changed before cancellation.",
   "report.outcome.cancelled.detail":
     "{changed} items changed before cancellation; {remaining} known items remain unprocessed.",
   "report.outcome.failed": "Failed",
@@ -941,7 +952,7 @@ export const en = {
   "plan.unscanned.title.one": "1 path was not scanned",
   "plan.unscanned.title": "{count} paths were not scanned",
   "plan.unscanned.detail":
-    "Files in these places are not part of this plan and stay where they are.",
+    "Files in these places are not part of this plan and stay where they are. If one of them belongs to your library, a photo that lies there may be sorted a second time.",
   "plan.unscanned.hidden": "Hidden folder",
   "plan.unscanned.windowsSystem": "Windows system folder",
   "plan.unscanned.configuredFolder": "Link into another folder of this library",
@@ -1325,9 +1336,9 @@ export const en = {
     "These recommendations are not yet accepted. All files remain at their source paths until you accept a suggestion or choose differently.",
   "review.browse.stays.baseline": "“Compare only” folders",
   "review.browse.stays.baseline.rule": "“Compare only” folders are never written to.",
-  "review.browse.stays.already_there": "Already at the destination",
+  "review.browse.stays.already_there": "Already there",
   "review.browse.stays.already_there.rule":
-    "An identical file is already there, so there is nothing to move.",
+    "An identical file, or one made from it, is already in the destination or in a “Compare only” folder.",
   "review.browse.expand": "Open or close {folder}",
   "review.browse.showContents": "Show the contents of {folder}",
   "review.impactRefused":
@@ -1592,7 +1603,9 @@ export const en = {
   "review.detail.duplicate.duplicate": "The duplicate check found a match.",
   "review.detail.duplicate.unknown": "The duplicate check could not decide this file.",
   "review.detail.duplicate.not_evaluated": "Duplicate detection was disabled for this plan.",
-  "review.detail.duplicateKind": "Match kind: {kind}.",
+  "review.detail.duplicateKind.exact": "The content is identical.",
+  "review.detail.duplicateKind.perceptual": "The two only look alike.",
+  "review.detail.duplicateKind.derived": "That file was made from this one, for example converted.",
   "review.detail.duplicateMatch": "Matched: {path}",
   "review.detail.duplicateDistance": "Perceptual distance: {distance}.",
   "review.detail.mediaUnit": "Role in the media unit: {role}.",
@@ -1714,7 +1727,8 @@ export const en = {
   "execute.step.organize": "Transfer & verify",
   "execute.organizeIncludes": "Conversion and tagging happen as part of this step, file by file.",
   "execute.timeLeft": "about {duration} left",
-  "execute.counts": "{done} of {total} files · {errors} errors",
+  "execute.countsOpen": "{done} files checked",
+  "execute.counts": "{done} of {total} photos and videos · {errors} need attention",
   "execute.ofBytes": "{done} of {total}",
   "execute.cancelRun": "Cancel run",
   "execute.retry": "Try again",
@@ -1732,8 +1746,8 @@ export const en = {
   "execute.log.show.all": "Everything",
   "execute.log.show.problems": "Problems only",
   "execute.log.noMatch": "No line matches.",
-  "execute.log.sameAs": "same file as {path}",
-  "execute.log.files": "{count} files",
+  "execute.log.sameAs": "already at {path}",
+  "execute.log.files": "{count} photos and videos",
   "execute.log.started": "Run started",
   "execute.log.completed": "Run finished",
   "execute.log.completedWithWarnings": "Run finished with warnings",
@@ -2014,6 +2028,8 @@ export const de: Record<MessageKey, string> = {
   "review.reason.junk": "Vom Ausschussfilter erfasst.",
   "review.reason.junkBecause": "Vom Ausschussfilter erfasst: {rule}.",
   "review.reason.alreadyThere": "Eine identische Datei liegt bereits im Zielordner.",
+  "review.reason.versionThere":
+    "Es gibt dort bereits eine daraus erstellte Datei, zum Beispiel eine umgewandelte. Identisch sind die beiden nicht.",
   "review.reason.inReference":
     "Eine identische Datei liegt bereits in einem „Nur vergleichen“-Ordner.",
   "review.reason.duplicatePending":
@@ -2040,8 +2056,9 @@ export const de: Record<MessageKey, string> = {
   "review.reason.date.none": "Abgelegt nach {date}, Quelle nicht vermerkt.",
   "review.reason.date.other": "Abgelegt nach {date}.",
   "review.destination.coveredAt":
-    "Bleibt in seinem Ordner. Dieselbe Datei liegt schon unter {path}",
-  "review.destination.covered": "Bleibt in seinem Ordner. Dieselbe Datei ist schon vorhanden",
+    "Bleibt in seinem Ordner. Sie oder eine daraus erstellte Datei liegt schon unter {path}",
+  "review.destination.covered":
+    "Bleibt in seinem Ordner. Sie oder eine daraus erstellte Datei ist schon vorhanden",
   "review.destination.stays": "Bleibt in seinem Ordner",
   "review.destination.none": "Noch nicht entschieden",
   "review.setAside.copy": "Kopie",
@@ -2256,7 +2273,7 @@ export const de: Record<MessageKey, string> = {
   "progress.remaining": "Noch etwa {duration}",
   "sort.notificationTitle": "MediaSorter — Sortierung abgeschlossen",
   "sort.notificationBody": "{sorted} Dateien sortiert",
-  "sort.notificationBodyFailed": "{sorted} Dateien sortiert, {failed} fehlgeschlagen",
+  "sort.notificationBodyFailed": "{sorted} Dateien sortiert, Aufmerksamkeit nötig: {failed}",
   "sort.reportMissing": "Sortierung abgeschlossen, aber es wurde kein Berichtseintrag gefunden.",
   "sort.reportReady": "Sortierung abgeschlossen. Der Bericht ist bereit.",
   "sort.cancelledReportReady": "Der Bericht zum abgebrochenen Durchlauf ist bereit.",
@@ -2336,19 +2353,23 @@ export const de: Record<MessageKey, string> = {
     "Die Datei ließ sich nicht umwandeln. Sie wurde im ursprünglichen Format einsortiert.",
   "report.note.notRepaired":
     "Die Datei wurde einsortiert, ist aber beschädigt und ließ sich nicht reparieren.",
+  "report.note.madeFromSource":
+    "Die andere Datei wurde aus dieser erstellt, zum Beispiel umgewandelt. Identisch sind die beiden nicht.",
   "report.note.changed":
     "Die Datei oder ihr Ziel hat sich nach der Vorschau geändert und blieb deshalb unberührt. Erstelle eine neue Vorschau.",
   "report.note.added":
     "Die Datei kam erst nach der Vorschau dazu und bleibt, wo sie ist. Eine neue Vorschau nimmt sie auf.",
   "report.note.keeperMissing":
-    "Die Datei, von der diese eine Kopie ist, konnte nicht behalten werden. Deshalb bleibt diese, wo sie ist.",
+    "Die Datei, die behalten werden sollte, ließ sich nicht bestätigen. Deshalb bleibt diese, wo sie ist.",
   "report.note.sourceNotRemoved":
     "Die Kopie ist vollständig und geprüft, aber das Original ließ sich nicht löschen und liegt noch an seinem Platz.",
   "report.note.companionLeft": "Diese Begleitdatei bleibt in ihrem Ordner, wie es eingestellt ist.",
+  "report.note.companionOther":
+    "Die Bibliothek hat schon eine {name}, die anders ist oder nicht gelesen werden kann. Diese Begleitdatei bleibt in ihrem Ordner.",
   "report.note.companionNew":
-    "Die Hauptdatei ist schon in der Bibliothek, diese Begleitdatei noch nicht. Eine neue Vorschau ergänzt sie.",
+    "Die Hauptdatei ist schon in der Bibliothek, diese Begleitdatei nicht. Sie bleibt in ihrem Ordner.",
   "report.note.companionWithoutPrimary":
-    "Die Hauptdatei konnte nicht einsortiert werden, deshalb bleibt die Begleitdatei bei ihr.",
+    "Die Hauptdatei oder eine andere Begleitdatei konnte nicht einsortiert werden. Diese bleibt deshalb in ihrem Ordner.",
   "report.note.oddYear": "Das Datum in der Datei ist unglaubwürdig: {year}.",
   "report.note.cameraReset":
     "Das Datum in der Datei, {date}, ist eines, mit dem Kameras nach einem Zurücksetzen beginnen.",
@@ -2369,8 +2390,8 @@ export const de: Record<MessageKey, string> = {
   "report.column.destination": "Liegt jetzt in",
   "report.column.date": "Datum",
   "report.column.size": "Größe",
-  "report.sameFileAt": "Gleiche Datei liegt in",
-  "report.similarity": "{percent} %",
+  "report.sameFileAt": "Liegt bereits in",
+  "report.similarity": "zu {percent} % ähnlich",
   "report.perPage": "Zeilen pro Seite",
   "report.facet.result.all": "Alle Ergebnisse",
   "report.facet.dateSource": "Datumsquelle",
@@ -2391,6 +2412,7 @@ export const de: Record<MessageKey, string> = {
   "report.status.corrupted": "Beschädigt",
   "report.status.junk": "Ausschuss",
   "report.status.inDestination": "Bereits im Ziel",
+  "report.status.inReference": "In „Nur vergleichen“",
   "report.status.keptInPlace": "Am Ort belassen",
   "report.status.incompleteUnit": "Unvollständiger Mediensatz",
   "report.status.unmatchedCompanion": "Begleitdatei ohne Zuordnung",
@@ -2408,14 +2430,17 @@ export const de: Record<MessageKey, string> = {
   "report.summary.attention": "Aufmerksamkeit nötig",
   "report.summary.remaining": "Nicht bearbeitet",
   "report.outcome.completed": "Abgeschlossen",
-  "report.outcome.completed.detail": "{changed} Dateien erledigt, nichts ist offen geblieben.",
+  "report.outcome.completed.detail": "{changed} Dateien erledigt.",
   "report.outcome.completed_with_warnings": "Mit Warnungen abgeschlossen",
   "report.outcome.completed_with_warnings.detail":
-    "{changed} Elemente geändert und {attention} erfasste Elemente benötigen Aufmerksamkeit. Details unten prüfen.",
+    "{changed} Elemente geändert. {noted} Dateien haben einen Hinweis, siehe Liste unten.",
+  "report.outcome.completed_with_warnings.unread.detail":
+    "{changed} Elemente geändert. Einige Dateien oder Ordner waren nicht lesbar. Es können Dateien fehlen oder doppelt vorhanden sein.",
   "report.outcome.partial": "Teilweise abgeschlossen",
   "report.outcome.partial.detail":
     "{changed} Elemente geändert, {attention} benötigen Aufmerksamkeit und {remaining} wurden nicht verarbeitet.",
   "report.outcome.cancelled": "Abgebrochen",
+  "report.outcome.cancelled.open.detail": "Vor dem Abbruch wurden {changed} Elemente geändert.",
   "report.outcome.cancelled.detail":
     "Vor dem Abbruch wurden {changed} Elemente geändert; {remaining} bekannte Elemente sind unverarbeitet.",
   "report.outcome.failed": "Fehlgeschlagen",
@@ -2723,7 +2748,7 @@ export const de: Record<MessageKey, string> = {
   "plan.unscanned.title.one": "1 Pfad wurde nicht gescannt",
   "plan.unscanned.title": "{count} Pfade wurden nicht gescannt",
   "plan.unscanned.detail":
-    "Dateien an diesen Orten gehören nicht zu diesem Plan und bleiben, wo sie sind.",
+    "Dateien an diesen Orten gehören nicht zu diesem Plan und bleiben, wo sie sind. Gehört einer davon zu deiner Bibliothek, kann ein Foto von dort ein zweites Mal einsortiert werden.",
   "plan.unscanned.hidden": "Versteckter Ordner",
   "plan.unscanned.windowsSystem": "Windows-Systemordner",
   "plan.unscanned.configuredFolder": "Verknüpfung in einen anderen Ordner dieser Bibliothek",
@@ -3124,9 +3149,9 @@ export const de: Record<MessageKey, string> = {
     "Diese Vorschläge sind noch nicht angenommen. Alle Dateien bleiben am Quellort, bis du einen Vorschlag annimmst oder anders entscheidest.",
   "review.browse.stays.baseline": "„Nur vergleichen“-Ordner",
   "review.browse.stays.baseline.rule": "In „Nur vergleichen“-Ordner wird nie geschrieben.",
-  "review.browse.stays.already_there": "Bereits im Zielordner",
+  "review.browse.stays.already_there": "Bereits vorhanden",
   "review.browse.stays.already_there.rule":
-    "Eine identische Datei liegt bereits dort, es gibt nichts zu verschieben.",
+    "Eine identische oder daraus erstellte Datei liegt bereits im Zielordner oder in einem „Nur vergleichen“-Ordner.",
   "review.browse.expand": "{folder} öffnen oder schließen",
   "review.browse.showContents": "Inhalt von {folder} anzeigen",
   "review.impactRefused":
@@ -3395,7 +3420,10 @@ export const de: Record<MessageKey, string> = {
   "review.detail.duplicate.unknown": "Die Duplikatprüfung konnte diese Datei nicht entscheiden.",
   "review.detail.duplicate.not_evaluated":
     "Die Duplikaterkennung war für diesen Plan ausgeschaltet.",
-  "review.detail.duplicateKind": "Art der Übereinstimmung: {kind}.",
+  "review.detail.duplicateKind.exact": "Der Inhalt ist identisch.",
+  "review.detail.duplicateKind.perceptual": "Die beiden sehen sich nur ähnlich.",
+  "review.detail.duplicateKind.derived":
+    "Die andere Datei wurde aus dieser erstellt, zum Beispiel umgewandelt.",
   "review.detail.duplicateMatch": "Übereinstimmung mit: {path}",
   "review.detail.duplicateDistance": "Wahrnehmungsabstand: {distance}.",
   "review.detail.mediaUnit": "Zusammenhang mit dem Foto/Video: {role}.",
@@ -3516,7 +3544,8 @@ export const de: Record<MessageKey, string> = {
   "execute.organizeIncludes":
     "Umwandlung und Verschlagwortung passieren Datei für Datei in diesem Schritt.",
   "execute.timeLeft": "noch etwa {duration}",
-  "execute.counts": "{done} von {total} Dateien · {errors} Fehler",
+  "execute.countsOpen": "{done} Dateien geprüft",
+  "execute.counts": "{done} von {total} Fotos und Videos · Aufmerksamkeit nötig: {errors}",
   "execute.ofBytes": "{done} von {total}",
   "execute.cancelRun": "Durchlauf abbrechen",
   "execute.retry": "Erneut versuchen",
@@ -3536,8 +3565,8 @@ export const de: Record<MessageKey, string> = {
   "execute.log.show.all": "Alles",
   "execute.log.show.problems": "Nur Probleme",
   "execute.log.noMatch": "Keine Zeile passt dazu.",
-  "execute.log.sameAs": "gleiche Datei wie {path}",
-  "execute.log.files": "{count} Dateien",
+  "execute.log.sameAs": "liegt schon unter {path}",
+  "execute.log.files": "{count} Fotos und Videos",
   "execute.log.started": "Durchlauf gestartet",
   "execute.log.completed": "Durchlauf abgeschlossen",
   "execute.log.completedWithWarnings": "Durchlauf mit Warnungen abgeschlossen",

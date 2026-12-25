@@ -15,6 +15,10 @@ if TYPE_CHECKING:
 logger = get_logger(__name__)
 
 
+#: What was found before a refusal is not confirmed any more.
+_UNCONFIRMED_MATCH = dict.fromkeys(("duplicate_type", "duplicate_similarity", "duplicate_of"))
+
+
 def record_plan_authorization_failure(
     exc: PlanAuthorizationError,
     *,
@@ -34,7 +38,11 @@ def record_plan_authorization_failure(
             code="blocked",
             diagnostic_code=reason,
         )
-    record.update(status="blocked", error_message=str(exc))
+    record.update(
+        status="blocked",
+        error_message=str(exc),
+        **_UNCONFIRMED_MATCH,
+    )
 
 
 def record_integrity_transfer_failure(
@@ -81,4 +89,5 @@ def record_integrity_transfer_failure(
         error_message=f"{exc} The source was retained; review the unresolved integrity action.",
         source_safety=source_safety,
         integrity_diagnostic=reason,
+        **_UNCONFIRMED_MATCH,
     )

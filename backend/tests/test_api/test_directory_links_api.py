@@ -47,7 +47,7 @@ def test_the_run_itself_protects_a_skipped_reference(
     kept = photo(tmp_path / "reference" / "x.jpg", 1)
     link_directory(library.source / "link", tmp_path / "reference")
     monkeypatch.setattr(
-        "app.services.filesystem_service._leads_into", lambda *_args: False, raising=False
+        "app.services.filesystem_service.leads_into", lambda *_args: False, raising=False
     )
     config = library.config(references=[tmp_path / "reference"], copy_instead_of_move=False)
     with library.running(config):

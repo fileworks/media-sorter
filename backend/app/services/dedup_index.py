@@ -15,21 +15,33 @@ destination tree itself — only to its own database file.
 
 from __future__ import annotations
 
+import hashlib
 import json
+import os
+import platform
 import shutil
 import sqlite3
-from collections.abc import Iterator, Sequence
-from contextlib import contextmanager
+import tempfile
+from collections.abc import Collection, Iterator, Sequence
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
+from urllib.parse import quote
 
 from app.background_tasks.task_manager import CancellationToken
 from app.core.config import Config
+from app.core.exceptions import LibraryProfileError
 from app.core.logging_config import get_logger
-from app.core.paths import path_identity_key
-from app.services.destination import CONTEXTUAL_COPY_FOLDER, RECOGNIZED_SET_ASIDE_FOLDERS
+from app.core.media_units import JPEG_EXTENSIONS
+from app.core.paths import path_identity_key, resolve_app_paths
+from app.core.root_guard import is_within, leads_into
+from app.services.destination import (
+    CONTEXTUAL_COPY_FOLDER,
+    RECOGNIZED_SET_ASIDE_FOLDERS,
+    converted_suffix,
+)
 from app.services.duplicate_service import (
     DuplicateCheckCancelled,
     DuplicateRegistry,
@@ -41,7 +53,11 @@ from app.services.filesystem_service import TraversalIssue
 from app.services.verified_transfer import stream_sha256
 from app.utils.change_time import change_time_ns
 from app.utils.media_utils import is_image, is_media, is_video
-from app.utils.path_utils import is_directory_link, is_windows_system_directory
+from app.utils.path_utils import (
+    is_directory_link,
+    is_windows_system_directory,
+    path_relationship,
+)
 
 if TYPE_CHECKING:
     from app.background_tasks.task_manager import Task
@@ -50,6 +66,29 @@ if TYPE_CHECKING:
 logger = get_logger(__name__)
 
 DEFAULT_INDEX_FILENAME = ".mediasort-dedup-index.sqlite3"
+# Earlier indexes also list files of other folders. They are built anew.
+_INDEX_VERSION = 4
+# Name, type and whether a value is required, for every table a build has created.
+_OWN_TABLES = {
+    "files": {
+        ("path", "TEXT", 0),
+        ("size", "INTEGER", 1),
+        ("mtime", "REAL", 1),
+        ("sha256", "TEXT", 1),
+        ("phash", "TEXT", 0),
+        ("mean_rgb", "TEXT", 0),
+        ("video_frames", "TEXT", 0),
+        ("kind", "TEXT", 1),
+        ("indexed_at", "TEXT", 1),
+    },
+    "derived": {("source_sha256", "TEXT", 1), ("path", "TEXT", 1), ("result_sha256", "TEXT", 1)},
+    "made_files": {
+        ("source_sha256", "TEXT", 1),
+        ("result_sha256", "TEXT", 1),
+        ("wanted_suffix", "TEXT", 1),
+    },
+}
+_LATER_COLUMN = ("changed", "INTEGER", 0)
 
 # Top-level quarantine folders are *outcomes* of previous runs, not library
 # content — indexing them would make e.g. an already-quarantined duplicate
@@ -62,23 +101,73 @@ _COMMIT_BATCH = 200
 def resolve_index_path(config: Config) -> Path:
     """The index DB path: explicit config value, or hidden in the destination."""
     if config.dedup_index_path:
-        return Path(config.dedup_index_path)
-    return Path(config.target_directory) / DEFAULT_INDEX_FILENAME
+        return Path(config.dedup_index_path).expanduser().resolve()
+    return _default_index_path(config)
 
 
-def remember_derived_result(config: Config, source_sha256: str | None, result: Path) -> None:
+def _default_index_path(config: Config) -> Path:
+    return Path(config.target_directory).expanduser() / DEFAULT_INDEX_FILENAME
+
+
+def _made_format(path: Path, config: Config) -> str:
+    """The format a run makes of this file; every JPEG spelling is one format."""
+    suffix = converted_suffix(path, config).lower()
+    return ".jpg" if suffix in JPEG_EXTENSIONS else suffix
+
+
+def reference_index_path(reference: Path) -> Path:
+    """The index of one "Compare only" folder, private to this computer.
+
+    Its file names have no business in the destination, which people share. One
+    file per folder keeps libraries apart and costs nothing for unused ones.
+    """
+    name = hashlib.sha256(str(reference).encode("utf-8", "surrogatepass")).hexdigest()[:32]
+    return resolve_app_paths().data_dir / "reference-index" / f"{name}.sqlite3"
+
+
+def remember_derived_result(
+    config: Config,
+    source_sha256: str | None,
+    source: Path,
+    result: Path,
+    made_sha256: str | None,
+) -> None:
     """Let later runs recognise an original whose library file was converted.
 
     Without this, running the same conversion again would add every photo a
     second time. The file is already placed, so a failure here only costs that
-    recognition and never the result.
+    recognition and never the result. A file another program put in its place
+    was not made from the original: only `made_sha256` was.
     """
-    if source_sha256 is None:
+    if source_sha256 is None or made_sha256 is None:
         return
     try:
-        DedupIndex(resolve_index_path(config)).record_derived(source_sha256, result)
+        DedupIndex(resolve_index_path(config)).record_derived(
+            source_sha256,
+            result,
+            wanted=_made_format(source, config),
+            made_sha256=made_sha256,
+        )
     except (OSError, sqlite3.Error) as exc:
         logger.warning("Converted file not remembered", path=str(result), error=str(exc))
+
+
+def renew_old_index(config: Config) -> None:
+    """Empty the index an earlier version left in the destination.
+
+    It names files of "Compare only" folders, also when this run compares
+    nothing or keeps its index elsewhere.
+    """
+    index = _default_index_path(config)
+    try:
+        if index.is_file():
+            DedupIndex(index)
+    except (LibraryProfileError, OSError, sqlite3.Error) as exc:
+        logger.warning("Old library index not renewed", path=str(index), error=str(exc))
+
+
+def _others(folders: Sequence[Path], root: Path) -> tuple[Path, ...]:
+    return tuple(folder for folder in folders if path_relationship(folder, root) != "equal")
 
 
 @dataclass(frozen=True)
@@ -89,26 +178,22 @@ class RefreshStats:
     partial: bool = False
     issue_count: int = 0
     cancelled: bool = False
-
-
-def _is_within(candidate: str, root: Path) -> bool:
-    """Whether an indexed path belongs to the root a refresh is authoritative for.
-
-    Compared on resolved paths so a symlinked or relative spelling of the same
-    root still matches, and tolerant of an unresolvable path: a row that cannot
-    be placed is left alone rather than pruned, because deleting it would be the
-    very over-pruning this scoping exists to prevent.
-    """
-    try:
-        return Path(candidate).resolve(strict=False).is_relative_to(root.resolve(strict=False))
-    except (OSError, ValueError):
-        return False
+    #: Every file this refresh really found.
+    seen: frozenset[str] = frozenset()
+    #: What this refresh could not read.
+    issues: tuple[TraversalIssue, ...] = ()
 
 
 def _scope_key(path: str | Path) -> str:
     # Rows are written from canonical roots, so a spelling comparison is exact
-    # and costs nothing, unlike resolving every indexed file again.
-    return path_identity_key(str(path)).replace("\\", "/").rstrip("/")
+    # and costs nothing, unlike resolving every indexed file again. ``straße``
+    # and ``strasse`` are two folders, so nothing is folded beyond the system's own
+    # rule. Only macOS takes the two ways to write an umlaut for one name.
+    name = str(path)
+    if platform.system() == "Darwin":
+        name = path_identity_key(name, case_sensitive=True)
+    name = os.path.normcase(name)
+    return name.replace("\\", "/").rstrip("/")
 
 
 def _scope_rank(path: str, roots: Sequence[str] | None, excluded: Sequence[str]) -> int | None:
@@ -128,36 +213,61 @@ def is_covered_by(path: str, roots: Sequence[Path]) -> bool:
     return _scope_rank(path, [_scope_key(root) for root in roots], ()) is not None
 
 
+def covered_by(path: str, references: Sequence[Path]) -> Literal["reference", "destination"]:
+    """Where the file that makes a transfer unnecessary lies."""
+    return "reference" if is_covered_by(path, references) else "destination"
+
+
 def comparison_registry(
-    index: DedupIndex,
+    config: Config,
     library: ValidatedLibraryProfile,
     duplicates: DuplicateService,
+    folders: Sequence[Path],
     *,
-    perceptual: bool,
-    sample_video: bool,
+    keep_index: bool,
     cancel_event: CancellationToken | None = None,
     task: Task | None = None,
 ) -> DuplicateRegistry:
     """Everything a file may already be covered by: the destination, then references.
 
     Preview and run both build it here. They once disagreed about references, so
-    Review promised copies that the run then did not make.
+    Review promised copies that the run then did not make. Without ``keep_index``
+    the stored indexes are only read and the work happens in temporary copies.
+    ``folders`` are all folders of the saved library, also those a run skips.
     """
-    roots = [item for item in (library.destination, *library.references) if item is not None]
-    for item in roots:
-        index.refresh(
-            item.canonical_path,
-            duplicates,
-            perceptual=perceptual,
-            sample_video=sample_video,
-            cancel_event=cancel_event,
-            task=task,
-            exclusions=item.exclusions,
-        )
-    return index.load_registry(
-        [item.canonical_path for item in roots],
-        exclusions=[path for item in roots for path in item.exclusions],
+    compared = [item.canonical_path for item in library.references]
+    registry = DuplicateRegistry(
+        result_suffix=lambda path: _made_format(path, config),
+        in_reference=lambda path: is_covered_by(path, compared),
     )
+    parts = [(item, reference_index_path(item.canonical_path)) for item in library.references]
+    if library.destination is not None:
+        parts.insert(0, (library.destination, resolve_index_path(config)))
+    with tempfile.TemporaryDirectory(prefix="mediasort-preview-index-") as folder:
+        for number, (item, stored) in enumerate(parts):
+            if cancel_event is not None and cancel_event.is_set():
+                break
+            others = _others(folders, item.canonical_path)
+            if keep_index:
+                index = DedupIndex(stored)
+            else:
+                index = DedupIndex(Path(folder) / f"{number}.sqlite3")
+                index.seed_from(stored)
+            stats = index.refresh(
+                item.canonical_path,
+                duplicates,
+                perceptual=config.duplicate_perceptual_enabled,
+                sample_video=True,
+                cancel_event=cancel_event,
+                task=task,
+                exclusions=item.exclusions,
+                protected=others,
+            )
+            if stats.cancelled:
+                break
+            index.load_registry(only=stats.seen, into=registry)
+            registry.unread |= {issue.path: issue.to_dict() for issue in stats.issues}
+    return registry
 
 
 class DedupIndex:
@@ -166,6 +276,7 @@ class DedupIndex:
     def __init__(self, db_path: Path) -> None:
         self._path = db_path
         db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._require_own(db_path)
         self._init_schema()
 
     # ------------------------------------------------------------------ #
@@ -178,6 +289,8 @@ class DedupIndex:
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA busy_timeout=5000")
+        # Removed names would otherwise stay readable in the freed pages.
+        conn.execute("PRAGMA secure_delete=ON")
         try:
             yield conn
             conn.commit()
@@ -187,8 +300,62 @@ class DedupIndex:
         finally:
             conn.close()
 
+    @staticmethod
+    def _require_own(path: Path) -> None:
+        """Refuse a database of another program before anything is written to it."""
+        if not path.is_symlink() and (not path.is_file() or not path.stat().st_size):
+            return
+        try:
+            # Read only: closing a normal connection would already tidy up its journal.
+            # Without a journal, "immutable" keeps SQLite from putting one beside it.
+            mode = "ro" if path.with_name(f"{path.name}-wal").exists() else "ro&immutable=1"
+            place = quote(path.resolve().as_posix(), safe="/:")
+            uri = f"file://{'' if place.startswith('/') else '/'}{place}?mode={mode}"
+            with closing(sqlite3.connect(uri, uri=True)) as conn:
+                present = set(conn.execute("SELECT type, name FROM sqlite_master"))
+                version = conn.execute("PRAGMA user_version").fetchone()[0]
+                program = conn.execute("PRAGMA application_id").fetchone()[0]
+                tables = {
+                    name: {tuple(row[1:4]) for row in conn.execute(f'PRAGMA table_xinfo("{name}")')}
+                    for kind, name in present
+                    if kind == "table" and name in _OWN_TABLES
+                }
+            foreign = {name for kind, name in present if kind == "table"} - {
+                *_OWN_TABLES,
+                "sqlite_stat1",
+            }
+            own = (
+                # A link could lead into a folder that is only compared.
+                not path.is_symlink()
+                and 0 <= version <= _INDEX_VERSION
+                and program == 0
+                and not foreign
+                and ("files" in tables if present else version == 0)
+                and all(
+                    (cols - {_LATER_COLUMN} if name == "files" else cols) == _OWN_TABLES[name]
+                    for name, cols in tables.items()
+                )
+            )
+        except sqlite3.DatabaseError as exc:
+            if isinstance(exc, sqlite3.OperationalError):
+                raise
+            own = False
+        if not own:
+            raise LibraryProfileError(
+                f"This file is not a duplicate index and stays as it is: {path}. "
+                "Choose another place for the index.",
+                reason="index_not_recognized",
+                path=str(path),
+            )
+
     def _init_schema(self) -> None:
         with self._connect() as conn:
+            if conn.execute("PRAGMA user_version").fetchone()[0] != _INDEX_VERSION:
+                # ``files`` goes last: it is what tells our index from another database.
+                # Without any table only version 0 is ours, also after an interruption.
+                conn.execute("PRAGMA user_version = 0")
+                for table in ("derived", "made_files", "files"):
+                    conn.execute(f"DROP TABLE IF EXISTS {table}")
             conn.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS files (
@@ -204,47 +371,66 @@ class DedupIndex:
                     changed INTEGER
                 );
                 CREATE INDEX IF NOT EXISTS idx_files_sha256 ON files(sha256);
-                CREATE TABLE IF NOT EXISTS derived (
+                CREATE TABLE IF NOT EXISTS made_files (
                     source_sha256 TEXT NOT NULL,
-                    path TEXT NOT NULL,
                     result_sha256 TEXT NOT NULL,
-                    PRIMARY KEY (source_sha256, path)
+                    wanted_suffix TEXT NOT NULL,
+                    PRIMARY KEY (source_sha256, result_sha256, wanted_suffix)
                 );
                 """
             )
-            if "changed" not in {row["name"] for row in conn.execute("PRAGMA table_info(files)")}:
-                # An index of an earlier version. Its rows are checked once by content.
-                conn.execute("ALTER TABLE files ADD COLUMN changed INTEGER")
+            conn.execute(f"PRAGMA user_version = {_INDEX_VERSION}")
 
     def seed_from(self, library_index: Path) -> None:
         """Start a throw-away index from the library's own, which is only read.
 
         Unchanged files keep their signatures, so a preview neither reads the
-        whole library again nor forgets which files were converted. A library
-        index another process is writing, or one that cannot be read, is left
-        out: the refresh then simply computes everything itself.
+        whole library again nor forgets which files were converted. What an
+        interrupted run wrote last is still in the file beside it. An index that
+        cannot be read is left out: the refresh then computes everything itself.
         """
-        wal = library_index.with_name(library_index.name + "-wal")
+        if not library_index.is_file():
+            return
+        copies = {
+            library_index.with_name(library_index.name + suffix): self._path.with_name(
+                self._path.name + suffix
+            )
+            for suffix in ("", "-wal")
+        }
         try:
-            if not library_index.is_file() or (wal.exists() and wal.stat().st_size):
-                return
-            shutil.copyfile(library_index, self._path)
+            self._require_own(library_index)
+            for stored, copied in copies.items():
+                copied.unlink(missing_ok=True)
+                if stored.exists():
+                    shutil.copyfile(stored, copied)
             self._init_schema()
+            with self._connect() as conn:
+                if conn.execute("PRAGMA quick_check(1)").fetchone()[0] != "ok":
+                    raise sqlite3.DatabaseError("damaged copy")
         except (OSError, sqlite3.Error) as exc:
             logger.info("Library index not reused for the preview", error=str(exc))
-            self._path.unlink(missing_ok=True)
+            for suffix in ("", "-wal", "-shm"):
+                self._path.with_name(self._path.name + suffix).unlink(missing_ok=True)
             self._init_schema()
 
-    def record_derived(self, source_sha256: str, path: Path) -> None:
-        """Remember that ``path`` was made from this original content."""
+    def record_derived(
+        self, source_sha256: str, path: Path, *, wanted: str, made_sha256: str
+    ) -> None:
+        """Remember that the content of ``path`` was made from this original content.
+
+        No path is kept, so it stays true when a folder or drive gets another name.
+        ``wanted`` is the suffix the run was asked for. A failed conversion keeps
+        the old one, and asking for the same again would change nothing.
+        Nothing is remembered when ``path`` no longer holds ``made_sha256``.
+        """
         result_sha256, _size = stream_sha256(path)
-        if result_sha256 == source_sha256:
+        if result_sha256 == source_sha256 or result_sha256 != made_sha256:
             return
         with self._connect() as conn:
             conn.execute(
-                "INSERT OR REPLACE INTO derived (source_sha256, path, result_sha256) "
-                "VALUES (?, ?, ?)",
-                (source_sha256, str(path), result_sha256),
+                "INSERT OR IGNORE INTO made_files "
+                "(source_sha256, result_sha256, wanted_suffix) VALUES (?, ?, ?)",
+                (source_sha256, result_sha256, wanted.lower()),
             )
 
     # ------------------------------------------------------------------ #
@@ -261,6 +447,7 @@ class DedupIndex:
         cancel_event: CancellationToken | None = None,
         task: Task | None = None,
         exclusions: Sequence[Path] = (),
+        protected: Sequence[Path] = (),
     ) -> RefreshStats:
         """Bring the index in line with what is actually in the destination.
 
@@ -276,6 +463,7 @@ class DedupIndex:
             dest_root,
             cancel_event=cancel_event,
             exclusions=exclusions,
+            protected=protected,
         )
         if task is not None:
             task.update_progress(0, total=len(media))
@@ -312,6 +500,7 @@ class DedupIndex:
                 )
             }
             pending = 0
+            seen: set[str] = set()
             seen_batch: list[tuple[str]] = []
             for i, file_path in enumerate(media):
                 if cancel_event is not None and cancel_event.is_set():
@@ -339,6 +528,7 @@ class DedupIndex:
                         task.mark_partial([issue.to_dict()])
                     continue
                 key = str(file_path)
+                seen.add(key)
                 seen_batch.append((key,))
                 prior = known.get(key)
                 try:
@@ -395,6 +585,16 @@ class DedupIndex:
                         issue_count=len(issues),
                         cancelled=True,
                     )
+                except OSError as exc:
+                    # In use by another program, or damaged. Nothing is compared with
+                    # it, and it must not keep every other file from being sorted.
+                    issue = TraversalIssue(str(file_path), type(exc).__name__, str(exc))
+                    issues.append(issue)
+                    if task is not None:
+                        task.mark_partial([issue.to_dict()])
+                    seen.discard(key)
+                    seen_batch.pop()
+                    continue
                 conn.execute(
                     """
                     INSERT INTO files (path, size, mtime, sha256, phash, mean_rgb,
@@ -436,18 +636,22 @@ class DedupIndex:
             # destination, and a file already present there stopped being
             # recognised as a duplicate. The two refreshes share one index by
             # design; each is only authoritative about its own root.
-            removed = 0
-            if complete:
-                stale = [
-                    (row["path"],)
-                    for row in conn.execute(
-                        "SELECT path FROM files WHERE NOT EXISTS "
-                        "(SELECT 1 FROM seen_paths WHERE seen_paths.path = files.path)"
-                    )
-                    if _is_within(row["path"], dest_root)
-                ]
-                conn.executemany("DELETE FROM files WHERE path = ?", stale)
-                removed = len(stale)
+            #
+            # An index inside the root describes that root alone. Rows of another
+            # place are left from before the folder or its drive got a new name.
+            own_root = [_scope_key(dest_root)]
+            inside = is_within(dest_root, self._path)
+            stale = [
+                (row["path"],)
+                for row in conn.execute(
+                    "SELECT path FROM files WHERE NOT EXISTS "
+                    "(SELECT 1 FROM seen_paths WHERE seen_paths.path = files.path)"
+                )
+                # Rows are written from this spelling of the root.
+                if (complete if _scope_rank(row["path"], own_root, ()) is not None else inside)
+            ]
+            conn.executemany("DELETE FROM files WHERE path = ?", stale)
+            removed = len(stale)
 
         stats = RefreshStats(
             indexed=indexed,
@@ -456,6 +660,8 @@ class DedupIndex:
             partial=bool(issues),
             issue_count=len(issues),
             cancelled=cancellation_observed,
+            seen=frozenset(seen),
+            issues=tuple(issues),
         )
         logger.info(
             "Destination index refreshed",
@@ -479,8 +685,13 @@ class DedupIndex:
         *,
         cancel_event: CancellationToken | None = None,
         exclusions: Sequence[Path] = (),
+        protected: Sequence[Path] = (),
     ) -> tuple[list[Path], list[TraversalIssue], bool]:
-        """All media files under the destination, minus quarantine outcomes."""
+        """All media files under the destination, minus quarantine outcomes.
+
+        A link that reaches a ``protected`` folder is not followed: those files
+        belong to that folder and are compared there, or not at all.
+        """
         if not dest_root.is_dir():
             return [], [], False
         results: list[Path] = []
@@ -492,10 +703,13 @@ class DedupIndex:
         visited: set[tuple[int, int]] = set()
         excluded = {_scope_key(path) for path in exclusions}
         while stack or links:
+            linked = () if stack else protected
             current, is_root = stack.pop() if stack else (links.pop(), False)
             if cancel_event is not None and cancel_event.is_set():
                 return results, issues, True
             try:
+                if linked and leads_into(current, linked):
+                    continue
                 marker = current.stat()
                 if (marker.st_dev, marker.st_ino) in visited:
                     continue
@@ -526,6 +740,8 @@ class DedupIndex:
                 if excluded and _scope_key(entry) in excluded:
                     continue
                 try:
+                    if entry.is_symlink() and protected and leads_into(entry, protected):
+                        continue
                     if entry.is_file():
                         if is_media(entry):
                             results.append(entry)
@@ -612,7 +828,12 @@ class DedupIndex:
     # ------------------------------------------------------------------ #
 
     def load_registry(
-        self, roots: Sequence[Path] | None = None, *, exclusions: Sequence[Path] = ()
+        self,
+        roots: Sequence[Path] | None = None,
+        *,
+        exclusions: Sequence[Path] = (),
+        only: Collection[str] | None = None,
+        into: DuplicateRegistry | None = None,
     ) -> DuplicateRegistry:
         """Materialise the rows of the given roots as a read-only registry.
 
@@ -620,11 +841,13 @@ class DedupIndex:
         that was removed or skipped, and of an earlier destination. Those files
         cover nothing any more, so a match against them would silently leave a
         source unsorted. Earlier roots win when content exists in several.
-        Without ``roots`` every row is returned, whatever it belonged to.
+        Without ``roots`` every row is returned, whatever it belonged to; ``only``
+        names the files the last refresh found.
+        ``into`` adds the rows to a registry whose own entries come first.
         """
         import imagehash
 
-        registry = DuplicateRegistry()
+        registry = DuplicateRegistry() if into is None else into
         scope = None if roots is None else [_scope_key(root) for root in roots]
         excluded = [_scope_key(path) for path in exclusions]
         with self._connect() as conn:
@@ -633,7 +856,8 @@ class DedupIndex:
                 for row in conn.execute(
                     "SELECT path, sha256, phash, mean_rgb, video_frames FROM files ORDER BY path"
                 )
-                if (rank := _scope_rank(row["path"], scope, excluded)) is not None
+                if (only is None or row["path"] in only)
+                and (rank := _scope_rank(row["path"], scope, excluded)) is not None
             ]
             for _rank, row in sorted(rows, key=lambda item: item[0]):
                 path = row["path"]
@@ -664,13 +888,14 @@ class DedupIndex:
             # Only while the made file still exists with the bytes the run wrote.
             # An edited or replaced file no longer stands for the original.
             for row in conn.execute(
-                "SELECT derived.source_sha256, derived.path, derived.result_sha256 "
-                "FROM derived JOIN files ON files.path = derived.path "
-                "AND files.sha256 = derived.result_sha256 ORDER BY derived.path"
+                "SELECT source_sha256, files.path, result_sha256, wanted_suffix "
+                "FROM made_files JOIN files ON files.sha256 = result_sha256 ORDER BY files.path"
             ):
-                if _scope_rank(row["path"], scope, excluded) is not None:
-                    registry.derived.setdefault(
-                        row["source_sha256"], (row["path"], row["result_sha256"])
+                if (only is None or row["path"] in only) and _scope_rank(
+                    row["path"], scope, excluded
+                ) is not None:
+                    registry.derived.setdefault(row["source_sha256"], []).append(
+                        (row["path"], row["result_sha256"], row["wanted_suffix"])
                     )
         return registry
 

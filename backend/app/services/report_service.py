@@ -52,16 +52,19 @@ import asyncio
 import csv
 import io
 import json
+import os
 import sqlite3
 import threading
 import unicodedata
 from datetime import datetime
+from pathlib import Path
 from typing import Any, Literal
 
 from app.core.database import DatabaseManager
 from app.core.exceptions import OperationNotFoundError
 from app.core.review_status_contract import RECORD_STATUS_GROUPS
 from app.core.serializers import serialize_file_operation
+from app.services.dedup_index import covered_by
 from app.services.filesystem_service import categorize_media_type
 
 # What a run without records per file is counted by.
@@ -89,6 +92,10 @@ def _csv_text(value: Any) -> Any:
     if isinstance(value, str) and value.startswith(("=", "+", "-", "@", "\t", "\r")):
         return f"'{value}"
     return value
+
+
+#: Outcomes that confirm neither a place nor a match.
+_NOT_PLACED = frozenset({"failed", "incomplete_unit", "blocked", "cancelled"})
 
 
 def _local_time(stored: Any) -> str:
@@ -153,6 +160,13 @@ class ReportService:
         largest_files = []
 
         for f in files:
+            if f.get("status") in _NOT_PLACED:
+                # Version 2 noted the place such a file was meant for as its place,
+                # and kept a match that the refused transfer had disproved.
+                f["would_be_destination"] = f.get("would_be_destination") or f.get("dest_path")
+                f.update(dest_path=None, duplicate_type=None)
+                f.update(duplicate_similarity=None, duplicate_of=None)
+
             # files_per_year
             ed = f.get("extracted_date")
             if ed:
@@ -174,7 +188,8 @@ class ReportService:
             # largest files tracking
             fs = f.get("file_size") or 0
             if fs and f.get("dest_path"):
-                largest_files.append({"path": f["dest_path"], "size_bytes": fs})
+                # The size is that of the original; a converted file has another one.
+                largest_files.append({"path": f["source_path"], "size_bytes": fs})
 
         largest_files.sort(key=lambda x: x["size_bytes"], reverse=True)
 
@@ -184,6 +199,19 @@ class ReportService:
             "largest_files": largest_files[:10],
             "camera_models": stats_camera_models,
         }
+
+        source_roots = _json_objects(op.get("source_roots"))
+        references = [
+            Path(root.get("resolved_path") or os.path.normpath(str(root["path"])))
+            for root in source_roots
+            if root.get("role") == "reference"
+        ]
+        for f in files:
+            f["covered_by"] = (
+                covered_by(str(f["duplicate_of"]), references)
+                if f.get("status") == "already_in_destination" and f.get("duplicate_of")
+                else None
+            )
 
         file_counts = {
             group: sum(f.get("status") in statuses for f in files)
@@ -199,7 +227,7 @@ class ReportService:
             "run_mode": op.get("run_mode") or "unknown",
             "transfer_mode": op.get("transfer_mode") or "unknown",
             "source_path": op["source_path"],
-            "source_roots": _json_objects(op.get("source_roots")),
+            "source_roots": source_roots,
             "dest_path": op["dest_path"],
             "excluded_roots": _json_list(op.get("excluded_roots")),
             "duration_seconds": op.get("duration_seconds"),
@@ -279,6 +307,7 @@ class ReportService:
                 "duplicate_type",
                 "duplicate_similarity",
                 "duplicate_of",
+                "covered_by",
                 "suspicious",
                 "unit_id",
                 "companion_role",

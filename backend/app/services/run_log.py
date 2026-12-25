@@ -18,6 +18,7 @@ _LEVEL_BY_STATUS = {
     "blocked": "error",
     "incomplete_unit": "error",
     "corrupted": "warning",
+    "companion_left_in_place": "warning",
     "unmatched_companion": "warning",
 }
 
@@ -47,5 +48,6 @@ def publish_file_lines(records: Iterable[Mapping[str, Any]], task: Task | None =
             source=record["source_path"],
             destination=record.get("dest_path"),
             duplicate_of=record.get("duplicate_of"),
+            covered_by=record.get("covered_by"),
             error=record.get("error_message"),
         )

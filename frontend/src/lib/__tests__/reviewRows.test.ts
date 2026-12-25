@@ -224,6 +224,20 @@ describe("toReviewRows", () => {
     });
   });
 
+  it("does not call a converted file identical to its original", () => {
+    const [row] = toReviewRows(
+      result(
+        item({
+          status: "already_in_destination",
+          destination: null,
+          covered_by: "destination",
+          duplicate_type: "derived",
+        }),
+      ),
+    );
+    expect(row.reason.key).toBe("review.reason.versionThere");
+  });
+
   it.each([
     ["reference", "review.reason.inReference", "review.plannedStatus.inReference"],
     ["destination", "review.reason.alreadyThere", "review.plannedStatus.alreadyThere"],
@@ -334,6 +348,56 @@ describe("toReviewRows", () => {
       destination: null,
       status: "keep_in_place",
     });
+  });
+
+  it("says that a kept file is set aside when its own place is a review folder", () => {
+    const items = result(
+      item({ source: "/in/a.jpg" }),
+      item({ source: "/in/b.jpg", status: "duplicate", duplicate_of: "/in/a.jpg" }),
+    );
+    const [set] = planDuplicateSets(items.items);
+    const kept = new Map([[set.id, { kind: "keeper" as const, memberId: "/in/b.jpg" }]]);
+    const placements = [
+      {
+        source: "/in/b.jpg",
+        destination: "/out/_junk/b.jpg",
+        disposition: "quarantine",
+        keeper: null,
+      },
+    ] as never;
+    const row = toReviewRows(items, [], kept, undefined, placements)[1];
+    expect(row).toMatchObject({ status: "junk", reason: { key: "review.reason.junk" } });
+  });
+
+  it("announces a conversion only for the photo that is converted", () => {
+    const warning =
+      "Companion contents are preserved; internal references are not rewritten after conversion.";
+    const shared = { unit_warnings: [warning, "Another note."] };
+    const items = result(
+      item({ source: "/in/a.jpg", destination: "/out/2024/a.webp", ...shared }),
+      item({
+        source: "/in/b.jpg",
+        status: "duplicate",
+        duplicate_of: "/in/a.jpg",
+        destination: "/out/_copies/a.jpg",
+        ...shared,
+      }),
+    );
+    const warnings = (rows: ReviewRow[]) => rows.map((row) => row.unitWarnings);
+    expect(warnings(toReviewRows(items))).toEqual([[warning, "Another note."], ["Another note."]]);
+
+    const [set] = planDuplicateSets(items.items);
+    const kept = new Map([[set.id, { kind: "keeper" as const, memberId: "/in/b.jpg" }]]);
+    const place = (source: string, destination: string, keeper: string | null) =>
+      ({ source, destination, keeper, disposition: keeper ? "quarantine" : "sort" }) as never;
+    const placements = [
+      place("/in/a.jpg", "/out/_copies/b.jpg", "/in/b.jpg"),
+      place("/in/b.jpg", "/out/2024/b.webp", null),
+    ];
+    expect(warnings(toReviewRows(items, [], kept, undefined, placements))).toEqual([
+      ["Another note."],
+      [warning, "Another note."],
+    ]);
   });
 
   it("flags a pending duplicate check as informational, not as a duplicate", () => {

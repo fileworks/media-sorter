@@ -9,16 +9,17 @@ import shutil
 import sqlite3
 import tempfile
 import time
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import replace
 from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
+from uuid import uuid4
 
 from app.core.config import Config
 from app.core.config_fingerprint import config_fingerprint
-from app.core.destination_paths import contextualize_copy, reservation_key
+from app.core.destination_paths import contextualize_copy
 from app.core.exceptions import ConfigError
 from app.core.integrity_policy import authorize_config_mutations
 from app.core.library_validation import validate_configured_library
@@ -43,15 +44,15 @@ from app.services.companion_coverage import (
     existing_placement,
 )
 from app.services.dedup_index import (
-    DedupIndex,
     comparison_registry,
-    is_covered_by,
-    resolve_index_path,
+    covered_by,
 )
 from app.services.destination import (
     build_dest_dir,
     companion_destination,
     copy_destination,
+    destination_beside,
+    normalized_suffix,
     predicted_filename,
     quarantine_dir,
     reserve_destination,
@@ -176,10 +177,8 @@ class PreviewService:
         category_classifier_service: CategoryClassifierService | None = None,
         plan_store: PlanStore | None = None,
         ai_tagging_service: AITaggingService | None = None,
-        origin_of: Callable[[Path], str | None] = lambda _placement: None,
     ) -> None:
         self._fs = filesystem_service
-        self._origin_of = origin_of
         self._ai = ai_tagging_service
         self._extraction = extraction_service
         self._rules = rule_engine_service
@@ -282,6 +281,7 @@ class PreviewService:
         quality ranking) reports its own phases so the bar never sits frozen at
         0%.
         """
+        run = uuid4().hex
         scope = apply_run_scope(config, excluded_roots)
         saved_roots = await asyncio.to_thread(configured_roots, config)
         config = scope.config
@@ -320,6 +320,7 @@ class PreviewService:
         if task is not None:
             task.update_progress(0, total=total)
 
+        issues = [issue.to_dict() for issue in traversal.issues]
         stats: dict[str, Any] = {
             "total": total,
             "eligible_media": total,
@@ -364,19 +365,16 @@ class PreviewService:
             and self._dups is not None
             and not (task is not None and task.cancel_token.is_set())
         ):
-            with tempfile.TemporaryDirectory(prefix="mediasort-preview-index-") as index_dir:
-                index = DedupIndex(Path(index_dir) / "dedup.sqlite3")
-                await asyncio.to_thread(index.seed_from, resolve_index_path(config))
-                dest_registry = await asyncio.to_thread(
-                    comparison_registry,
-                    index,
-                    library,
-                    self._dups,
-                    perceptual=config.duplicate_perceptual_enabled,
-                    sample_video=True,
-                    cancel_event=task.cancel_event if task is not None else None,
-                    task=task,
-                )
+            dest_registry = await asyncio.to_thread(
+                comparison_registry,
+                config,
+                library,
+                self._dups,
+                saved_roots,
+                keep_index=False,
+                cancel_event=task.cancel_event if task is not None else None,
+                task=task,
+            )
 
         if task is not None and task.cancel_token.is_set():
             return {
@@ -478,17 +476,35 @@ class PreviewService:
                     )
                     if isinstance(item.get("provenance"), dict):
                         item["provenance"]["path"] = []
+            following = (
+                [member.path for member in units[idx].companions]
+                if config.companion_handling == "keep_with_primary"
+                else []
+            )
+            if following and item["would_be_destination"]:
+                beside = destination_beside(
+                    Path(item["would_be_destination"]), units[idx].primary, following
+                )
+                if str(beside) != item["would_be_destination"]:
+                    planned = "would_be_provenance"
+                    if item["status"] == "sort":
+                        item["destination"] = str(beside)
+                        planned = "provenance"
+                    # Nothing is converted, so the explanation must not say so.
+                    explained = item.get(planned) or {"path": []}
+                    explained["path"] = [
+                        step for step in explained["path"] if step["decision"] != "conversion"
+                    ]
+                    for step in explained["path"][-1:]:
+                        step["segment"] = beside.name
+                item["would_be_destination"] = str(beside)
             if item.get("destination"):
                 proposed = Path(item["destination"])
                 reserved = reserve_destination(
                     proposed,
                     reserved_destinations,
                     source=units[idx].primary,
-                    companions=(
-                        [member.path for member in units[idx].companions]
-                        if config.companion_handling == "keep_with_primary"
-                        else ()
-                    ),
+                    companions=following,
                 )
                 item["destination"] = str(reserved)
                 if reserved != proposed:
@@ -505,22 +521,30 @@ class PreviewService:
             planned_items[str(item["source"])] = item
             item["covered_by"] = None
             if item["status"] == "already_in_destination" and item.get("duplicate_of"):
-                in_reference = is_covered_by(str(item["duplicate_of"]), reference_roots)
-                item["covered_by"] = "reference" if in_reference else "destination"
-                stats["will_skip_already_in_reference"] += int(in_reference)
+                item["covered_by"] = covered_by(str(item["duplicate_of"]), reference_roots)
+                stats["will_skip_already_in_reference"] += item["covered_by"] == "reference"
             unit = units[idx]
             unit_warnings: list[str] = []
             companions: list[dict[str, Any]] = []
-            conversion_warning = bool(unit.companions) and (
-                (config.convert_images and is_image(unit.primary))
-                or (config.convert_videos and is_video(unit.primary))
+            conversion_warning = (
+                bool(unit.companions)
+                and bool(item["would_be_destination"])
+                and (
+                    (config.convert_images and is_image(unit.primary))
+                    or (config.convert_videos and is_video(unit.primary))
+                )
+                and Path(str(item["would_be_destination"])).suffix.casefold()
+                != normalized_suffix(unit.primary.suffix, config).casefold()
             )
             if conversion_warning:
                 unit_warnings.append(
                     "Companion contents are preserved; internal references are not rewritten "
                     "after conversion."
                 )
-                stats["conversion_companion_warnings"] += 1
+                planned = Path(str(item["destination"] or unit.primary)).suffix.casefold()
+                stats["conversion_companion_warnings"] += (
+                    planned != normalized_suffix(unit.primary.suffix, config).casefold()
+                )
             companion_identity: dict[Path, dict[str, Any]] = {}
             for member in unit.companions:
                 with contextlib.suppress(OSError):
@@ -528,29 +552,25 @@ class PreviewService:
                         reviewed_identity, member.path
                     )
             coverage: dict[Path, CompanionCoverage] = {}
-            if (
-                item["status"] == "already_in_destination"
-                and unit.companions
-                and config.companion_handling == "keep_with_primary"
-            ):
+            if item["status"] == "already_in_destination" and unit.companions:
                 coverage = await asyncio.to_thread(
                     companion_coverage,
                     unit.primary,
                     [member.path for member in unit.companions],
                     Path(str(item["duplicate_of"])),
+                    run=run,
                     would_be=(
                         Path(item["would_be_destination"]) if item["would_be_destination"] else None
                     ),
                     source_root=root_of.get(unit.primary, source_root),
                     destination_root=dest_root,
-                    origin_of=self._origin_of,
                 )
             for member in unit.companions:
                 destination: str | None = None
-                repair = False
                 status = "attached"
                 warning: str | None = None
-                if config.companion_handling == "leave_in_place":
+                # A unit is split only when its photo goes somewhere.
+                if config.companion_handling == "leave_in_place" and item.get("destination"):
                     status = "left_in_place"
                     warning = "This companion will remain in the source and the unit will split."
                     stats["companion_split_warnings"] += 1
@@ -562,15 +582,8 @@ class PreviewService:
                     )
                 elif member.path in coverage:
                     covered = coverage[member.path]
-                    key = reservation_key(covered.path)
-                    if covered.state == "missing" and key in reserved_destinations:
-                        covered = replace(covered, state="conflict")
                     warning = covered.explanation
-                    if covered.state == "missing":
-                        repair = True
-                        destination = str(covered.path)
-                        reserved_destinations.add(key)
-                    elif covered.state != "covered":
+                    if covered.state != "covered":
                         status = "left_in_place"
                         stats["companion_split_warnings"] += 1
                 member_date: str | None = None
@@ -588,7 +601,6 @@ class PreviewService:
                         "file_version": _file_version(member.path),
                         "status": status,
                         "warning": warning,
-                        "repair": repair,
                         "extracted_date": member_date,
                         "placement_date_source": str(unit.primary),
                     }
@@ -627,6 +639,9 @@ class PreviewService:
                 task.update_progress(rank + 1, eta_seconds=eta)
 
         items: list[dict[str, Any]] = [it for it in slots if it is not None]
+        if dest_registry is not None:
+            issues += dest_registry.unread.values()
+            stats.update(partial=bool(issues), issue_count=len(issues))
 
         # Fill the persistent index the duplicate workbench reads. The plan
         # already knows which files are copies of each other, but Review's
@@ -685,8 +700,8 @@ class PreviewService:
             "impact": plan.impact.model_dump(mode="json"),
             "items": items,
             "stats": stats,
-            "partial": traversal.partial,
-            "issues": [issue.to_dict() for issue in traversal.issues],
+            "partial": stats["partial"],
+            "issues": issues,
             "skipped_directories": [item.to_dict() for item in traversal.skipped_directories],
             "unmatched_companions": [
                 {
@@ -885,7 +900,7 @@ class PreviewService:
         # means, or the reviewed plan would authorise a placement the run then
         # declines to make (or worse, the other way round). The evidence fields
         # are kept; the placement authority is not.
-        if match.is_duplicate and match.match_type != "exact":
+        if match.is_duplicate and match.match_type == "perceptual":
             dup_type = match.match_type
             dup_similarity = match.similarity
             dup_of = match.original_path

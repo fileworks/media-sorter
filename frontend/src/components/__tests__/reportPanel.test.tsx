@@ -190,6 +190,79 @@ describe("filtering a report", () => {
         />
       </I18nProvider>,
     );
+  it("names every file behind a warning in the heading", () => {
+    render(
+      <I18nProvider initialLocale="en">
+        <ReportPanel
+          report={{
+            ...REPORT,
+            outcome: "completed_with_warnings",
+            files: [
+              file("new.jpg", {}),
+              file("odd.jpg", { error_message: "This file could not be converted." }),
+              file("a.xmp", { status: "companion_left_in_place", error_message: "It stays." }),
+              file("broken.jpg", { status: "corrupted" }),
+              file("kept.jpg", { status: "kept_in_place" }),
+            ],
+          }}
+        />
+      </I18nProvider>,
+    );
+    expect(
+      screen.getByText(
+        translate("en", "report.outcome.completed_with_warnings.detail", {
+          changed: "3",
+          noted: "3",
+        }),
+      ),
+    ).toBeTruthy();
+  });
+
+  it("says when only a compared folder has a photo, and what a warning without a note means", () => {
+    render(
+      <I18nProvider initialLocale="en">
+        <ReportPanel
+          report={{
+            ...REPORT,
+            outcome: "completed_with_warnings",
+            files: [
+              file("a.jpg", { status: "already_in_destination", covered_by: "reference" }),
+              file("b.jpg", { status: "already_in_destination", covered_by: "destination" }),
+            ],
+          }}
+        />
+      </I18nProvider>,
+    );
+    expect(screen.getAllByText(translate("en", "report.status.inReference"))).toHaveLength(1);
+    expect(screen.getAllByText(translate("en", "report.status.inDestination"))).toHaveLength(1);
+    expect(screen.getByText(/Some files or folders could not be read/)).toBeTruthy();
+  });
+
+  it("does not call a photo safe elsewhere because another one looks like it", () => {
+    render(
+      <I18nProvider initialLocale="en">
+        <ReportPanel
+          report={{
+            ...REPORT,
+            files: [
+              file("full.jpg", {
+                status: "kept_in_place",
+                duplicate_type: "perceptual",
+                duplicate_similarity: 100,
+                duplicate_of: "/library/sorted/export.jpg",
+              }),
+              file("gone.jpg", { status: "failed", error_message: "It is gone." }),
+            ],
+          }}
+        />
+      </I18nProvider>,
+    );
+    expect(screen.queryByText(translate("en", "report.sameFileAt"))).toBeNull();
+    expect(screen.queryByText("export.jpg")).toBeNull();
+    expect(screen.getByText("100% similar")).toBeTruthy();
+    expect(screen.getAllByText(translate("en", "review.destination.stays"))).toHaveLength(1);
+  });
+
   const listed = () =>
     within(screen.getByRole("table"))
       .getAllByRole("row")

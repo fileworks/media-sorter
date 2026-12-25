@@ -54,6 +54,12 @@ def _canonical(path: str) -> Path:
         return Path(os.path.abspath(Path(path).expanduser()))
 
 
+def leads_into(link: Path, roots: Sequence[Path]) -> bool:
+    """Whether following ``link`` would reach one of ``roots``."""
+    target = link.resolve(strict=False)
+    return any(is_within(root, target) or is_within(target, root) for root in roots)
+
+
 def is_within(root: Path, path: Path) -> bool:
     """Whether ``path`` is ``root`` or lies below it, by name or by file identity."""
     canonical = path.resolve(strict=False)

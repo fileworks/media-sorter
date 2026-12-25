@@ -232,7 +232,7 @@ class _FakeBackend:
         client.start_preview.return_value = "preview-task"
         client.get_preview_progress.return_value = {
             "status": "completed",
-            "result": {"plan_id": "plan-abc", "stats": {"total": 3}},
+            "result": {"plan_id": "plan-abc", "stats": {"media_units": 3}},
         } | preview
         client.start_sorting.return_value = "sort-task"
         return client
@@ -275,7 +275,7 @@ class TestLiveSortHandshake(_FakeBackend):
         result = self._invoke(client, "sort", "start", *args, answer=answer)
 
         assert result.exit_code == 0, result.output
-        assert "Total files:   3" in result.output
+        assert "Photos/videos: 3" in result.output
         client.start_sorting.assert_called_once_with(dry_run=False, plan_id="plan-abc")
 
     @pytest.mark.parametrize("answer", ["n\n", ""])
@@ -394,7 +394,7 @@ class TestSmallCommands(_FakeBackend):
     def test_the_preview_names_every_companion(self, move: bool) -> None:
         companions = [
             {"source": "/in/a.xmp", "destination": "/out/a.xmp"},
-            {"source": "/in/a.aae", "destination": "/out/a.aae", "repair": True},
+            {"source": "/in/a.aae", "destination": "/out/a.aae"},
             {"source": "/in/a.wav", "destination": None, "warning": "Another one is there."},
         ]
         item = {"source": "/in/a.jpg", "destination": "/out/a.jpg", "companions": companions}
@@ -406,7 +406,6 @@ class TestSmallCommands(_FakeBackend):
 
         assert "2 placed beside their main file, 1 stay" in output
         assert f"/out/a.xmp  ({'move' if move else 'copy'})" in output
-        assert "/out/a.aae  (added to the library, copy)" in output
         assert "with /in/a.wav" in output
         assert "Another one is there." in output
 

@@ -1,5 +1,18 @@
 import type { ReviewRow } from "@/lib/reviewRows";
 import { getBasename } from "@/lib/pathUtils";
+import type { PreviewItem } from "@/types/api";
+
+const CONVERSION_WARNING =
+  "Companion contents are preserved; internal references are not rewritten after conversion.";
+
+/** What to know about a unit at `destination`; a file set aside is never converted. */
+export function unitWarningsAt(item: PreviewItem, destination: string | null): string[] {
+  const format = (path: string) => path.slice(path.lastIndexOf(".")).toLowerCase();
+  const converted = destination !== null && format(destination) !== format(item.source);
+  return (item.unit_warnings ?? []).filter(
+    (warning) => converted || warning !== CONVERSION_WARNING,
+  );
+}
 
 type Translate = (key: string, params?: Record<string, string | number>) => string;
 type UnitFiles = Pick<ReviewRow, "name" | "unitPrimary" | "companions" | "unitWarnings">;

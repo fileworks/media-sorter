@@ -83,7 +83,8 @@ export function plannedStatusLabel(
   coveredBy?: "reference" | "destination" | null,
 ): string {
   if (status === null || status === undefined) return t("review.plannedStatus.unknown");
-  if (status === "already_there" && coveredBy === "reference") {
+  const there = status === "already_there" || status === "already_in_destination";
+  if (there && coveredBy === "reference") {
     return t("review.plannedStatus.inReference");
   }
   const key = PLANNED_STATUS_KEYS[status];

@@ -88,7 +88,14 @@ const STATUS_STYLES: Record<string, { key: string; className: string; icon: Icon
   },
 };
 
-export function FileStatusBadge({ status }: { status: string }) {
+export function FileStatusBadge({
+  status,
+  coveredBy,
+}: {
+  status: string;
+  /** For a file that is already there: whether only a compared folder has it. */
+  coveredBy?: "reference" | "destination" | null;
+}) {
   const { t } = useI18n();
   const s = STATUS_STYLES[status] ?? {
     key: status,
@@ -104,7 +111,7 @@ export function FileStatusBadge({ status }: { status: string }) {
       )}
     >
       <Icon className="h-3 w-3 shrink-0" aria-hidden />
-      {t(s.key, {}, status)}
+      {coveredBy === "reference" ? t("report.status.inReference") : t(s.key, {}, status)}
     </span>
   );
 }
