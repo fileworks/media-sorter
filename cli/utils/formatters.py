@@ -54,7 +54,8 @@ def format_report(report: Dict[str, Any]) -> str:
         "=" * 50,
         "  MediaSorter — Sort Report",
         "=" * 50,
-        f"  Photos/videos:  {report.get('total', 0)} (companions such as sidecars not counted)",
+        f"  Photos/videos:  {report.get('media_units', 0)}",
+        f"  Companions:     {report.get('companion_files', 0)} (sidecars, motion parts, RAW siblings)",
         f"  Sorted:         {report.get('sorted', 0)}",
         f"  With a note:    {report.get('sorted_with_note', 0)} (sorted, see the report)",
         f"  Extra copies:   {report.get('duplicates', 0)} (set aside in _copies)",
@@ -110,7 +111,7 @@ def format_preview(preview: Dict[str, Any], limit: int | None = 20) -> str:
         "=" * 50,
         "  MediaSorter — Dry-Run Preview",
         "=" * 50,
-        f"  Photos/videos: {stats.get('total', 0)}",
+        f"  Photos/videos: {stats.get('media_units', 0)}",
         f"  Will sort:     {stats.get('will_sort', 0)}",
         f"  Extra copies:  {stats.get('will_skip_duplicate', 0)} (set aside in _copies)",
         f"  Companions:    {len(placed)} placed beside their main file, "

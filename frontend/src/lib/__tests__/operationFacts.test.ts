@@ -20,6 +20,7 @@ it("keeps an unrecorded outcome unknown, and still unread", () => {
     id: "old-run",
     started_at: "2026-01-01T00:00:00Z",
     outcome: "unknown",
+    counts: { attention: 0 },
   } as unknown as OperationListItem;
   const [summary] = operationSummaries([record], null, []);
   expect(summary.outcome).toBe("unknown");

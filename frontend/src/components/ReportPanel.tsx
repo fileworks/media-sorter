@@ -694,8 +694,10 @@ export function ReportPanel({ report }: ReportPanelProps) {
         ];
   const outcome = report.outcome ?? "unknown";
   const noted = notedCount(summary, files);
-  const detail =
-    outcome === "completed_with_warnings" && noted === 0 ? `${outcome}.unread` : outcome;
+  let detail: string = outcome;
+  if (outcome === "completed_with_warnings" && noted === 0) detail = `${outcome}.unread`;
+  // Earlier versions stored 0 here although files remained.
+  if (outcome === "cancelled" && amount("remaining") === 0) detail = `${outcome}.open`;
   const tone = outcomeTone(outcome);
   const OutcomeIcon = tone.icon;
 

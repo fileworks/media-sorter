@@ -52,6 +52,7 @@ import asyncio
 import csv
 import io
 import json
+import os
 import sqlite3
 import threading
 import unicodedata
@@ -189,7 +190,9 @@ class ReportService:
 
         source_roots = _json_objects(op.get("source_roots"))
         references = [
-            Path(str(root["path"])) for root in source_roots if root.get("role") == "reference"
+            Path(os.path.normpath(str(root["path"])))
+            for root in source_roots
+            if root.get("role") == "reference"
         ]
         for f in files:
             f["covered_by"] = (

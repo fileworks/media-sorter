@@ -377,7 +377,8 @@ def test_a_photo_only_in_a_compared_folder_is_not_called_sorted(tmp_path: Path) 
     compared = tmp_path / "compared"
     copy(photo(library.source / "a.jpg", 1), compared / "a.jpg")
     copy(photo(library.source / "b.jpg", 2), library.destination / "b.jpg")
-    with library.running(library.config(references=[compared])):
+    # A folder written the long way round is still that folder.
+    with library.running(library.config(references=[tmp_path / "x" / ".." / "compared"])):
         records = library.records(library.run(library.preview()))
     assert {name: record["covered_by"] for name, record in records.items()} == {
         "source/a.jpg": "reference",

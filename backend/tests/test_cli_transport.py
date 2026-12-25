@@ -232,7 +232,7 @@ class _FakeBackend:
         client.start_preview.return_value = "preview-task"
         client.get_preview_progress.return_value = {
             "status": "completed",
-            "result": {"plan_id": "plan-abc", "stats": {"total": 3}},
+            "result": {"plan_id": "plan-abc", "stats": {"media_units": 3}},
         } | preview
         client.start_sorting.return_value = "sort-task"
         return client

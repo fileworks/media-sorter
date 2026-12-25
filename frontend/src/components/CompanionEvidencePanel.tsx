@@ -55,7 +55,7 @@ export function CompanionEvidencePanel({
               </p>
               <p className="break-all text-3xs text-muted-foreground">
                 {t("companionEvidence.primaryOutcome", {
-                  status: plannedStatusLabel(item.status, t),
+                  status: plannedStatusLabel(item.status, t, item.covered_by),
                   destination: destinationText({ ...item, coveredPath: item.duplicate_of }, t),
                 })}
               </p>

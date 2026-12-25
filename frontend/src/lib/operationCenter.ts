@@ -59,7 +59,8 @@ export function operationSummaries(
     outcome: operation.outcome,
     counts: {
       verified_success: operation.files_sorted,
-      warnings: operation.incomplete_units + operation.unmatched_companions,
+      // Everything that needs attention, as the report counts it, and is no failure.
+      warnings: Math.max(0, operation.counts.attention - operation.files_failed),
       skipped: operation.files_skipped + operation.already_in_destination,
       quarantined:
         operation.future_dates +

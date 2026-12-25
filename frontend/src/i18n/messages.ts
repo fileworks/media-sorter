@@ -488,7 +488,7 @@ export const en = {
   "progress.remaining": "About {duration} remaining",
   "sort.notificationTitle": "MediaSorter — sort complete",
   "sort.notificationBody": "{sorted} files sorted",
-  "sort.notificationBodyFailed": "{sorted} files sorted, {failed} failed",
+  "sort.notificationBodyFailed": "{sorted} files sorted, {failed} need attention",
   "sort.reportMissing": "Sort completed, but no report record was found.",
   "sort.reportReady": "Sorting complete. The report is ready.",
   "sort.cancelledReportReady": "Cancelled run report is ready.",
@@ -640,7 +640,7 @@ export const en = {
   "report.summary.attention": "Needs attention",
   "report.summary.remaining": "Not processed",
   "report.outcome.completed": "Completed",
-  "report.outcome.completed.detail": "{changed} files done, nothing left open.",
+  "report.outcome.completed.detail": "{changed} files done.",
   "report.outcome.completed_with_warnings": "Completed with warnings",
   "report.outcome.completed_with_warnings.detail":
     "{changed} items changed. {noted} files have a note, see the list below.",
@@ -650,6 +650,7 @@ export const en = {
   "report.outcome.partial.detail":
     "{changed} items changed, {attention} need attention, and {remaining} remain unprocessed.",
   "report.outcome.cancelled": "Cancelled",
+  "report.outcome.cancelled.open.detail": "{changed} items changed before cancellation.",
   "report.outcome.cancelled.detail":
     "{changed} items changed before cancellation; {remaining} known items remain unprocessed.",
   "report.outcome.failed": "Failed",
@@ -1724,6 +1725,7 @@ export const en = {
   "execute.step.organize": "Transfer & verify",
   "execute.organizeIncludes": "Conversion and tagging happen as part of this step, file by file.",
   "execute.timeLeft": "about {duration} left",
+  "execute.countsOpen": "{done} files checked",
   "execute.counts": "{done} of {total} photos and videos · {errors} need attention",
   "execute.ofBytes": "{done} of {total}",
   "execute.cancelRun": "Cancel run",
@@ -2269,7 +2271,7 @@ export const de: Record<MessageKey, string> = {
   "progress.remaining": "Noch etwa {duration}",
   "sort.notificationTitle": "MediaSorter — Sortierung abgeschlossen",
   "sort.notificationBody": "{sorted} Dateien sortiert",
-  "sort.notificationBodyFailed": "{sorted} Dateien sortiert, {failed} fehlgeschlagen",
+  "sort.notificationBodyFailed": "{sorted} Dateien sortiert, Aufmerksamkeit nötig: {failed}",
   "sort.reportMissing": "Sortierung abgeschlossen, aber es wurde kein Berichtseintrag gefunden.",
   "sort.reportReady": "Sortierung abgeschlossen. Der Bericht ist bereit.",
   "sort.cancelledReportReady": "Der Bericht zum abgebrochenen Durchlauf ist bereit.",
@@ -2424,7 +2426,7 @@ export const de: Record<MessageKey, string> = {
   "report.summary.attention": "Aufmerksamkeit nötig",
   "report.summary.remaining": "Nicht bearbeitet",
   "report.outcome.completed": "Abgeschlossen",
-  "report.outcome.completed.detail": "{changed} Dateien erledigt, nichts ist offen geblieben.",
+  "report.outcome.completed.detail": "{changed} Dateien erledigt.",
   "report.outcome.completed_with_warnings": "Mit Warnungen abgeschlossen",
   "report.outcome.completed_with_warnings.detail":
     "{changed} Elemente geändert. {noted} Dateien haben einen Hinweis, siehe Liste unten.",
@@ -2434,6 +2436,7 @@ export const de: Record<MessageKey, string> = {
   "report.outcome.partial.detail":
     "{changed} Elemente geändert, {attention} benötigen Aufmerksamkeit und {remaining} wurden nicht verarbeitet.",
   "report.outcome.cancelled": "Abgebrochen",
+  "report.outcome.cancelled.open.detail": "Vor dem Abbruch wurden {changed} Elemente geändert.",
   "report.outcome.cancelled.detail":
     "Vor dem Abbruch wurden {changed} Elemente geändert; {remaining} bekannte Elemente sind unverarbeitet.",
   "report.outcome.failed": "Fehlgeschlagen",
@@ -3537,6 +3540,7 @@ export const de: Record<MessageKey, string> = {
   "execute.organizeIncludes":
     "Umwandlung und Verschlagwortung passieren Datei für Datei in diesem Schritt.",
   "execute.timeLeft": "noch etwa {duration}",
+  "execute.countsOpen": "{done} Dateien geprüft",
   "execute.counts": "{done} von {total} Fotos und Videos · Aufmerksamkeit nötig: {errors}",
   "execute.ofBytes": "{done} von {total}",
   "execute.cancelRun": "Durchlauf abbrechen",

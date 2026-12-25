@@ -179,7 +179,8 @@ export function ExecuteScreen({
           </div>
 
           <p className="mt-3 text-xs text-muted-foreground">
-            {t("execute.counts", {
+            {/* The check of the destination does not know how many files there are. */}
+            {t((progress?.total ?? 0) > 0 ? "execute.counts" : "execute.countsOpen", {
               done: n(progress?.current),
               total: n(progress?.total),
               errors: n(errorCount),
