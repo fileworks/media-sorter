@@ -522,11 +522,13 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          $nsis = Join-Path $env:LOCALAPPDATA "tauri/NSIS/makensis.exe"
-          if (-not (Test-Path -LiteralPath $nsis -PathType Leaf)) {
-            throw "Tauri's NSIS compiler was not found: $nsis"
+          # Tauri names the folder after the NSIS version it brings, such as NSIS-3.13.
+          $tools = Join-Path $env:LOCALAPPDATA "tauri"
+          $nsis = @(Get-ChildItem -Path "$tools/NSIS*/makensis.exe" -File)
+          if ($nsis.Count -ne 1) {
+            throw "Expected one NSIS compiler from Tauri below $tools, found $($nsis.Count)"
           }
-          python scripts/check_nsis_guard.py --makensis $nsis
+          python scripts/check_nsis_guard.py --makensis $nsis[0].FullName
           if ($LASTEXITCODE -ne 0) { throw "Compiled NSIS directory guard failed" }
 
       - name: Install, launch, and uninstall MSI on a clean Windows runner
