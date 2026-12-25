@@ -386,7 +386,8 @@ def test_a_companion_follows_a_photo_that_kept_its_format(tmp_path: Path, wanted
         companions[0].write_text("edits", "utf8")
     held = [companion.rename(tmp_path / companion.name) for companion in companions]
     if wanted == "jpeg":
-        copy(main, library.destination / "2024" / main.name)
+        with library.running(library.config()):
+            library.run(library.preview())
     config = library.config(**{**_converting(), "image_format": wanted})
     with library.running(config):
         if wanted == "webp":
@@ -558,8 +559,8 @@ def test_edits_added_later_find_their_converted_photo(tmp_path: Path, change: st
         records = library.records(result)
         again = library.run(library.preview())
     record = records["source/b.jpg.xmp"]
-    if change == "moved":
-        # Nobody can tell whose photo it is now, so nothing is guessed or claimed.
+    if change in {"moved", "no record"}:
+        # Nothing proves whose photo it is, so nothing is guessed or claimed.
         assert record["status"] == "companion_left_in_place"
         assert "nothing shows that it came from here" in record["error_message"]
     else:
@@ -641,4 +642,56 @@ def test_a_later_compared_folder_does_not_hide_what_is_there(tmp_path: Path) -> 
     with library.running(library.config(references=[reference], **_converting())):
         tried, result = library.dry_run(), library.run(library.preview())
     assert (tried["uncovered_companions"], result["uncovered_companions"]) == (0, 0)
-    assert result["already_in_reference"] == 1
+    # What the library itself holds is named first.
+    assert (result["already_in_destination"], result["already_in_reference"]) == (1, 0)
+
+
+@pytest.mark.parametrize("place", ["beside the first", "beside its own", "nowhere"])
+def test_edits_of_numbered_copies_are_not_mixed_up(tmp_path: Path, place: str) -> None:
+    """Without a history nothing tells which of two identical photos is meant."""
+    library = Library(tmp_path)
+    second = library.root / "second"
+    copy(photo(library.source / "a.jpg", 1), second / "a.jpg")
+    with library.running(library.config(inputs=[second], remove_duplicates=False)):
+        library.run(library.preview())
+    assert library.placed() == {"2024/a.jpg", "2024/a_001.jpg"}
+    (second / "a.xmp").write_text("edits", "utf8")
+    if place != "nowhere":
+        name = "a.xmp" if place == "beside the first" else "a_001.xmp"
+        (library.destination / "2024" / name).write_text("edits", "utf8")
+    before = library.placed()
+    with library.running(library.config(inputs=[second])):
+        assert library.client.delete("/api/reports").status_code == 200
+        result = library.run(library.preview())
+    assert library.placed() == before
+    assert result["uncovered_companions"] == int(place == "nowhere")
+
+
+def test_edits_of_an_earlier_photo_do_not_count_for_the_next(tmp_path: Path) -> None:
+    library = Library(tmp_path)
+    main = photo(library.source / "a.jpg", 1)
+    preset = main.with_suffix(".xmp")
+    preset.write_text("the same preset", "utf8")
+    with library.running(library.config()):
+        library.run(library.preview())
+        preset.unlink()
+        photo(main, 2)
+        library.run(library.preview())
+        preset.write_text("the same preset", "utf8")
+        library.run(library.preview())
+    assert (library.destination / "2024" / "a_001.xmp").read_text("utf8") == "the same preset"
+
+
+def test_edits_of_another_camera_jpeg_stay_with_it(tmp_path: Path) -> None:
+    library = Library(tmp_path)
+    raw = library.source / "20240310_120000.dng"
+    raw.write_bytes(b"raw picture" * 50)
+    camera = photo(raw.with_suffix(".jpg"), 1)
+    with library.running(library.config()):
+        library.run(library.preview())
+        photo(camera, 2)
+        camera.with_name(f"{camera.name}.xmp").write_text("edits of the new one", "utf8")
+        before = library.placed()
+        result = library.run(library.preview())
+    assert library.placed() == before
+    assert result["uncovered_companions"] == 2

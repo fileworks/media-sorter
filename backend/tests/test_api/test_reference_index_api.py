@@ -320,7 +320,14 @@ def test_an_interrupted_renewal_continues(tmp_path: Path, steps: int) -> None:
 
 @pytest.mark.parametrize(
     "sign",
-    ["edits TEXT", "changed TEXT", "table", "user_version = 9", "application_id = 1346916180"],
+    [
+        "edits TEXT",
+        "changed TEXT",
+        "table",
+        "column",
+        "user_version = 9",
+        "application_id = 1346916180",
+    ],
 )
 def test_a_database_that_only_resembles_an_index_is_left_alone(tmp_path: Path, sign: str) -> None:
     other = tmp_path / "photos.db"
@@ -332,6 +339,8 @@ def test_a_database_that_only_resembles_an_index_is_left_alone(tmp_path: Path, s
             connection.execute(f"ALTER TABLE files ADD COLUMN {sign}")
         elif sign == "table":
             connection.execute("CREATE TABLE derived (photo TEXT, edit TEXT)")
+        elif sign == "column":
+            connection.execute("ALTER TABLE made_files ADD COLUMN changed INTEGER")
         else:
             connection.execute(f"PRAGMA {sign}")
         connection.execute("PRAGMA journal_mode=WAL")
@@ -390,3 +399,26 @@ def test_two_spellings_of_an_umlaut_are_two_folders(tmp_path: Path) -> None:
         result = library.run(library.preview())
     assert (tried["already_in_reference"], result["already_in_reference"]) == (0, 0)
     assert result["already_in_destination"] == 1
+
+
+def test_file_links_do_not_reach_into_a_compared_folder(tmp_path: Path) -> None:
+    library = Library(tmp_path)
+    reference = tmp_path / "old-library"
+    copy(photo(library.source / "a.jpg", 1), reference / f"{PRIVATE.decode()}.jpg")
+    earlier = reference / "index.sqlite3"
+    _earlier_index(earlier, reference)
+    try:
+        (library.destination / "alias.jpg").symlink_to(reference / f"{PRIVATE.decode()}.jpg")
+        (library.destination / DEFAULT_INDEX_FILENAME).symlink_to(earlier)
+    except OSError:
+        pytest.skip("links to files need a permission here")
+    before = {path: path.read_bytes() for path in reference.iterdir()}
+    with library.running(library.config(references=[reference], remove_duplicates=False)):
+        library.run(library.preview(["reference-1"]), excluded_roots=["reference-1"])
+    assert {path: path.read_bytes() for path in reference.iterdir()} == before
+    (library.destination / DEFAULT_INDEX_FILENAME).unlink()
+    photo(library.source / "b.jpg", 2)
+    with library.running(library.config(references=[reference])):
+        preview = library.preview(["reference-1"])
+        library.run(preview, excluded_roots=["reference-1"])
+    assert PRIVATE not in _names_in(library.destination / DEFAULT_INDEX_FILENAME)

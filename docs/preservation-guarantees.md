@@ -41,12 +41,11 @@ taken, the complete unit gets the same `_001` suffix, so two equally named sidec
 arrive.
 
 When a later run finds the main file already in the library, it compares each companion
-by content. A companion that is missing beside the unit's own earlier placement is
-planned explicitly and added by copy, also in Move mode. A different file under that name
-is never overwritten, and a companion is never attached to an identical file that a
-recorded run brought from another origin; both cases stay in the source and are reported.
-Without a record, for example for photos copied by hand, the matching name and identical
-photo decide.
+by content. One that lies beside any copy of the photo it knows of counts as there. A missing
+companion is added by copy, also in Move mode, only where History shows that a run placed
+this very file. Otherwise it stays in the source and is reported, for example after History
+was cleared, after a power cut during the run, or for photos copied by hand: an identical
+photo can have other edits. A different file under that name is never overwritten.
 
 Repeating a copy run adds nothing to the review folders either. A file whose identical
 content is already at its place in `_undated`, `_junk`, `_corrupted` or `_copies`, plain

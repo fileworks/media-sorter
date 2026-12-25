@@ -220,7 +220,11 @@ def comparison_registry(
     the stored indexes are only read and the work happens in temporary copies.
     ``folders`` are all folders of the saved library, also those a run skips.
     """
-    registry = DuplicateRegistry(result_suffix=lambda path: _made_format(path, config))
+    compared = [item.canonical_path for item in library.references]
+    registry = DuplicateRegistry(
+        result_suffix=lambda path: _made_format(path, config),
+        in_reference=lambda path: is_covered_by(path, compared),
+    )
     parts = [(item, reference_index_path(item.canonical_path)) for item in library.references]
     if library.destination is not None:
         parts.insert(0, (library.destination, resolve_index_path(config)))
@@ -283,7 +287,7 @@ class DedupIndex:
     @staticmethod
     def _require_own(path: Path) -> None:
         """Refuse a database of another program before anything is written to it."""
-        if not path.is_file() or not path.stat().st_size:
+        if not path.is_symlink() and (not path.is_file() or not path.stat().st_size):
             return
         try:
             # Read only: closing a normal connection would already tidy up its journal.
@@ -305,12 +309,15 @@ class DedupIndex:
                 "sqlite_stat1",
             }
             own = (
-                0 <= version <= _INDEX_VERSION
+                # A link could lead into a folder that is only compared.
+                not path.is_symlink()
+                and 0 <= version <= _INDEX_VERSION
                 and program == 0
                 and not foreign
                 and (not present or "files" in tables)
                 and all(
-                    cols - {_LATER_COLUMN} == _OWN_TABLES[name] for name, cols in tables.items()
+                    (cols - {_LATER_COLUMN} if name == "files" else cols) == _OWN_TABLES[name]
+                    for name, cols in tables.items()
                 )
             )
         except sqlite3.DatabaseError as exc:
@@ -701,6 +708,8 @@ class DedupIndex:
                 if excluded and _scope_key(entry) in excluded:
                     continue
                 try:
+                    if entry.is_symlink() and protected and leads_into(entry, protected):
+                        continue
                     if entry.is_file():
                         if is_media(entry):
                             results.append(entry)

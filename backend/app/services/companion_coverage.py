@@ -11,13 +11,12 @@ from __future__ import annotations
 import os
 import re
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
 from app.core.destination_paths import (
-    CONTEXTUAL_COPY_FOLDER,
     companion_destination,
     copy_destination,
     reservation_key,
@@ -72,56 +71,64 @@ def companion_coverage(
 
     Identical photos can lie in several places, each with its own notes. So:
 
-    1. Companions that lie beside any of this photo's places are in the library.
-    2. One is added only beside the place a recorded run gave this very file, or,
-       without a record, where the names leave no other choice.
-    3. Otherwise it stays in the source, and the preview says so.
+    1. A companion that lies beside any verified place of this photo is there.
+    2. One is added only where the history shows that a run put this very file.
+    3. Otherwise it stays in the source, and the preview says so. Names are no
+       proof: another folder can hold the same photo under the same name.
 
     ``origin_of`` names the file a recorded run put at a place in the library, and
     ``placements_of`` the places where runs put a file, the latest first.
     """
-
-    def from_here(placement: Path) -> bool | None:
-        origin = origin_of(placement)
-        return None if origin is None else _is_same_place(Path(origin), primary)
-
+    inside = is_within(destination_root, found)
     recorded = [
         place
         for place in map(Path, placements_of(primary))
-        if is_within(destination_root, place) and place.is_file()
+        if is_within(destination_root, place)
+        and (same_content(place, primary) or same_content(place, found))
     ]
-    inside = is_within(destination_root, found)
-    if inside and would_be is not None and found != would_be and same_content(found, would_be):
-        # Several identical files exist; this unit's own name is the better witness.
-        found = would_be
-    set_aside = _earlier_copies(primary, found, source_root, destination_root) if inside else []
+    places = [found, *recorded]
+    if inside:
+        places += _earlier_copies(primary, found, source_root, destination_root)
+        if would_be is not None:
+            places += [place for place in _numbered(would_be) if same_content(place, found)]
+    seen = [_compare(primary, companions, place) for place in dict.fromkeys(places)]
 
-    for place in (found, *recorded, *set_aside):
-        compared = _compare(primary, companions, place, own=False)
-        if all(item.state == "covered" for item in compared.values()):
-            return compared
-    if not inside:
-        # A "Compare only" folder is never completed.
-        return _compare(primary, companions, found, own=False)
+    own = next(
+        (
+            place
+            for place in recorded
+            if (origin := origin_of(place)) is not None and _is_same_place(Path(origin), primary)
+        ),
+        None,
+    )
+    compared = _compare(primary, companions, own or found)
+    result: dict[Path, CompanionCoverage] = {}
+    for companion in companions:
+        there = next((each[companion] for each in seen if each[companion].state == "covered"), None)
+        # ``a.jpg.xmp`` belongs to ``a.jpg`` and goes nowhere without it.
+        host = next((each for each in companions if _names(companion, each)), None)
+        if there is not None:
+            result[companion] = there
+        elif compared[companion].state == "missing" and (
+            own is None or (host is not None and compared[host].state == "conflict")
+        ):
+            result[companion] = replace(compared[companion], state="unrelated")
+        else:
+            result[companion] = compared[companion]
+    return result
 
-    for place in recorded:
-        if from_here(place) and (same_content(place, primary) or same_content(place, found)):
-            return _compare(primary, companions, place, own=True)
-    others = [place for place in set_aside if place != found]
-    if is_within(destination_root / CONTEXTUAL_COPY_FOLDER, found) or is_own_placement(
-        # The index never offers a set-aside copy. A match among them was looked
-        # up under this unit's own name.
-        primary,
-        companions,
-        found,
-        would_be,
-    ):
-        candidates = [found, *others]
-    else:
-        candidates = others
-    if len(candidates) == 1 and from_here(candidates[0]) is not False:
-        return _compare(primary, companions, candidates[0], own=True)
-    return _compare(primary, companions, found, own=False)
+
+def _names(sidecar: Path, media: Path) -> bool:
+    return sidecar != media and sidecar.name.casefold().startswith(f"{media.name.casefold()}.")
+
+
+def _numbered(planned: Path) -> list[Path]:
+    """The file at ``planned`` and those that got a number because of it."""
+    try:
+        names = _numbered_names_of(planned.parent).get(planned.name.casefold(), [])
+    except OSError:
+        return []
+    return [planned, *(planned.with_name(name) for name in names)]
 
 
 def _is_same_place(recorded: Path, current: Path) -> bool:
@@ -235,7 +242,7 @@ def same_content(left: Path, right: Path) -> bool:
 
 
 def _compare(
-    primary: Path, companions: Sequence[Path], placement: Path, *, own: bool
+    primary: Path, companions: Sequence[Path], placement: Path
 ) -> dict[Path, CompanionCoverage]:
     compared: dict[Path, CompanionCoverage] = {}
     for companion in companions:
@@ -244,7 +251,7 @@ def _compare(
         if path.exists():
             state = "covered" if same_content(companion, path) else "conflict"
         else:
-            state = "missing" if own else "unrelated"
+            state = "missing"
         compared[companion] = CompanionCoverage(state, path)
     return compared
 
@@ -256,15 +263,10 @@ def is_own_placement(
 
     A library may hold the same bytes for unrelated reasons, and a sidecar must
     never be attached to such a file. Only the unit's own reviewed name counts,
-    or its collision suffix while the plain name is still taken. A file that was
-    not converted, because it could not be or its unit has that format already,
-    lies there under its own suffix.
+    or its collision suffix while the plain name is still taken.
     """
     if would_be is None:
         return False
-    wanted = would_be
-    if found.suffix.casefold() == primary.suffix.casefold():
-        would_be = would_be.with_suffix(found.suffix)
     if reservation_key(found) == reservation_key(would_be):
         return True
     if (
@@ -273,11 +275,8 @@ def is_own_placement(
         or not re.fullmatch(re.escape(would_be.stem) + r"_\d{3,}", found.stem, flags=re.IGNORECASE)
     ):
         return False
-    return any(
-        place.exists()
-        or any(companion_destination(place, each, primary).exists() for each in companions)
-        # Before it was converted, the file lay there under its own suffix.
-        for place in {would_be, wanted, wanted.with_suffix(primary.suffix)}
+    return would_be.exists() or any(
+        companion_destination(would_be, companion, primary).exists() for companion in companions
     )
 
 

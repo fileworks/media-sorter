@@ -152,6 +152,8 @@ class DuplicateRegistry:
     #: The suffix this run would give a file. What an earlier run made for
     #: another wish does not stand for the original.
     result_suffix: Callable[[Path], str] | None = field(default=None, repr=False)
+    #: Whether a path lies in a "Compare only" folder.
+    in_reference: Callable[[str], bool] = field(default=lambda _path: False, repr=False)
 
     def wants(self, source: Path, suffix: str) -> bool:
         """Whether this run would be asked for ``suffix`` as well."""
@@ -264,7 +266,15 @@ class DuplicateService:
                 return DuplicateMatch(False)
             if destination_registry is not None:
                 already_there = destination_registry.find_exact(h)
-                if already_there is not None and self._still_holds(already_there, h, cancel_token):
+                if already_there is not None and not self._still_holds(
+                    already_there, h, cancel_token
+                ):
+                    already_there = None
+                made = destination_registry.derived.get(h, [])
+                # What the destination itself holds comes before a compared folder.
+                if already_there is not None and not (
+                    made and destination_registry.in_reference(already_there)
+                ):
                     # Carry the digest. It is the source's, and for an exact
                     # match it is also what the destination keeper must still
                     # hash to — which is what `P1-FS-008` re-checks before
@@ -273,7 +283,7 @@ class DuplicateService:
                     return DuplicateMatch(
                         True, "exact", 100, already_there, scope="destination", content_sha256=h
                     )
-                for path, keeper_sha256, wanted in destination_registry.derived.get(h, []):
+                for path, keeper_sha256, wanted in made:
                     if not destination_registry.wants(file_path, wanted) or not self._still_holds(
                         path, keeper_sha256, cancel_token
                     ):
@@ -286,6 +296,10 @@ class DuplicateService:
                         scope="destination",
                         content_sha256=h,
                         keeper_sha256=keeper_sha256,
+                    )
+                if already_there is not None:
+                    return DuplicateMatch(
+                        True, "exact", 100, already_there, scope="destination", content_sha256=h
                     )
             seen_this_run = registry.find_exact(h)
             # A file is never a duplicate of itself. In an ordinary run the
