@@ -34,7 +34,14 @@ def record_plan_authorization_failure(
             code="blocked",
             diagnostic_code=reason,
         )
-    record.update(status="blocked", error_message=str(exc))
+    record.update(
+        status="blocked",
+        error_message=str(exc),
+        # What was found before the refusal is not confirmed any more.
+        duplicate_type=None,
+        duplicate_similarity=None,
+        duplicate_of=None,
+    )
 
 
 def record_integrity_transfer_failure(

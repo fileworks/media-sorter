@@ -493,3 +493,21 @@ async def test_csv_text_cannot_run_as_a_spreadsheet_formula(
 
     assert "'=1+1" in csv_text and "'@home" in csv_text
     assert '"=1+1"' in json_text and '"@home"' in json_text
+
+
+@pytest.mark.asyncio
+async def test_an_older_report_names_no_place_for_a_file_that_was_not_placed(
+    report_service: tuple[ReportService, str], test_db: DatabaseManager
+) -> None:
+    """Version 2 noted the intended place, also when nothing was written there."""
+    service, operation_id = report_service
+    with test_db._connect() as conn:
+        conn.execute(
+            "UPDATE file_operations SET status = 'incomplete_unit', dest_path = '/out/a.xmp',"
+            " would_be_destination = NULL WHERE operation_id = ?",
+            (operation_id,),
+        )
+    report = await service.get_report(operation_id)
+    assert {file["dest_path"] for file in report["files"]} == {None}
+    assert {file["would_be_destination"] for file in report["files"]} == {"/out/a.xmp"}
+    assert report["statistics"]["largest_files"] == []

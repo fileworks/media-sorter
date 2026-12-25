@@ -55,6 +55,7 @@ from app.services.dedup_index import (
 from app.services.destination import (
     build_dest_dir,
     copy_destination,
+    destination_beside,
     predicted_filename,
     quarantine_dir,
     reserve_destination,
@@ -632,7 +633,7 @@ class SortingService(SortingSupportMixin):
                 operation_id,
                 execution,
             )
-            self._count_unprocessed(unprocessed, stats)
+            self._count_unprocessed(unprocessed, file_records, stats)
             file_records.extend(unprocessed)
             publish_file_lines(unprocessed, rich_task)
         # A cancellation leaves no record for a unit that never started.
@@ -1027,6 +1028,7 @@ class SortingService(SortingSupportMixin):
                         duplicate_camera,
                         route_suffix,
                     ) / predicted_filename(file_path, extracted_date, config)
+                    would_be = destination_beside(would_be, file_path, companions)
                 record["would_be_destination"] = str(would_be)
                 record["category"] = duplicate_category
 

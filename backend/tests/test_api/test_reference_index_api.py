@@ -7,7 +7,7 @@ import sqlite3
 import subprocess
 import sys
 from collections.abc import Iterator
-from contextlib import closing
+from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -241,6 +241,48 @@ def test_only_files_seen_in_this_run_cover_anything(
         assert statuses(preview) == {"known.jpg": "sort"}
         (record,) = library.records(library.run(preview, excluded_roots=["reference-2"])).values()
     assert record["status"] == "success"
+
+
+@contextmanager
+def _in_use(path: Path) -> Iterator[None]:
+    """Another program holds the file, so nobody else can read it."""
+    if sys.platform == "win32":
+        import msvcrt
+
+        with path.open("r+b") as stream:
+            msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, path.stat().st_size)
+            yield
+            stream.seek(0)
+            msvcrt.locking(stream.fileno(), msvcrt.LK_UNLCK, path.stat().st_size)
+    else:
+        mode = path.stat().st_mode
+        path.chmod(0)
+        try:
+            yield
+        finally:
+            path.chmod(mode)
+
+
+@pytest.mark.parametrize("place", ["destination", "reference"])
+def test_one_file_in_use_does_not_keep_the_others_from_being_sorted(
+    tmp_path: Path, place: str
+) -> None:
+    library = Library(tmp_path)
+    compared = tmp_path / "compared"
+    known = photo(compared / "known.jpg", 2)
+    photo(library.source / "new.jpg", 1)
+    copy(known, library.source / "twin.jpg")
+    held = photo((compared if place == "reference" else library.destination) / "held.jpg", 3)
+    with library.running(library.config(references=[compared])):
+        with _in_use(held):
+            preview = library.preview()
+            assert statuses(preview) == {"new.jpg": "sort", "twin.jpg": "already_in_destination"}
+            result = library.run(preview)
+        assert (result["sorted"], result["failed"]) == (1, 0)
+        assert library.placed() - {"held.jpg"} == {"2024/new.jpg"}
+        # It counts again as soon as it can be read.
+        copy(held, library.source / "again.jpg")
+        assert statuses(library.preview())["again.jpg"] == "already_in_destination"
 
 
 def test_a_journal_of_another_program_is_left_alone(tmp_path: Path) -> None:

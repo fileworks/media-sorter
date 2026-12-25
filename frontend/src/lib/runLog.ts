@@ -124,10 +124,12 @@ const NOTES: Readonly<Record<string, string>> = {
     "report.note.changed",
   "This file was added after the preview and stays where it is; generate preview again to include it.":
     "report.note.added",
-  "The file this one is a copy of could not be kept, so this one stays where it is.":
+  "The file chosen to be kept could not be confirmed, so this one stays where it is.":
     "report.note.keeperMissing",
   "The destination is verified but the source could not be removed. The source was retained; review the unresolved integrity action.":
     "report.note.sourceNotRemoved",
+  "Companion intentionally left in source.": "report.note.companionLeft",
+  // Reports of version 2.
   "Companion intentionally left in source; unit split.": "report.note.companionLeft",
   "The main file is already in the library, but this companion is not; it stays in the source.":
     "report.note.companionNew",

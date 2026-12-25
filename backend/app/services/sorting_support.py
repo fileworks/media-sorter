@@ -312,7 +312,7 @@ def require_keeper(
 
 def keeper_unavailable(source: Path, keeper: Path) -> PlanAuthorizationError:
     return PlanAuthorizationError(
-        "The file this one is a copy of could not be kept, so this one stays where it is.",
+        "The file chosen to be kept could not be confirmed, so this one stays where it is.",
         reason="keeper_unavailable",
         source_path=str(source),
         keeper_path=str(keeper),
@@ -512,7 +512,7 @@ class SortingSupportMixin:
             if config.companion_handling == "leave_in_place":
                 companion.update(
                     status="companion_left_in_place",
-                    error_message="Companion intentionally left in source; unit split.",
+                    error_message="Companion intentionally left in source.",
                 )
                 continue
             if not can_place or cancel_signal.is_set():
@@ -530,7 +530,12 @@ class SortingSupportMixin:
             destination = companion_destination(
                 Path(str(primary_destination)), member.path, unit.primary
             )
-            companion["would_be_destination"] = str(destination)
+            reviewed = execution.reviewed_file(member.path) if execution is not None else None
+            companion["would_be_destination"] = (
+                reviewed.reviewed_destination_path
+                if isinstance(reviewed, FrozenSortAction)
+                else str(destination)
+            )
             if dry_run:
                 companion.update(status="success", dest_path=str(destination))
                 continue
@@ -574,15 +579,25 @@ class SortingSupportMixin:
         return records
 
     @staticmethod
-    def _count_unprocessed(unprocessed: Sequence[Mapping[str, Any]], stats: dict[str, Any]) -> None:
+    def _count_unprocessed(
+        unprocessed: Sequence[Mapping[str, Any]],
+        processed: Sequence[Mapping[str, Any]],
+        stats: dict[str, Any],
+    ) -> None:
         """Add unprocessed records to the totals."""
-        stats["failed"] += sum(record["status"] == "failed" for record in unprocessed)
-        stats["incomplete_units"] += len(
-            {
+
+        def incomplete(records: Sequence[Mapping[str, Any]]) -> set[tuple[Any, Any]]:
+            return {
                 (record["source_root"], record["unit_id"])
-                for record in unprocessed
-                if record["companion_role"]
+                for record in records
+                if record["status"] == "incomplete_unit"
             }
+
+        stats["failed"] += sum(record["status"] == "failed" for record in unprocessed)
+        stats["incomplete_units"] += len(incomplete(unprocessed) - incomplete(processed))
+        stats["uncovered_companions"] += sum(
+            record["companion_role"] is not None and record["source_safety"] == "source_retained"
+            for record in unprocessed
         )
         followers = sum(record["companion_role"] is not None for record in unprocessed)
         stats["companion_files"] += followers

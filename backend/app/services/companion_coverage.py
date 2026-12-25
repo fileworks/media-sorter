@@ -279,17 +279,13 @@ def _earlier_copies(
 def _names_by_size(folder: Path, run: str) -> dict[int, list[str]]:
     """The names in a folder by file size, so that only possible copies are read.
 
-    Kept for one preview or run only: a file rewritten in place leaves no trace
-    on its folder.
+    Remembered for one preview or run only: a file rewritten in place leaves no
+    trace on its folder.
     """
     changed = change_time_ns(folder)
-    if not is_settled(changed):
-        return _sizes.__wrapped__(folder, changed, run)
-    return _sizes(folder, changed, run)
-
-
-@lru_cache(maxsize=64)
-def _sizes(folder: Path, _changed: int, _run: str) -> dict[int, list[str]]:
+    remembered = _listings(run)
+    if folder in remembered and remembered[folder][0] == changed:
+        return remembered[folder][1]
     sizes: dict[int, list[str]] = {}
     with os.scandir(folder) as entries:
         for entry in entries:
@@ -297,4 +293,11 @@ def _sizes(folder: Path, _changed: int, _run: str) -> dict[int, list[str]]:
                 sizes.setdefault(entry.stat().st_size, []).append(entry.name)
     for names in sizes.values():
         names.sort()
+    if is_settled(changed):
+        remembered[folder] = (changed, sizes)
     return sizes
+
+
+@lru_cache(maxsize=2)
+def _listings(_run: str) -> dict[Path, tuple[int, dict[int, list[str]]]]:
+    return {}

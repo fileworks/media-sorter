@@ -474,21 +474,21 @@ class PreviewService:
                     )
                     if isinstance(item.get("provenance"), dict):
                         item["provenance"]["path"] = []
-            if item.get("destination"):
-                following = (
-                    [member.path for member in units[idx].companions]
-                    if config.companion_handling == "keep_with_primary"
-                    else []
+            following = (
+                [member.path for member in units[idx].companions]
+                if config.companion_handling == "keep_with_primary"
+                else []
+            )
+            if following and item["would_be_destination"]:
+                beside = destination_beside(
+                    Path(item["would_be_destination"]), units[idx].primary, following
                 )
-                if following and item["would_be_destination"]:
-                    beside = destination_beside(
-                        Path(item["would_be_destination"]), units[idx].primary, following
-                    )
-                    if item["status"] == "sort" and str(beside) != item["destination"]:
-                        item["destination"] = str(beside)
-                        for segment in (item.get("provenance") or {}).get("path", [])[-1:]:
-                            segment["segment"] = beside.name
-                    item["would_be_destination"] = str(beside)
+                if item["status"] == "sort" and str(beside) != item["destination"]:
+                    item["destination"] = str(beside)
+                    for segment in (item.get("provenance") or {}).get("path", [])[-1:]:
+                        segment["segment"] = beside.name
+                item["would_be_destination"] = str(beside)
+            if item.get("destination"):
                 proposed = Path(item["destination"])
                 reserved = reserve_destination(
                     proposed,

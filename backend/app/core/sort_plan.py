@@ -194,18 +194,25 @@ def measure_destination(
             contents.append(described)
             shapes.append(described)
             continue
-        size = entry.stat(follow_symlinks=False).st_size
+        stat = entry.stat(follow_symlinks=False)
+        size = stat.st_size
         digest = hashlib.sha256()
-        with open(entry.path, "rb") as handle:
-            while chunk := handle.read(1024 * 1024):
-                if is_cancelled is not None and is_cancelled():
-                    raise DestinationCheckCancelled
-                digest.update(chunk)
-                done += len(chunk)
-                if on_progress is not None:
-                    on_progress(files, done)
+        try:
+            with open(entry.path, "rb") as handle:
+                while chunk := handle.read(1024 * 1024):
+                    if is_cancelled is not None and is_cancelled():
+                        raise DestinationCheckCancelled
+                    digest.update(chunk)
+                    done += len(chunk)
+                    if on_progress is not None:
+                        on_progress(files, done)
+            content = digest.hexdigest()
+        except OSError:
+            # A file in use or damaged is never written to, so it keeps nobody from
+            # sorting. Once it can be read again, the preview is made anew.
+            content = f"unreadable:{size}:{stat.st_mtime_ns}"
         files += 1
-        contents.append(f"file:{relative}:{digest.hexdigest()}")
+        contents.append(f"file:{relative}:{content}")
         shapes.append(f"file:{relative}:{size}")
     return DestinationEvidence(
         _destination_token("destination-v1", contents),

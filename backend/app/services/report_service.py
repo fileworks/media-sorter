@@ -94,6 +94,10 @@ def _csv_text(value: Any) -> Any:
     return value
 
 
+#: Outcomes that leave no confirmed place.
+_NOT_PLACED = frozenset({"failed", "incomplete_unit", "blocked", "cancelled"})
+
+
 def _local_time(stored: Any) -> str:
     """The moment in this computer's own time, the day a person saw the run finish."""
     try:
@@ -156,6 +160,11 @@ class ReportService:
         largest_files = []
 
         for f in files:
+            if f.get("dest_path") and f.get("status") in _NOT_PLACED:
+                # Version 2 noted the place such a file was meant for as its place.
+                f["would_be_destination"] = f.get("would_be_destination") or f["dest_path"]
+                f["dest_path"] = None
+
             # files_per_year
             ed = f.get("extracted_date")
             if ed:
@@ -177,7 +186,8 @@ class ReportService:
             # largest files tracking
             fs = f.get("file_size") or 0
             if fs and f.get("dest_path"):
-                largest_files.append({"path": f["dest_path"], "size_bytes": fs})
+                # The size is that of the original; a converted file has another one.
+                largest_files.append({"path": f["source_path"], "size_bytes": fs})
 
         largest_files.sort(key=lambda x: x["size_bytes"], reverse=True)
 

@@ -60,8 +60,6 @@ export function placeOf(
   destination: string | null | undefined,
   duplicateOf: string | null | undefined,
 ): string | null {
-  // Older reports name the place a file was meant for here.
-  if (UNCERTAIN_PLACE.has(status)) return null;
   return destination || (status === "already_in_destination" && duplicateOf) || null;
 }
 

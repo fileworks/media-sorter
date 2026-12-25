@@ -96,6 +96,26 @@ def test_a_copy_of_a_demoted_photo_is_no_exact_copy_of_the_kept_look_alike(tmp_p
         assert (record["duplicate_type"], record["duplicate_similarity"]) == ("exact", None)
 
 
+@pytest.mark.parametrize("gone", [True, False])
+def test_a_kept_photo_that_changed_is_not_named_as_the_same_picture(
+    tmp_path: Path, gone: bool
+) -> None:
+    library = Library(tmp_path)
+    kept = photo(library.source / "a.jpg", 1)
+    twin = copy(kept, library.source / "b.jpg")
+    with library.running(library.config()):
+        preview = library.preview()
+        if gone:
+            kept.unlink()
+        else:
+            photo(kept, 2)
+        record = library.records(library.run(preview))["source/b.jpg"]
+    assert record["status"] == "blocked"
+    assert twin.exists()
+    assert (record["duplicate_type"], record["duplicate_similarity"]) == (None, None)
+    assert record["duplicate_of"] is None
+
+
 def test_a_second_run_accepts_decisions_about_files_already_sorted(tmp_path: Path) -> None:
     library = Library(tmp_path)
     first = photo(library.source / "a.jpg", 1)

@@ -291,6 +291,27 @@ def test_a_photo_the_camera_saved_twice_keeps_both_files(tmp_path: Path, second:
     assert not list(library.source.iterdir())
 
 
+def test_the_report_plans_every_raw_beside_its_jpeg_in_its_own_format(tmp_path: Path) -> None:
+    library = Library(tmp_path)
+    first, second = _same_raw_in_two_folders(library)
+    photo(first, 1)
+    photo(second, 1)
+    wanted = {**_converting(), "image_format": "jpeg"}
+    with library.running(library.config(inputs=[second.parent], **wanted)):
+        for _ in range(2):
+            preview = library.preview()
+            result = library.run(preview)
+            planned = [
+                *(item["would_be_destination"] for item in preview["items"]),
+                *(
+                    record["would_be_destination"]
+                    for record in library.records(result).values()
+                    if record["file_type"] == ".dng"
+                ),
+            ]
+            assert [Path(path).suffix for path in planned] == [".dng"] * 4
+
+
 def test_a_sidecar_stays_with_a_photo_that_cannot_be_converted(tmp_path: Path) -> None:
     library = Library(tmp_path)
     broken = library.source / "20240310_120000.jpg"
@@ -302,6 +323,11 @@ def test_a_sidecar_stays_with_a_photo_that_cannot_be_converted(tmp_path: Path) -
     assert _library_files(library) == {
         "2024/20240310_120000.jpg",
         "2024/20240310_120000.jpg.xmp",
+    }
+    # The report still says what was planned.
+    assert {Path(record["would_be_destination"]).name for record in records.values()} == {
+        "20240310_120000.webp",
+        "20240310_120000.webp.xmp",
     }
     assert not list(library.source.iterdir())
 

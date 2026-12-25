@@ -571,6 +571,16 @@ class DedupIndex:
                         issue_count=len(issues),
                         cancelled=True,
                     )
+                except OSError as exc:
+                    # In use by another program, or damaged. Nothing is compared with
+                    # it, and it must not keep every other file from being sorted.
+                    issue = TraversalIssue(str(file_path), type(exc).__name__, str(exc))
+                    issues.append(issue)
+                    if task is not None:
+                        task.mark_partial([issue.to_dict()])
+                    seen.discard(key)
+                    seen_batch.pop()
+                    continue
                 conn.execute(
                     """
                     INSERT INTO files (path, size, mtime, sha256, phash, mean_rgb,

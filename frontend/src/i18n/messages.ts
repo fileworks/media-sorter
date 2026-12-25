@@ -572,14 +572,14 @@ export const en = {
   "report.note.added":
     "The file was added after the preview and stays where it is. A new preview includes it.",
   "report.note.keeperMissing":
-    "The file this one is a copy of could not be kept, so this one stays where it is.",
+    "The file chosen to be kept could not be confirmed, so this one stays where it is.",
   "report.note.sourceNotRemoved":
     "The copy is complete and checked, but the original could not be deleted and is still in its place.",
   "report.note.companionLeft": "This companion file stays in its folder, as configured.",
   "report.note.companionNew":
     "The main file is already in the library, this companion file is not. It stays in its folder.",
   "report.note.companionWithoutPrimary":
-    "The main file could not be placed, so its companion file stays with it.",
+    "The main file or another companion file could not be placed, so this one stays in its folder.",
   "report.note.oddYear": "The date inside the file is implausible: {year}.",
   "report.note.cameraReset":
     "The date inside the file, {date}, is one that cameras start with after a reset.",
@@ -2358,14 +2358,14 @@ export const de: Record<MessageKey, string> = {
   "report.note.added":
     "Die Datei kam erst nach der Vorschau dazu und bleibt, wo sie ist. Eine neue Vorschau nimmt sie auf.",
   "report.note.keeperMissing":
-    "Die Datei, von der diese eine Kopie ist, konnte nicht behalten werden. Deshalb bleibt diese, wo sie ist.",
+    "Die Datei, die behalten werden sollte, ließ sich nicht bestätigen. Deshalb bleibt diese, wo sie ist.",
   "report.note.sourceNotRemoved":
     "Die Kopie ist vollständig und geprüft, aber das Original ließ sich nicht löschen und liegt noch an seinem Platz.",
   "report.note.companionLeft": "Diese Begleitdatei bleibt in ihrem Ordner, wie es eingestellt ist.",
   "report.note.companionNew":
     "Die Hauptdatei ist schon in der Bibliothek, diese Begleitdatei nicht. Sie bleibt in ihrem Ordner.",
   "report.note.companionWithoutPrimary":
-    "Die Hauptdatei konnte nicht einsortiert werden, deshalb bleibt die Begleitdatei bei ihr.",
+    "Die Hauptdatei oder eine andere Begleitdatei konnte nicht einsortiert werden. Diese bleibt deshalb in ihrem Ordner.",
   "report.note.oddYear": "Das Datum in der Datei ist unglaubwürdig: {year}.",
   "report.note.cameraReset":
     "Das Datum in der Datei, {date}, ist eines, mit dem Kameras nach einem Zurücksetzen beginnen.",
