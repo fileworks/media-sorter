@@ -300,7 +300,7 @@ class DedupIndex:
                 version = conn.execute("PRAGMA user_version").fetchone()[0]
                 program = conn.execute("PRAGMA application_id").fetchone()[0]
                 tables = {
-                    name: {tuple(row[1:4]) for row in conn.execute(f'PRAGMA table_info("{name}")')}
+                    name: {tuple(row[1:4]) for row in conn.execute(f'PRAGMA table_xinfo("{name}")')}
                     for kind, name in present
                     if kind == "table" and name in _OWN_TABLES
                 }

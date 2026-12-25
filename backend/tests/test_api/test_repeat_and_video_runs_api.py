@@ -695,3 +695,41 @@ def test_edits_of_another_camera_jpeg_stay_with_it(tmp_path: Path) -> None:
         result = library.run(library.preview())
     assert library.placed() == before
     assert result["uncovered_companions"] == 2
+
+
+def _same_raw_in_two_folders(library: Library) -> tuple[Path, Path]:
+    raws = [folder / "20240310_120000.dng" for folder in (library.source, library.root / "second")]
+    for raw in raws:
+        raw.parent.mkdir(exist_ok=True)
+        raw.write_bytes(b"raw picture" * 50)
+    return raws[0].with_suffix(".jpg"), raws[1].with_suffix(".jpg")
+
+
+def test_edits_beside_another_camera_jpeg_do_not_count(tmp_path: Path) -> None:
+    library = Library(tmp_path)
+    first, second = _same_raw_in_two_folders(library)
+    photo(first, 1).with_name(f"{first.name}.xmp").write_text("a preset", "utf8")
+    photo(second, 2)
+    with library.running(library.config(inputs=[second.parent])):
+        library.run(library.preview())
+        edits = second.with_name(f"{second.name}.xmp")
+        edits.write_text("a preset", "utf8")
+        records = library.records(library.run(library.preview()))
+    (record,) = [entry for entry in records.values() if entry["source_path"] == str(edits)]
+    assert record["status"] == "success", record
+    placed = Path(record["dest_path"])
+    assert placed.with_suffix("").read_bytes() == second.read_bytes()
+
+
+def test_edits_never_arrive_without_their_jpeg(tmp_path: Path) -> None:
+    library = Library(tmp_path)
+    first, second = _same_raw_in_two_folders(library)
+    photo(second, 2)
+    with library.running(library.config(inputs=[second.parent], remove_duplicates=False)):
+        library.run(library.preview())
+    copy(second, first)
+    first.with_name(f"{first.name}.xmp").write_text("edits", "utf8")
+    with library.running(library.config(inputs=[second.parent])):
+        library.run(library.preview())
+    for edits in library.destination.rglob("*.jpg.xmp"):
+        assert edits.with_suffix("").is_file(), edits

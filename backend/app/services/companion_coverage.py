@@ -103,14 +103,31 @@ def companion_coverage(
     )
     compared = _compare(primary, companions, own or found)
     result: dict[Path, CompanionCoverage] = {}
-    for companion in companions:
-        there = next((each[companion] for each in seen if each[companion].state == "covered"), None)
-        # ``a.jpg.xmp`` belongs to ``a.jpg`` and goes nowhere without it.
-        host = next((each for each in companions if _names(companion, each)), None)
+    # ``a.jpg.xmp`` belongs to ``a.jpg``. It counts only beside that very file, and
+    # is added only where that file lies or arrives as well.
+    hosts = {
+        companion: next((each for each in companions if _names(companion, each)), None)
+        for companion in companions
+    }
+    for companion in sorted(companions, key=lambda each: hosts[each] is not None):
+        host = hosts[companion]
+        there = next(
+            (
+                each[companion]
+                for each in seen
+                if each[companion].state == "covered"
+                and (host is None or each[host].state == "covered")
+            ),
+            None,
+        )
         if there is not None:
             result[companion] = there
-        elif compared[companion].state == "missing" and (
-            own is None or (host is not None and compared[host].state == "conflict")
+        elif compared[companion].state != "conflict" and (
+            own is None
+            or (
+                host is not None
+                and (result[host] != compared[host] or result[host].state == "conflict")
+            )
         ):
             result[companion] = replace(compared[companion], state="unrelated")
         else:

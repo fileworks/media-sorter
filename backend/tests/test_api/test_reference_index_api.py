@@ -340,7 +340,9 @@ def test_a_database_that_only_resembles_an_index_is_left_alone(tmp_path: Path, s
         elif sign == "table":
             connection.execute("CREATE TABLE derived (photo TEXT, edit TEXT)")
         elif sign == "column":
-            connection.execute("ALTER TABLE made_files ADD COLUMN changed INTEGER")
+            connection.execute(
+                "ALTER TABLE made_files ADD COLUMN rating INTEGER AS (length(source_sha256))"
+            )
         else:
             connection.execute(f"PRAGMA {sign}")
         connection.execute("PRAGMA journal_mode=WAL")
