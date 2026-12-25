@@ -170,6 +170,39 @@ export function hasPlannedAction(item: PreviewItem): boolean {
   );
 }
 
+/** The preview's files with the destinations the reviewed plan gives them. */
+export function placedItems(
+  items: readonly PreviewItem[],
+  placements: readonly ReviewedPlacement[],
+): PreviewItem[] {
+  const placementBySource = new Map(placements.map((placement) => [placement.source, placement]));
+  return items.map((item) => {
+    if (!hasPlannedAction(item)) return item;
+    const placement = placementBySource.get(item.source);
+    const companions = item.companions?.map((companion) =>
+      companion.status === "left_in_place"
+        ? companion
+        : {
+            ...companion,
+            destination: placementBySource.get(companion.source)?.destination ?? null,
+          },
+    );
+    return {
+      ...item,
+      companions,
+      destination: placement?.destination ?? null,
+      duplicate_of: placement?.keeper ?? null,
+      status: !placement
+        ? "keep_in_place"
+        : placement.keeper
+          ? "duplicate"
+          : item.status === "duplicate"
+            ? "sort"
+            : item.status,
+    };
+  });
+}
+
 /**
  * The members a run can keep, or undefined when it can keep any of them.
  *

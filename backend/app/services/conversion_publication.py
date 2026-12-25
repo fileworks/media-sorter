@@ -277,12 +277,18 @@ def _clear_stage(stage: Path) -> None:
             stage.parent.rmdir()
 
 
-def record_conversion(record: dict[str, Any], publication: ConversionPublication) -> None:
-    """Carry the conversion's evidence onto the file's report row."""
+def record_conversion(
+    record: dict[str, Any], publication: ConversionPublication, placed_sha256: str | None
+) -> str | None:
+    """Carry the conversion's evidence onto the file's report row.
+
+    Returns the digest of the file now in the library, or `None` when what was
+    converted is not the file that was placed.
+    """
     if not publication.converted:
         if publication.kept_original_because is not None:
             record["conversion_kept_original_because"] = publication.kept_original_because
-        return
+        return placed_sha256
     record["conversion_proof"] = None if publication.proof is None else publication.proof.detail
     record["conversion_output_bytes"] = (
         None if publication.proof is None else publication.proof.size_bytes
@@ -290,3 +296,7 @@ def record_conversion(record: dict[str, Any], publication: ConversionPublication
     if publication.quarantine_record is not None:
         record["conversion_original_quarantine_id"] = publication.quarantine_record.record_id
         record["conversion_original_bytes"] = publication.quarantine_record.size_bytes
+    converted, proof = publication.quarantine_record, publication.proof
+    if converted is None or proof is None or converted.sha256 != placed_sha256:
+        return None
+    return proof.sha256

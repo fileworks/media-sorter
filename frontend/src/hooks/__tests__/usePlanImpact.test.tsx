@@ -5,8 +5,9 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderHook, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { usePlanImpact } from "@/hooks/usePlanImpact";
-import { api, type ReviewedSet } from "@/services/api";
+import { usePlanImpact, useReviewedItems } from "@/hooks/usePlanImpact";
+import { api, type ReviewedPlacement, type ReviewedSet } from "@/services/api";
+import type { PreviewItem, PreviewResult } from "@/types/api";
 
 function wrapper() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
@@ -78,5 +79,68 @@ describe("usePlanImpact", () => {
     });
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(request).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("useReviewedItems", () => {
+  const item = (source: string, extra: Partial<PreviewItem>) =>
+    ({
+      source,
+      status: "sort",
+      companions: [
+        {
+          source: `${source}.xmp`,
+          destination: "/out/old.xmp",
+          role: "sidecar",
+          status: "attached",
+        },
+      ],
+      ...extra,
+    }) as PreviewItem;
+  const result = {
+    plan_id: "plan",
+    items: [
+      item("/a.jpg", { destination: "/out/2024/a.webp" }),
+      item("/b.jpg", {
+        status: "duplicate",
+        duplicate_of: "/a.jpg",
+        destination: "/out/_copies/b.jpg",
+      }),
+      item("/c.jpg", { status: "already_in_destination", destination: null }),
+    ],
+  } as unknown as PreviewResult;
+
+  it("shows the preview's own destinations while nothing was changed", () => {
+    const request = vi.spyOn(api, "planPlacements");
+    const { result: hook } = renderHook(() => useReviewedItems(result, []), {
+      wrapper: wrapper(),
+    });
+    expect(hook.current).toBe(result.items);
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it("shows where the files go after another one was chosen to be kept", async () => {
+    const place = (source: string, destination: string, keeper: string | null) =>
+      ({ source, destination, keeper }) as ReviewedPlacement;
+    vi.spyOn(api, "planPlacements").mockResolvedValue([
+      place("/a.jpg", "/out/_copies/a.jpg", "/b.jpg"),
+      place("/a.jpg.xmp", "/out/_copies/a.jpg.xmp", null),
+      place("/b.jpg", "/out/2024/b.webp", null),
+      place("/b.jpg.xmp", "/out/2024/b.webp.xmp", null),
+    ]);
+    const sets: ReviewedSet[] = [{ keep: "/b.jpg", demote: ["/a.jpg"] }];
+    const { result: hook } = renderHook(() => useReviewedItems(result, sets), {
+      wrapper: wrapper(),
+    });
+    // Nothing rather than the destinations from before the review.
+    expect(hook.current).toEqual([]);
+    await waitFor(() => expect(hook.current).toHaveLength(3));
+    expect(
+      hook.current.map((row) => [row.status, row.destination, row.companions?.[0].destination]),
+    ).toEqual([
+      ["duplicate", "/out/_copies/a.jpg", "/out/_copies/a.jpg.xmp"],
+      ["sort", "/out/2024/b.webp", "/out/2024/b.webp.xmp"],
+      ["already_in_destination", null, "/out/old.xmp"],
+    ]);
   });
 });

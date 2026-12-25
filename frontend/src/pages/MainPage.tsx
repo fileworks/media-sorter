@@ -49,7 +49,7 @@ import { Button } from "@/components/ui/button";
 import { useToast } from "@/context/toast-context";
 import { useAnalysis } from "@/hooks/useAnalysis";
 
-import { planImpactFingerprint, usePlanImpact } from "@/hooks/usePlanImpact";
+import { planImpactFingerprint, usePlanImpact, useReviewedItems } from "@/hooks/usePlanImpact";
 import { useConfig } from "@/hooks/useConfig";
 import { useGlobalLoader } from "@/hooks/useGlobalLoader";
 import { useInitialProgressRestoration } from "@/hooks/useInitialProgressRestoration";
@@ -485,6 +485,7 @@ export default function MainPage({ onReady }: { onReady?: () => void }) {
     excludedForRun,
     runDecisions.reviewedSets,
   );
+  const plannedItems = useReviewedItems(preview.result, runDecisions.reviewedSets);
   const impactFingerprint = planImpactFingerprint(excludedForRun, runDecisions.reviewedSets);
   const impactAcknowledged = acknowledgedImpact === impactFingerprint;
   const impact = runImpact.isSuccess ? runImpact.data : undefined;
@@ -968,7 +969,7 @@ export default function MainPage({ onReady }: { onReady?: () => void }) {
                 <ScreenHeader title={t("preflight.title")} subtitle={t("preflight.description")} />
                 <ExecutePreflight
                   input={preflightInput}
-                  companionItems={preview.result?.items ?? []}
+                  companionItems={plannedItems}
                   onAcknowledge={(acknowledged) =>
                     setAcknowledgedImpact(acknowledged ? impactFingerprint : null)
                   }
@@ -981,7 +982,7 @@ export default function MainPage({ onReady }: { onReady?: () => void }) {
               status={sorting.status === "pending" ? "running" : sorting.status}
               progress={sorting.progress?.progress ?? null}
               outcomes={sorting.progress?.progress?.outcomes ?? {}}
-              companionItems={preview.result?.items ?? []}
+              companionItems={plannedItems}
               error={sorting.error}
               config={config}
               reportLoading={sorting.reportLoading}

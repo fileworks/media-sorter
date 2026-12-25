@@ -22,7 +22,7 @@ import platform
 import shutil
 import sqlite3
 import tempfile
-from collections.abc import Collection, Iterator, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -126,19 +126,36 @@ def reference_index_path(reference: Path) -> Path:
 
 
 def remember_derived_result(
-    config: Config, source_sha256: str | None, source: Path, result: Path
+    config: Config,
+    record: Mapping[str, Any],
+    source: Path,
+    result: Path,
+    made_sha256: str | None,
+    *,
+    repaired: bool,
 ) -> None:
     """Let later runs recognise an original whose library file was converted.
 
     Without this, running the same conversion again would add every photo a
     second time. The file is already placed, so a failure here only costs that
-    recognition and never the result.
+    recognition and never the result. A file another program put in its place
+    was not made from the original: only `made_sha256` was, unless the run
+    itself wrote a date, tags or a repair into the file afterwards.
     """
-    if source_sha256 is None:
+    source_sha256 = record["content_sha256"]
+    if source_sha256 is None or made_sha256 is None:
         return
+    edited = (
+        repaired
+        or record["tags_written"] == "embedded"
+        or (config.override_metadata and record["suspicious"])
+    )
     try:
         DedupIndex(resolve_index_path(config)).record_derived(
-            source_sha256, result, wanted=_made_format(source, config)
+            source_sha256,
+            result,
+            wanted=_made_format(source, config),
+            made_sha256=None if edited else made_sha256,
         )
     except (OSError, sqlite3.Error) as exc:
         logger.warning("Converted file not remembered", path=str(result), error=str(exc))
@@ -405,15 +422,18 @@ class DedupIndex:
                 self._path.with_name(self._path.name + suffix).unlink(missing_ok=True)
             self._init_schema()
 
-    def record_derived(self, source_sha256: str, path: Path, *, wanted: str) -> None:
+    def record_derived(
+        self, source_sha256: str, path: Path, *, wanted: str, made_sha256: str | None
+    ) -> None:
         """Remember that the content of ``path`` was made from this original content.
 
         No path is kept, so it stays true when a folder or drive gets another name.
         ``wanted`` is the suffix the run was asked for. A failed conversion keeps
         the old one, and asking for the same again would change nothing.
+        Nothing is remembered when ``path`` no longer holds ``made_sha256``.
         """
         result_sha256, _size = stream_sha256(path)
-        if result_sha256 == source_sha256:
+        if result_sha256 == source_sha256 or made_sha256 not in (None, result_sha256):
             return
         with self._connect() as conn:
             conn.execute(

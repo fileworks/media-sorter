@@ -541,7 +541,7 @@ class PreviewService:
                     "Companion contents are preserved; internal references are not rewritten "
                     "after conversion."
                 )
-                stats["conversion_companion_warnings"] += 1
+                stats["conversion_companion_warnings"] += item["status"] != "duplicate"
             companion_identity: dict[Path, dict[str, Any]] = {}
             for member in unit.companions:
                 with contextlib.suppress(OSError):

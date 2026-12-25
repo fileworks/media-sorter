@@ -1389,8 +1389,8 @@ class SortingService(SortingSupportMixin):
                     provenance=provenance,
                 )
                 dest = placement.destination_path
-                original_sha256 = result_sha256(placement)
-                record["content_sha256"] = original_sha256
+                made = record["content_sha256"] = result_sha256(placement)
+                repaired = False
                 record["commit_method"] = placement.commit_method
                 record["source_safety"] = placement.source_safety
                 record["preservation_warnings"] = list(placement.warnings)
@@ -1419,7 +1419,7 @@ class SortingService(SortingSupportMixin):
                         ),
                         expected_suffix=predicted_image_suffix(dest.suffix, config.image_format),
                     )
-                    record_conversion(record, publication)
+                    made = record_conversion(record, publication, made)
                     if publication.kept_original_because is not None:
                         note = NOT_CONVERTED
 
@@ -1440,7 +1440,7 @@ class SortingService(SortingSupportMixin):
                         ),
                         expected_suffix=predicted_video_suffix(dest.suffix, config.video_format),
                     )
-                    record_conversion(record, publication)
+                    made = record_conversion(record, publication, made)
                     if publication.kept_original_because is not None:
                         note = NOT_CONVERTED
 
@@ -1512,7 +1512,7 @@ class SortingService(SortingSupportMixin):
                     is_valid, err = self._repair.validate_file(dest)
                     # The reviewed plan put the file here, so here it stays when it
                     # cannot be repaired: a second move would be one nobody has seen.
-                    if not is_valid and not self._repair.repair_file(dest):
+                    if not is_valid and not (repaired := self._repair.repair_file(dest)):
                         logger.warning("Damaged file kept as it is", path=str(dest), error=err)
                         note = NOT_REPAIRED
             else:
@@ -1524,7 +1524,7 @@ class SortingService(SortingSupportMixin):
             # requested date correction that was not possible is still said.
             record.update(status="success", dest_path=str(dest), error_message=note)
             if authorization.requested and config.remove_duplicates and not dry_run:
-                remember_derived_result(config, original_sha256, file_path, dest)
+                remember_derived_result(config, record, file_path, dest, made, repaired=repaired)
 
         except (DuplicateCheckCancelled, InferenceCancelled):
             record["status"] = "cancelled"

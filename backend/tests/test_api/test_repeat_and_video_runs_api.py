@@ -20,6 +20,7 @@ from app.services import companion_coverage
 from app.services.companion_coverage import COMPANION_NOT_THERE
 from app.services.dedup_index import DEFAULT_INDEX_FILENAME, DedupIndex, resolve_index_path
 from app.services.filesystem_service import TraversalIssue
+from app.services.sorting_service import SortingService
 from app.services.sorting_support import (
     DATE_NOT_CORRECTED,
     MADE_FROM_SOURCE,
@@ -99,6 +100,31 @@ def test_an_edited_converted_file_no_longer_stands_for_the_original(tmp_path: Pa
         library.run(library.preview())
         (made,) = _library_files(library)
         photo(library.destination / made, 7)
+        assert set(statuses(library.preview()).values()) == {"sort"}
+
+
+@pytest.mark.parametrize("replaced", ["placed", "converted"])
+def test_a_file_that_took_the_place_of_the_result_is_not_remembered(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, replaced: str
+) -> None:
+    """Another program exchanges the library file while the run still works on it."""
+    library = Library(tmp_path)
+    photo(library.source / "a.jpg", 1)
+    other = photo(tmp_path / "other.jpg", 2)
+    step = "_publish_conversion" if replaced == "placed" else "_write_derived_tags"
+    real = getattr(SortingService, step)
+
+    def exchanged(self: SortingService, dest: Path, *args: Any, **kwargs: Any) -> Any:
+        with Image.open(other) as image:
+            image.save(dest)
+        return real(self, dest, *args, **kwargs)
+
+    config = library.config(**_converting(), duplicate_perceptual_enabled=False)
+    with library.running(config):
+        with monkeypatch.context() as patch:
+            patch.setattr(SortingService, step, exchanged)
+            library.run(library.preview())
+        assert _library_files(library)
         assert set(statuses(library.preview()).values()) == {"sort"}
 
 
