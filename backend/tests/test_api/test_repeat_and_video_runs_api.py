@@ -385,6 +385,8 @@ def test_a_photo_only_in_a_compared_folder_is_not_called_sorted(
     copy(photo(library.source / "b.jpg", 2), library.destination / "b.jpg")
     if spelling == "link":
         link_directory(tmp_path / "link", compared)
+    else:
+        (tmp_path / "x").mkdir()
     # A folder reached another way is still that folder.
     with library.running(library.config(references=[tmp_path / spelling])):
         records = library.records(library.run(library.preview()))
